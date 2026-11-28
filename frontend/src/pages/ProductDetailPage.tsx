@@ -13,6 +13,7 @@ import {
   isInCompare,
   type AuthUser,
 } from '../utils/storage';
+import { getSafeExternalUrl } from '../utils/urlSecurity';
 import {
   Sparkles,
   Star,
@@ -638,17 +639,20 @@ export const ProductDetailPage: React.FC = () => {
               </div>
             </div>
 
-            {product.productUrl && (
-              <a
-                href={product.productUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="brutal-btn px-3 py-1.5 text-xs font-bold shadow-brutal-xs flex items-center justify-center gap-1 self-start sm:self-auto"
-              >
-                <span>Xem tại {vendorInfo.badge}</span>
-                <ExternalLink className="w-3.5 h-3.5" />
-              </a>
-            )}
+            {(() => {
+              const safeProductUrl = getSafeExternalUrl(product.productUrl);
+              return safeProductUrl ? (
+                <a
+                  href={safeProductUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="brutal-btn px-3 py-1.5 text-xs font-bold shadow-brutal-xs flex items-center justify-center gap-1 self-start sm:self-auto"
+                >
+                  <span>Xem tại {vendorInfo.badge}</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              ) : null;
+            })()}
           </div>
 
           {/* Category-Aware Quick Specs Highlights Matrix */}
