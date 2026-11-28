@@ -95,19 +95,30 @@ public class JwtTokenProvider {
      * Sinh Access Token thời hạn ngắn (15 phút) lưu vào RAM / Authorization Header
      */
     public String generateToken(User user) {
+        return generateToken(user, null);
+    }
+
+    /**
+     * Sinh Access Token thời hạn ngắn gắn kèm sessionId (sid) để hỗ trợ thu hồi phiên tức thời
+     */
+    public String generateToken(User user, Long sessionId) {
         Date now = new Date();
         Date expiryDate = new Date(now.getTime() + jwtExpirationMs);
 
-        return Jwts.builder()
+        var builder = Jwts.builder()
                 .subject(user.getUsername())
                 .claim("userId", user.getId())
                 .claim("email", user.getEmail())
                 .claim("role", user.getRole())
                 .claim("displayName", user.getDisplayName() != null ? user.getDisplayName() : user.getUsername())
                 .issuedAt(now)
-                .expiration(expiryDate)
-                .signWith(secretKey)
-                .compact();
+                .expiration(expiryDate);
+
+        if (sessionId != null) {
+            builder.claim("sid", sessionId);
+        }
+
+        return builder.signWith(secretKey).compact();
     }
 
     /**

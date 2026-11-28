@@ -1,85 +1,109 @@
 package com.shoppingagent.shared.security;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Deque;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Service quản lý giới hạn tần suất (Sliding-Window Rate Limiter) trên bộ nhớ RAM.
- * Dùng để phòng chống tấn công dò mật khẩu (Brute Force / Dictionary Attack) và spam request.
+ * Service quản lý giới hạn tần suất (Sliding-Window Rate Limiter) dùng Caffeine có TTL và giới hạn bộ nhớ.
+ * Phòng chống Brute Force, Credential Stuffing, OTP Spam và lạm dụng API LLM tốn chi phí.
  */
 @Slf4j
 @Service
 public class RateLimiterService {
 
-    private static final int MAX_FAILED_ATTEMPTS = 5;
-    private static final long WINDOW_MS = 60_000L; // 1 phút (60 giây)
+    private static final int DEFAULT_MAX_ATTEMPTS = 5;
+    private static final long DEFAULT_WINDOW_MS = 60_000L; // 1 phút (60 giây)
 
-    private final Map<String, Deque<Long>> attemptStore = new ConcurrentHashMap<>();
+    private final Cache<String, Deque<Long>> attemptStore = Caffeine.newBuilder()
+            .maximumSize(50_000)
+            .expireAfterAccess(Duration.ofMinutes(15))
+            .build();
 
-    /**
-     * Kiểm tra xem IP/key này có đang bị chặn do vượt quá số lần thử hay không.
-     */
     public boolean isRateLimited(String key) {
+        return isRateLimited(key, DEFAULT_MAX_ATTEMPTS, DEFAULT_WINDOW_MS);
+    }
+
+    public boolean isRateLimited(String key, int maxAttempts, long windowMs) {
         if (key == null || key.isBlank()) return false;
         long now = System.currentTimeMillis();
 
-        Deque<Long> timestamps = attemptStore.get(key);
+        Deque<Long> timestamps = attemptStore.getIfPresent(key);
         if (timestamps == null) return false;
 
         synchronized (timestamps) {
-            // Loại bỏ các mốc thời gian ngoài cửa sổ trượt
-            while (!timestamps.isEmpty() && (now - timestamps.peekFirst()) > WINDOW_MS) {
-                timestamps.pollFirst();
-            }
-            return timestamps.size() >= MAX_FAILED_ATTEMPTS;
+            pruneExpired(timestamps, now, windowMs);
+            return timestamps.size() >= maxAttempts;
         }
     }
 
-    /**
-     * Ghi nhận một lần thử thất bại
-     */
     public void recordFailedAttempt(String key) {
+        recordAttempt(key, DEFAULT_WINDOW_MS);
+    }
+
+    public void recordAttempt(String key, long windowMs) {
         if (key == null || key.isBlank()) return;
         long now = System.currentTimeMillis();
 
-        Deque<Long> timestamps = attemptStore.computeIfAbsent(key, k -> new ArrayDeque<>());
+        Deque<Long> timestamps = attemptStore.get(key, k -> new ArrayDeque<>());
         synchronized (timestamps) {
-            // Dọn dẹp bản ghi cũ
-            while (!timestamps.isEmpty() && (now - timestamps.peekFirst()) > WINDOW_MS) {
-                timestamps.pollFirst();
+            pruneExpired(timestamps, now, windowMs);
+            timestamps.addLast(now);
+            log.warn("[RateLimiter] Key '{}' recorded attempt ({} in window)", key, timestamps.size());
+        }
+    }
+
+    /**
+     * Kiểm tra và tiêu thụ 1 lượt gọi một cách nguyên tử (atomic) cho các endpoint công khai/AI.
+     * @return true nếu được phép đi tiếp, false nếu đã vượt giới hạn
+     */
+    public boolean tryConsume(String key, int maxAttempts, long windowMs) {
+        if (key == null || key.isBlank()) return true;
+        long now = System.currentTimeMillis();
+
+        Deque<Long> timestamps = attemptStore.get(key, k -> new ArrayDeque<>());
+        synchronized (timestamps) {
+            pruneExpired(timestamps, now, windowMs);
+            if (timestamps.size() >= maxAttempts) {
+                return false;
             }
             timestamps.addLast(now);
-            log.warn("[RateLimiter] Key '{}' recorded failed attempt ({}/{})", key, timestamps.size(), MAX_FAILED_ATTEMPTS);
+            return true;
         }
     }
 
-    /**
-     * Xóa sạch lịch sử thất bại khi đăng nhập thành công
-     */
     public void reset(String key) {
         if (key != null) {
-            attemptStore.remove(key);
+            attemptStore.invalidate(key);
         }
     }
 
-    /**
-     * Lấy số giây còn lại cần chờ trước khi thử lại
-     */
     public long getRemainingSeconds(String key) {
+        return getRemainingSeconds(key, DEFAULT_WINDOW_MS);
+    }
+
+    public long getRemainingSeconds(String key, long windowMs) {
         if (key == null) return 0;
-        Deque<Long> timestamps = attemptStore.get(key);
-        if (timestamps == null || timestamps.isEmpty()) return 0;
+        Deque<Long> timestamps = attemptStore.getIfPresent(key);
+        if (timestamps == null) return 0;
 
         synchronized (timestamps) {
+            pruneExpired(timestamps, System.currentTimeMillis(), windowMs);
             Long oldest = timestamps.peekFirst();
             if (oldest == null) return 0;
             long elapsed = System.currentTimeMillis() - oldest;
-            return Math.max(1, (WINDOW_MS - elapsed) / 1000);
+            return Math.max(1, (windowMs - elapsed) / 1000);
+        }
+    }
+
+    private void pruneExpired(Deque<Long> timestamps, long now, long windowMs) {
+        while (!timestamps.isEmpty() && (now - timestamps.peekFirst()) > windowMs) {
+            timestamps.pollFirst();
         }
     }
 }

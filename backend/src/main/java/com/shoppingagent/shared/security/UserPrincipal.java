@@ -14,6 +14,7 @@ public class UserPrincipal implements Principal {
     private final String username;
     private final String email;
     private final String role;
+    private final Long sessionId;
 
     @Override
     public String getName() {
