@@ -42,6 +42,13 @@ public class EmailVerification {
     private Integer attempts = 0;
 
     @Builder.Default
+    @Column(name = "resend_count", nullable = false)
+    private Integer resendCount = 0;
+
+    @Column(name = "last_sent_at")
+    private LocalDateTime lastSentAt;
+
+    @Builder.Default
     @Column(name = "is_used", nullable = false)
     private Boolean isUsed = false;
 

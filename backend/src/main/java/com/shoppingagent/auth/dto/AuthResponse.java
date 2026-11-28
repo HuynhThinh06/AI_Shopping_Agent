@@ -1,5 +1,6 @@
 package com.shoppingagent.auth.dto;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -12,7 +13,14 @@ import lombok.NoArgsConstructor;
 public class AuthResponse {
     private String token; // Access Token (cho backward compatibility)
     private String accessToken;
+
+    /**
+     * Refresh Token chỉ được truyền nội bộ trong tầng Server để AuthController
+     * thiết lập vào HttpOnly Cookie; tuyệt đối không serialize ra JSON response body.
+     */
+    @JsonIgnore
     private String refreshToken;
+
     private Long expiresIn;
     @Builder.Default
     private String tokenType = "Bearer";

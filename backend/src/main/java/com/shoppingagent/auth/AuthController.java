@@ -9,6 +9,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
@@ -22,10 +23,19 @@ import java.util.Map;
 @RestController
 @RequestMapping("/auth")
 @RequiredArgsConstructor
-@Tag(name = "Authentication & Authorization", description = "Đăng nhập, đăng ký và xác thực tài khoản JWT với Refresh Token Rotation (RTR)")
+@Tag(name = "Authentication & Authorization", description = "Đăng nhập, đăng ký qua Gmail OTP và xác thực JWT với Refresh Token Rotation (RTR)")
 public class AuthController {
 
+    private static final String REFRESH_COOKIE_NAME = "refreshToken";
+    private static final String REFRESH_COOKIE_PATH = "/api/auth";
+
     private final AuthService authService;
+
+    @Value("${security.cookie.secure:false}")
+    private boolean cookieSecure;
+
+    @Value("${security.cookie.same-site:Lax}")
+    private String cookieSameSite;
 
     @PostMapping("/login")
     @Operation(summary = "Đăng nhập hệ thống (bằng username hoặc email + password)")
@@ -35,18 +45,6 @@ public class AuthController {
             HttpServletResponse httpResponse
     ) {
         AuthResponse res = authService.login(request, httpRequest);
-        setRefreshTokenCookie(httpResponse, res.getRefreshToken());
-        return ResponseEntity.ok(res);
-    }
-
-    @PostMapping("/register")
-    @Operation(summary = "Đăng ký tài khoản người dùng mới (trực tiếp)")
-    public ResponseEntity<AuthResponse> register(
-            @Valid @RequestBody RegisterRequest request,
-            HttpServletRequest httpRequest,
-            HttpServletResponse httpResponse
-    ) {
-        AuthResponse res = authService.register(request, httpRequest);
         setRefreshTokenCookie(httpResponse, res.getRefreshToken());
         return ResponseEntity.ok(res);
     }
@@ -82,13 +80,12 @@ public class AuthController {
     }
 
     @PostMapping("/refresh")
-    @Operation(summary = "Làm mới Access Token thông qua Refresh Token Rotation (RTR)")
+    @Operation(summary = "Làm mới Access Token thông qua Refresh Token Rotation (RTR) trong HttpOnly Cookie")
     public ResponseEntity<AuthResponse> refreshToken(
-            @RequestBody(required = false) RefreshTokenRequest request,
             HttpServletRequest httpRequest,
             HttpServletResponse httpResponse
     ) {
-        String rawToken = extractRefreshToken(httpRequest, request);
+        String rawToken = extractRefreshTokenFromCookie(httpRequest);
         AuthResponse res = authService.refreshToken(rawToken, httpRequest);
         setRefreshTokenCookie(httpResponse, res.getRefreshToken());
         return ResponseEntity.ok(res);
@@ -97,15 +94,46 @@ public class AuthController {
     @PostMapping("/logout")
     @Operation(summary = "Đăng xuất khỏi hệ thống và vô hiệu hóa phiên làm việc")
     public ResponseEntity<Map<String, String>> logout(
-            @RequestBody(required = false) RefreshTokenRequest request,
             @AuthenticationPrincipal UserPrincipal principal,
             HttpServletRequest httpRequest,
             HttpServletResponse httpResponse
     ) {
-        String rawToken = extractRefreshToken(httpRequest, request);
-        authService.logout(rawToken, principal != null ? principal.getId() : null);
+        String rawToken = extractRefreshTokenFromCookie(httpRequest);
+        Integer userId = principal != null ? principal.getId() : null;
+        Long sessionId = principal != null ? principal.getSessionId() : null;
+        authService.logout(rawToken, userId, sessionId);
         clearRefreshTokenCookie(httpResponse);
         return ResponseEntity.ok(Map.of("message", "Đăng xuất thành công"));
+    }
+
+    @PostMapping("/change-password")
+    @Operation(summary = "Đổi mật khẩu cho tài khoản đang đăng nhập và thu hồi các phiên khác")
+    public ResponseEntity<Map<String, Object>> changePassword(
+            @Valid @RequestBody ChangePasswordRequest request,
+            @AuthenticationPrincipal UserPrincipal principal
+    ) {
+        if (principal == null || principal.getId() == null) {
+            return ResponseEntity.status(401).build();
+        }
+        authService.changePassword(principal.getId(), principal.getSessionId(), request);
+        return ResponseEntity.ok(Map.of("success", true, "message", "Đổi mật khẩu thành công. Các thiết bị khác đã được đăng xuất."));
+    }
+
+    @PostMapping("/forgot-password")
+    @Operation(summary = "Yêu cầu mã OTP khôi phục mật khẩu qua email")
+    public ResponseEntity<RegisterInitiateResponse> forgotPassword(
+            @Valid @RequestBody ForgotPasswordRequest request
+    ) {
+        return ResponseEntity.ok(authService.initiateForgotPassword(request));
+    }
+
+    @PostMapping("/reset-password")
+    @Operation(summary = "Xác thực OTP và đặt lại mật khẩu mới")
+    public ResponseEntity<Map<String, Object>> resetPassword(
+            @Valid @RequestBody ResetPasswordRequest request
+    ) {
+        authService.resetPassword(request);
+        return ResponseEntity.ok(Map.of("success", true, "message", "Đặt lại mật khẩu thành công. Vui lòng đăng nhập lại."));
     }
 
     @GetMapping("/me")
@@ -126,8 +154,8 @@ public class AuthController {
         if (principal == null) {
             return ResponseEntity.status(401).build();
         }
-        String currentToken = extractRefreshToken(httpRequest, null);
-        return ResponseEntity.ok(authService.getActiveSessions(principal.getId(), currentToken));
+        String currentToken = extractRefreshTokenFromCookie(httpRequest);
+        return ResponseEntity.ok(authService.getActiveSessions(principal.getId(), currentToken, principal.getSessionId()));
     }
 
     @DeleteMapping("/sessions/{sessionId}")
@@ -152,42 +180,39 @@ public class AuthController {
         if (principal == null) {
             return ResponseEntity.status(401).build();
         }
-        String currentToken = extractRefreshToken(httpRequest, null);
-        authService.revokeAllOtherSessions(principal.getId(), currentToken);
+        String currentToken = extractRefreshTokenFromCookie(httpRequest);
+        authService.revokeAllOtherSessions(principal.getId(), currentToken, principal.getSessionId());
         return ResponseEntity.ok(Map.of("success", true, "message", "Đã đăng xuất khỏi tất cả các thiết bị khác thành công"));
     }
 
     private void setRefreshTokenCookie(HttpServletResponse response, String refreshToken) {
         if (refreshToken == null) return;
-        ResponseCookie cookie = ResponseCookie.from("refreshToken", refreshToken)
+        ResponseCookie cookie = ResponseCookie.from(REFRESH_COOKIE_NAME, refreshToken)
                 .httpOnly(true)
-                .secure(false) // Để false ở local dev, khi deploy HTTPS sẽ qua reverse proxy
-                .sameSite("Lax")
-                .path("/")
+                .secure(cookieSecure)
+                .sameSite(cookieSameSite)
+                .path(REFRESH_COOKIE_PATH)
                 .maxAge(Duration.ofDays(7))
                 .build();
         response.addHeader(HttpHeaders.SET_COOKIE, cookie.toString());
     }
 
     private void clearRefreshTokenCookie(HttpServletResponse response) {
-        ResponseCookie cookie = ResponseCookie.from("refreshToken", "")
+        ResponseCookie cookie = ResponseCookie.from(REFRESH_COOKIE_NAME, "")
                 .httpOnly(true)
-                .secure(false)
-                .sameSite("Lax")
-                .path("/")
+                .secure(cookieSecure)
+                .sameSite(cookieSameSite)
+                .path(REFRESH_COOKIE_PATH)
                 .maxAge(0)
                 .build();
         response.addHeader(HttpHeaders.SET_COOKIE, cookie.toString());
     }
 
-    private String extractRefreshToken(HttpServletRequest request, RefreshTokenRequest body) {
-        if (body != null && body.getRefreshToken() != null && !body.getRefreshToken().isBlank()) {
-            return body.getRefreshToken().trim();
-        }
+    private String extractRefreshTokenFromCookie(HttpServletRequest request) {
         if (request != null && request.getCookies() != null) {
             for (Cookie c : request.getCookies()) {
-                if ("refreshToken".equals(c.getName())) {
-                    return c.getValue();
+                if (REFRESH_COOKIE_NAME.equals(c.getName()) && c.getValue() != null && !c.getValue().isBlank()) {
+                    return c.getValue().trim();
                 }
             }
         }

@@ -4,9 +4,12 @@ import com.shoppingagent.shared.entity.LlmRequestLog;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
+
+import java.time.LocalDateTime;
 
 @Repository
 public interface LlmRequestLogRepository extends JpaRepository<LlmRequestLog, Long> {
@@ -24,4 +27,8 @@ public interface LlmRequestLogRepository extends JpaRepository<LlmRequestLog, Lo
 
     @Query("SELECT SUM(l.tokensUsed) FROM LlmRequestLog l WHERE l.tokensUsed IS NOT NULL")
     Long findTotalTokensUsed();
+
+    @Modifying
+    @Query("DELETE FROM LlmRequestLog l WHERE l.createdAt < :cutoff")
+    int deleteByCreatedAtBefore(@Param("cutoff") LocalDateTime cutoff);
 }

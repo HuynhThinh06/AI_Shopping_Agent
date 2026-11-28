@@ -1,7 +1,9 @@
 package com.shoppingagent.audit;
 
+import com.shoppingagent.shared.security.ClientIpResolver;
 import com.shoppingagent.shared.security.UserPrincipal;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -13,6 +15,7 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 
@@ -35,6 +38,14 @@ class AuditLogServiceTest {
 
     @InjectMocks
     private AuditLogService auditLogService;
+
+    @BeforeEach
+    void setUp() {
+        ClientIpResolver ipResolver = new ClientIpResolver();
+        ReflectionTestUtils.setField(ipResolver, "trustForwardedHeaders", true);
+        ReflectionTestUtils.setField(ipResolver, "trustedProxies", List.of("127.0.0.1"));
+        ReflectionTestUtils.setField(auditLogService, "clientIpResolver", ipResolver);
+    }
 
     @AfterEach
     void tearDown() {

@@ -25,4 +25,8 @@ public interface UserSessionRepository extends JpaRepository<UserSession, Long> 
     @Modifying
     @Query("UPDATE UserSession s SET s.isRevoked = true WHERE s.user.id = :userId AND s.id <> :currentSessionId")
     void revokeAllOtherSessions(@Param("userId") Integer userId, @Param("currentSessionId") Long currentSessionId);
+
+    @Modifying
+    @Query("DELETE FROM UserSession s WHERE s.expiresAt < :cutoff OR (s.isRevoked = true AND s.lastActiveAt < :cutoff)")
+    int deleteExpiredOrRevokedBefore(@Param("cutoff") LocalDateTime cutoff);
 }
