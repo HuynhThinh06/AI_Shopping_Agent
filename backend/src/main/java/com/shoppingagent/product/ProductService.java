@@ -7,6 +7,7 @@ import com.shoppingagent.product.dto.ProductDetailDTO;
 import com.shoppingagent.shared.entity.Category;
 import com.shoppingagent.shared.entity.Product;
 import com.shoppingagent.shared.entity.ProductImage;
+import com.shoppingagent.shared.security.UrlValidator;
 import com.shoppingagent.shared.service.CloudinaryService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -46,6 +47,14 @@ public class ProductService {
         return toDetailDTO(p);
     }
 
+    public ProductDetailDTO getById(Long id, boolean includeInactive) {
+        ProductDetailDTO dto = getById(id);
+        if (!includeInactive && Boolean.FALSE.equals(dto.getIsActive())) {
+            throw new ProductNotFoundException(id);
+        }
+        return dto;
+    }
+
     @org.springframework.cache.annotation.Cacheable(value = "featuredProducts", key = "#limit")
     public List<ProductDetailDTO> getFeaturedProducts(int limit) {
         Pageable pageable = PageRequest.of(0, Math.min(Math.max(limit, 1), 30), Sort.by("avgRating").descending());
@@ -65,10 +74,16 @@ public class ProductService {
     }
 
     public List<ProductDetailDTO> getProductsForComparison(List<Long> ids) {
+        return getProductsForComparison(ids, false);
+    }
+
+    public List<ProductDetailDTO> getProductsForComparison(List<Long> ids, boolean includeInactive) {
         if (ids == null || ids.isEmpty()) {
             return Collections.emptyList();
         }
-        List<Product> products = productRepository.findByIdIn(ids);
+        List<Product> products = productRepository.findByIdIn(ids).stream()
+                .filter(p -> includeInactive || !Boolean.FALSE.equals(p.getIsActive()))
+                .collect(Collectors.toList());
         if (products.isEmpty()) return Collections.emptyList();
 
         List<Long> productIds = products.stream().map(Product::getId).collect(Collectors.toList());
@@ -149,6 +164,13 @@ public class ProductService {
                 : null;
         if (cleanSku != null && productRepository.findBySku(cleanSku).isPresent()) {
             throw new IllegalArgumentException("Mã SKU '" + cleanSku + "' đã tồn tại trong hệ thống. Vui lòng chọn mã SKU khác.");
+        }
+
+        UrlValidator.validateOptionalHttpUrl(request.getProductUrl(), "productUrl");
+        if (request.getImageUrls() != null) {
+            for (String url : request.getImageUrls()) {
+                UrlValidator.validateOptionalHttpUrl(url, "imageUrls");
+            }
         }
 
         Product product = Product.builder()
@@ -252,7 +274,10 @@ public class ProductService {
         }
         if (request.getPrice() != null) product.setPrice(request.getPrice());
         if (request.getStockQuantity() != null) product.setStockQuantity(request.getStockQuantity());
-        if (request.getProductUrl() != null) product.setProductUrl(request.getProductUrl());
+        if (request.getProductUrl() != null) {
+            UrlValidator.validateOptionalHttpUrl(request.getProductUrl(), "productUrl");
+            product.setProductUrl(request.getProductUrl());
+        }
         if (request.getSpecs() != null) product.setSpecs(request.getSpecs());
         if (request.getIsActive() != null) product.setIsActive(request.getIsActive());
 
@@ -261,6 +286,9 @@ public class ProductService {
         }
 
         if (request.getImageUrls() != null) {
+            for (String url : request.getImageUrls()) {
+                UrlValidator.validateOptionalHttpUrl(url, "imageUrls");
+            }
             product.getImages().clear();
             boolean isFirst = true;
             for (String url : request.getImageUrls()) {

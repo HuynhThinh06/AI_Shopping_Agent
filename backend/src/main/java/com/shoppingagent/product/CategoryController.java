@@ -12,6 +12,10 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
@@ -33,10 +37,12 @@ public class CategoryController {
     private final AuditLogService auditLogService;
 
     @GetMapping
-    @org.springframework.cache.annotation.Cacheable(value = "categories", key = "#includeInactive")
     @Operation(summary = "Lấy danh sách tất cả ngành hàng kèm các thuộc tính lọc GIN")
     public ResponseEntity<List<CategoryDTO>> getCategories(
             @RequestParam(required = false, defaultValue = "false") boolean includeInactive) {
+        if (includeInactive && !isAdmin()) {
+            throw new AccessDeniedException("Chỉ Quản trị viên mới được phép xem ngành hàng đã ẩn");
+        }
         List<CategoryDTO> list = categoryRepository.findAll().stream()
                 .filter(c -> includeInactive || Boolean.TRUE.equals(c.getIsActive()))
                 .map(this::toDTO)
@@ -52,6 +58,7 @@ public class CategoryController {
     }
 
     @PostMapping
+    @PreAuthorize("hasRole('ADMIN')")
     @Transactional
     @org.springframework.cache.annotation.CacheEvict(value = {"categories", "categoryFacets"}, allEntries = true)
     @Operation(summary = "Tạo mới ngành hàng (kèm danh sách thuộc tính tùy chọn)")
@@ -90,6 +97,7 @@ public class CategoryController {
     }
 
     @PutMapping("/{id}")
+    @PreAuthorize("hasRole('ADMIN')")
     @Transactional
     @org.springframework.cache.annotation.CacheEvict(value = {"categories", "categoryFacets"}, allEntries = true)
     @Operation(summary = "Cập nhật thông tin ngành hàng và danh sách thuộc tính")
@@ -131,6 +139,7 @@ public class CategoryController {
     }
 
     @PostMapping("/{id}/attributes")
+    @PreAuthorize("hasRole('ADMIN')")
     @Transactional
     @org.springframework.cache.annotation.CacheEvict(value = {"categories", "categoryFacets"}, allEntries = true)
     @Operation(summary = "Thêm hoặc cập nhật một thuộc tính lọc GIN cho ngành hàng")
@@ -198,6 +207,7 @@ public class CategoryController {
     }
 
     @DeleteMapping("/{id}/attributes/{attrId}")
+    @PreAuthorize("hasRole('ADMIN')")
     @Transactional
     @org.springframework.cache.annotation.CacheEvict(value = {"categories", "categoryFacets"}, allEntries = true)
     @Operation(summary = "Xóa một thuộc tính lọc khỏi ngành hàng")
@@ -227,6 +237,7 @@ public class CategoryController {
     }
 
     @PutMapping("/{id}/activate")
+    @PreAuthorize("hasRole('ADMIN')")
     @Transactional
     @org.springframework.cache.annotation.CacheEvict(value = {"categories", "categoryFacets"}, allEntries = true)
     @Operation(summary = "Kích hoạt lại ngành hàng")
@@ -251,6 +262,7 @@ public class CategoryController {
     }
 
     @DeleteMapping("/{id}")
+    @PreAuthorize("hasRole('ADMIN')")
     @Transactional
     @org.springframework.cache.annotation.CacheEvict(value = {"categories", "categoryFacets"}, allEntries = true)
     @Operation(summary = "Vô hiệu hóa ngành hàng")
@@ -338,5 +350,14 @@ public class CategoryController {
                 .isActive(c.getIsActive())
                 .attributes(attrDtos)
                 .build();
+    }
+
+    private boolean isAdmin() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || !auth.isAuthenticated()) {
+            return false;
+        }
+        return auth.getAuthorities().stream()
+                .anyMatch(a -> "ROLE_ADMIN".equalsIgnoreCase(a.getAuthority()));
     }
 }

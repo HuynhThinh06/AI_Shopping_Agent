@@ -10,6 +10,7 @@ import com.shoppingagent.product.ProductRepository;
 import com.shoppingagent.shared.entity.Category;
 import com.shoppingagent.shared.entity.Product;
 import com.shoppingagent.shared.entity.ProductImage;
+import com.shoppingagent.shared.security.UrlValidator;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.poi.ss.usermodel.*;
 import org.apache.poi.ss.util.CellRangeAddress;
@@ -57,6 +58,8 @@ public class ProductExcelService {
                                CacheManager cacheManager) {
         this(productRepository, categoryRepository, objectMapper, cacheManager, null);
     }
+
+    private static final int MAX_IMPORT_ROWS = 1000;
 
     private static final String[] HEADERS = {
             "ID",
@@ -122,29 +125,29 @@ public class ProductExcelService {
 
                 // 1: SKU
                 Cell c1 = row.createCell(1);
-                c1.setCellValue(p.getSku() != null ? p.getSku() : "");
+                c1.setCellValue(sanitizeExcelFormula(p.getSku() != null ? p.getSku() : ""));
                 c1.setCellStyle(dataStyle);
 
                 // 2: Name
                 Cell c2 = row.createCell(2);
-                c2.setCellValue(p.getName() != null ? p.getName() : "");
+                c2.setCellValue(sanitizeExcelFormula(p.getName() != null ? p.getName() : ""));
                 c2.setCellStyle(dataStyle);
 
                 // 3: Category Code
                 Cell c3 = row.createCell(3);
                 String catCode = p.getCategory() != null ? p.getCategory().getCode() : "";
-                c3.setCellValue(catCode);
+                c3.setCellValue(sanitizeExcelFormula(catCode));
                 c3.setCellStyle(centerStyle);
 
                 // 4: Category Name
                 Cell c4 = row.createCell(4);
                 String catName = p.getCategory() != null ? p.getCategory().getName() : "";
-                c4.setCellValue(catName);
+                c4.setCellValue(sanitizeExcelFormula(catName));
                 c4.setCellStyle(dataStyle);
 
                 // 5: Brand
                 Cell c5 = row.createCell(5);
-                c5.setCellValue(p.getBrand() != null ? p.getBrand() : "");
+                c5.setCellValue(sanitizeExcelFormula(p.getBrand() != null ? p.getBrand() : ""));
                 c5.setCellStyle(dataStyle);
 
                 // 6: Price
@@ -182,7 +185,7 @@ public class ProductExcelService {
                         specsJson = p.getSpecs().toString();
                     }
                 }
-                c11.setCellValue(specsJson);
+                c11.setCellValue(sanitizeExcelFormula(specsJson));
                 c11.setCellStyle(dataStyle);
 
                 // 12: Image URLs
@@ -194,12 +197,12 @@ public class ProductExcelService {
                             .filter(Objects::nonNull)
                             .collect(Collectors.joining(", "));
                 }
-                c12.setCellValue(imagesStr);
+                c12.setCellValue(sanitizeExcelFormula(imagesStr));
                 c12.setCellStyle(dataStyle);
 
                 // 13: Product URL
                 Cell c13 = row.createCell(13);
-                c13.setCellValue(p.getProductUrl() != null ? p.getProductUrl() : "");
+                c13.setCellValue(sanitizeExcelFormula(p.getProductUrl() != null ? p.getProductUrl() : ""));
                 c13.setCellStyle(dataStyle);
             }
 
@@ -364,11 +367,19 @@ public class ProductExcelService {
             throw new IllegalArgumentException("Định dạng file không hợp lệ! Vui lòng chỉ tải lên file Excel (.xlsx hoặc .xls).");
         }
 
+        byte[] fileBytes = file.getBytes();
+        if (!hasValidExcelMagicBytes(fileBytes, filename.toLowerCase().endsWith(".xlsx"))) {
+            throw new IllegalArgumentException("Nội dung tập tin không khớp định dạng Excel (.xlsx / .xls) hợp lệ.");
+        }
+
         ProductExcelImportResultDTO result = ProductExcelImportResultDTO.builder().build();
 
-        try (Workbook workbook = WorkbookFactory.create(file.getInputStream())) {
+        try (Workbook workbook = WorkbookFactory.create(new java.io.ByteArrayInputStream(fileBytes))) {
             Sheet sheet = workbook.getSheetAt(0);
             int lastRowNum = sheet.getLastRowNum();
+            if (lastRowNum > MAX_IMPORT_ROWS) {
+                throw new IllegalArgumentException("File Excel vượt quá giới hạn tối đa " + MAX_IMPORT_ROWS + " dòng mỗi lần nhập.");
+            }
             log.info("[ProductExcel] Importing from file '{}', rows found: {}", filename, lastRowNum);
 
             for (int r = 1; r <= lastRowNum; r++) {
@@ -416,6 +427,12 @@ public class ProductExcelService {
 
                     if (price == null || price <= 0) {
                         result.getErrors().add("Dòng " + humanRowNum + ": Giá bán không hợp lệ (phải là số nguyên dương).");
+                        result.setErrorCount(result.getErrorCount() + 1);
+                        continue;
+                    }
+
+                    if (!productUrl.isBlank() && !UrlValidator.isValidHttpUrl(productUrl)) {
+                        result.getErrors().add("Dòng " + humanRowNum + ": Đường dẫn sản phẩm gốc không hợp lệ (chỉ chấp nhận http:// hoặc https://).");
                         result.setErrorCount(result.getErrorCount() + 1);
                         continue;
                     }
@@ -591,8 +608,35 @@ public class ProductExcelService {
         if (raw == null || raw.isBlank()) return Collections.emptyList();
         return Arrays.stream(raw.split("[,;\n]"))
                 .map(String::trim)
-                .filter(s -> !s.isBlank() && (s.startsWith("http://") || s.startsWith("https://")))
+                .filter(UrlValidator::isValidHttpUrl)
                 .collect(Collectors.toList());
+    }
+
+    /**
+     * Ngăn chặn Excel Formula Injection (CSV/XLSX Injection) khi quản trị viên mở file export.
+     */
+    String sanitizeExcelFormula(String value) {
+        if (value == null || value.isEmpty()) {
+            return "";
+        }
+        char first = value.charAt(0);
+        if (first == '=' || first == '+' || first == '-' || first == '@' || first == '\t' || first == '\r') {
+            return "'" + value;
+        }
+        return value;
+    }
+
+    private boolean hasValidExcelMagicBytes(byte[] data, boolean expectXlsx) {
+        if (data == null || data.length < 4) {
+            return false;
+        }
+        if (expectXlsx) {
+            // ZIP / OOXML: 50 4B 03 04
+            return data[0] == 0x50 && data[1] == 0x4B && data[2] == 0x03 && data[3] == 0x04;
+        }
+        // OLE2 (.xls): D0 CF 11 E0
+        return (data[0] & 0xFF) == 0xD0 && (data[1] & 0xFF) == 0xCF
+                && (data[2] & 0xFF) == 0x11 && (data[3] & 0xFF) == 0xE0;
     }
 
     private boolean isRowEmpty(Row row) {

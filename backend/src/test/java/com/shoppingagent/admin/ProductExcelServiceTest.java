@@ -217,4 +217,73 @@ class ProductExcelServiceTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Định dạng file không hợp lệ");
     }
+
+    @Test
+    @DisplayName("Bảo mật: Trung hòa Excel Formula Injection (=, +, -, @) khi xuất file Excel")
+    void shouldSanitizeExcelFormulaInjectionOnExport() throws Exception {
+        Category laptopCat = Category.builder().code("laptop").name("Laptop").build();
+        Product maliciousProduct = Product.builder()
+                .id(2L)
+                .sku("=CMD|' /C calc'!A0")
+                .name("+SUM(1,2)")
+                .category(laptopCat)
+                .brand("@EvilBrand")
+                .price(15_000_000L)
+                .isActive(true)
+                .productUrl("https://example.com/safe")
+                .build();
+
+        when(productRepository.findForExport("", "")).thenReturn(List.of(maliciousProduct));
+
+        byte[] excelBytes = productExcelService.exportProductsToExcel("", "");
+        try (Workbook wb = new XSSFWorkbook(new ByteArrayInputStream(excelBytes))) {
+            Sheet sheet = wb.getSheet("Danh sách sản phẩm");
+            Row row = sheet.getRow(1);
+            assertThat(row.getCell(1).getStringCellValue()).isEqualTo("'=CMD|' /C calc'!A0");
+            assertThat(row.getCell(2).getStringCellValue()).isEqualTo("'+SUM(1,2)");
+            assertThat(row.getCell(5).getStringCellValue()).isEqualTo("'@EvilBrand");
+        }
+    }
+
+    @Test
+    @DisplayName("Bảo mật: Từ chối file giả mạo đuôi .xlsx có magic bytes không hợp lệ")
+    void shouldRejectFakeXlsxMagicBytes() {
+        MockMultipartFile fakeXlsx = new MockMultipartFile(
+                "file", "fake.xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "<script>alert(1)</script>".getBytes()
+        );
+        assertThatThrownBy(() -> productExcelService.importProductsFromExcel(fakeXlsx))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("không khớp định dạng Excel");
+    }
+
+    @Test
+    @DisplayName("Bảo mật: Từ chối URL javascript: trong cột Đường dẫn sản phẩm khi Import Excel")
+    void shouldRejectJavascriptProductUrlInImport() throws Exception {
+        Category laptopCat = Category.builder().code("laptop").name("Laptop").build();
+        when(categoryRepository.findByCode("laptop")).thenReturn(Optional.of(laptopCat));
+
+        byte[] excelData;
+        try (Workbook wb = new XSSFWorkbook(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            Sheet sheet = wb.createSheet("Import");
+            sheet.createRow(0).createCell(1).setCellValue("SKU (*)");
+            Row r1 = sheet.createRow(1);
+            r1.createCell(1).setCellValue("XSS-SKU-01");
+            r1.createCell(2).setCellValue("Evil Product");
+            r1.createCell(3).setCellValue("laptop");
+            r1.createCell(6).setCellValue(10_000_000);
+            r1.createCell(13).setCellValue("javascript:alert(document.cookie)");
+            wb.write(out);
+            excelData = out.toByteArray();
+        }
+
+        MockMultipartFile file = new MockMultipartFile("file", "xss.xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", excelData);
+
+        ProductExcelImportResultDTO result = productExcelService.importProductsFromExcel(file);
+        assertThat(result.getErrorCount()).isEqualTo(1);
+        assertThat(result.getSuccessCount()).isZero();
+        assertThat(result.getErrors().get(0)).contains("Đường dẫn sản phẩm gốc không hợp lệ");
+    }
 }

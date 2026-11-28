@@ -1,15 +1,20 @@
 package com.shoppingagent.search;
 
-import com.shoppingagent.admin.UserRepository;
 import com.shoppingagent.search.dto.SearchRequest;
 import com.shoppingagent.search.dto.SearchResponse;
 import com.shoppingagent.shared.entity.SearchQuery;
-import com.shoppingagent.shared.entity.User;
+import com.shoppingagent.shared.exception.TooManyRequestsException;
+import com.shoppingagent.shared.security.ClientIpResolver;
+import com.shoppingagent.shared.security.RateLimiterService;
+import com.shoppingagent.shared.security.UserPrincipal;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.*;
@@ -20,45 +25,61 @@ import java.util.*;
 @Tag(name = "Search", description = "Tìm kiếm và xếp hạng sản phẩm bằng ngôn ngữ tự nhiên")
 public class SearchController {
 
+    private static final int SEARCH_MAX_PER_MIN = 15;
+    private static final long SEARCH_WINDOW_MS = 60_000L;
+
     private final SearchService searchService;
     private final SearchQueryRepository searchQueryRepository;
-    private final UserRepository userRepository;
+
+    @Autowired(required = false)
+    private RateLimiterService rateLimiterService;
+
+    @Autowired(required = false)
+    private ClientIpResolver clientIpResolver;
 
     @PostMapping
     @Operation(
         summary = "Tìm kiếm sản phẩm",
         description = "Nhận câu truy vấn ngôn ngữ tự nhiên, trích xuất ràng buộc bằng LLM, xếp hạng và trả về top-K sản phẩm phù hợp nhất."
     )
-    public ResponseEntity<SearchResponse> search(@Valid @RequestBody SearchRequest request) {
-        Long resolvedUserId = request.getUserId();
-        if (resolvedUserId == null && request.getUserEmail() != null && !request.getUserEmail().isBlank()) {
-            Optional<User> uOpt = userRepository.findByEmail(request.getUserEmail().trim().toLowerCase());
-            if (uOpt.isPresent()) {
-                resolvedUserId = uOpt.get().getId().longValue();
+    public ResponseEntity<SearchResponse> search(
+            @Valid @RequestBody SearchRequest request,
+            @AuthenticationPrincipal UserPrincipal principal,
+            HttpServletRequest httpRequest
+    ) {
+        if (rateLimiterService != null) {
+            String clientIp = clientIpResolver != null
+                    ? clientIpResolver.resolveClientIp(httpRequest)
+                    : (httpRequest != null && httpRequest.getRemoteAddr() != null ? httpRequest.getRemoteAddr() : "127.0.0.1");
+            String key = "search:ip:" + clientIp;
+            if (!rateLimiterService.tryConsume(key, SEARCH_MAX_PER_MIN, SEARCH_WINDOW_MS)) {
+                long wait = rateLimiterService.getRemainingSeconds(key, SEARCH_WINDOW_MS);
+                throw new TooManyRequestsException("Bạn đang tìm kiếm quá nhanh. Vui lòng thử lại sau " + wait + " giây.");
             }
         }
+
+        // Chỉ gắn userId khi đã xác thực JWT hợp lệ — tuyệt đối không tin userId/userEmail từ client body
+        Long resolvedUserId = (principal != null && principal.getId() != null)
+                ? principal.getId().longValue()
+                : null;
+
         SearchResponse response = searchService.search(request, resolvedUserId);
         return ResponseEntity.ok(response);
     }
 
     @GetMapping("/history")
     @Operation(
-        summary = "Lấy lịch sử tìm kiếm theo người dùng",
-        description = "Lấy danh sách các câu tìm kiếm gần nhất được lưu cho tài khoản cá nhân của người dùng."
+        summary = "Lấy lịch sử tìm kiếm của tài khoản đang đăng nhập",
+        description = "Chỉ trả về lịch sử tìm kiếm thuộc quyền sở hữu của người dùng đã xác thực JWT."
     )
     public ResponseEntity<List<Map<String, Object>>> getSearchHistory(
-            @RequestParam(required = false) String userEmail,
-            @RequestParam(required = false) Integer userId,
-            @RequestParam(required = false) String sessionId
+            @AuthenticationPrincipal UserPrincipal principal
     ) {
-        List<SearchQuery> list = Collections.emptyList();
-        if (userId != null) {
-            list = searchQueryRepository.findTop20ByUserIdOrderByCreatedAtDesc(userId);
-        } else if (userEmail != null && !userEmail.isBlank()) {
-            list = searchQueryRepository.findTop20ByUserEmailOrderByCreatedAtDesc(userEmail.trim().toLowerCase());
-        } else if (sessionId != null && !sessionId.isBlank()) {
-            list = searchQueryRepository.findTop20BySessionIdOrderByCreatedAtDesc(sessionId);
+        if (principal == null || principal.getId() == null) {
+            return ResponseEntity.status(401).build();
         }
+
+        List<SearchQuery> list = searchQueryRepository.findTop20ByUserIdOrderByCreatedAtDesc(principal.getId());
 
         List<Map<String, Object>> result = new ArrayList<>();
         for (SearchQuery sq : list) {
