@@ -18,6 +18,7 @@ import {
   LogIn,
 } from 'lucide-react';
 import { getAuthUser, logoutUser, getFavoriteIds, getCompareIds, type AuthUser } from '../../utils/storage';
+import { authApi } from '../../api/authApi';
 
 export const Navbar: React.FC = () => {
   const location = useLocation();
@@ -286,7 +287,8 @@ export const Navbar: React.FC = () => {
 
                   <button
                     type="button"
-                    onClick={() => {
+                    onClick={async () => {
+                      await authApi.logout();
                       logoutUser();
                       setDropdownOpen(false);
                       navigate('/auth?mode=login');

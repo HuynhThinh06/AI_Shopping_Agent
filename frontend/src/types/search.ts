@@ -21,6 +21,9 @@ export interface RankedProduct {
   name?: string;
   brand?: string;
   price: number;
+  originalPrice?: number | null;
+  discountPercent?: number | null;
+  priceUpdatedAt?: string | null;
   avgRating?: number;
   reviewCount?: number;
   primaryImageUrl?: string;

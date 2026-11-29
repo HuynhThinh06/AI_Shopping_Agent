@@ -1,5 +1,4 @@
 import { apiClient } from './client';
-import { getRefreshToken } from '../utils/storage';
 
 export interface LoginRequest {
   usernameOrEmail: string;
@@ -25,7 +24,6 @@ export interface UserSummary {
 export interface AuthResponse {
   token: string;
   accessToken?: string;
-  refreshToken?: string;
   expiresIn?: number;
   tokenType: string;
   user: UserSummary;
@@ -56,14 +54,24 @@ export interface ResendOtpRequest {
   email: string;
 }
 
+export interface ChangePasswordRequest {
+  currentPassword: string;
+  newPassword: string;
+}
+
+export interface ForgotPasswordRequest {
+  email: string;
+}
+
+export interface ResetPasswordRequest {
+  email: string;
+  otp: string;
+  newPassword: string;
+}
+
 export const authApi = {
   login: async (data: LoginRequest): Promise<AuthResponse> => {
     const res = await apiClient.post<AuthResponse>('/auth/login', data);
-    return res.data;
-  },
-
-  register: async (data: RegisterRequest): Promise<AuthResponse> => {
-    const res = await apiClient.post<AuthResponse>('/auth/register', data);
     return res.data;
   },
 
@@ -82,21 +90,32 @@ export const authApi = {
     return res.data;
   },
 
-  refreshToken: async (token?: string): Promise<AuthResponse> => {
-    const fallbackToken = token || getRefreshToken();
-    const res = await apiClient.post<AuthResponse>('/auth/refresh', {
-      refreshToken: fallbackToken || undefined,
-    });
+  refreshToken: async (): Promise<AuthResponse> => {
+    const res = await apiClient.post<AuthResponse>('/auth/refresh', {});
     return res.data;
   },
 
   logout: async (): Promise<void> => {
-    const token = getRefreshToken();
     try {
-      await apiClient.post('/auth/logout', { refreshToken: token || undefined });
+      await apiClient.post('/auth/logout', {});
     } catch {
       // Ignored: cleanup client-side regardless
     }
+  },
+
+  changePassword: async (data: ChangePasswordRequest): Promise<{ success: boolean; message: string }> => {
+    const res = await apiClient.post<{ success: boolean; message: string }>('/auth/change-password', data);
+    return res.data;
+  },
+
+  forgotPassword: async (data: ForgotPasswordRequest): Promise<RegisterInitiateResponse> => {
+    const res = await apiClient.post<RegisterInitiateResponse>('/auth/forgot-password', data);
+    return res.data;
+  },
+
+  resetPassword: async (data: ResetPasswordRequest): Promise<{ success: boolean; message: string }> => {
+    const res = await apiClient.post<{ success: boolean; message: string }>('/auth/reset-password', data);
+    return res.data;
   },
 
   getMe: async (): Promise<UserSummary> => {

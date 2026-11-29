@@ -155,6 +155,9 @@ public interface ProductRepository extends JpaRepository<Product, Long> {
 
     java.util.Optional<Product> findBySku(String sku);
 
+    @Query("SELECT p FROM Product p WHERE p.isActive = TRUE AND p.productUrl IS NOT NULL AND TRIM(p.productUrl) <> '' ORDER BY p.id ASC")
+    List<Product> findActiveWithProductUrl();
+
     @org.springframework.data.jpa.repository.EntityGraph(attributePaths = {"category", "images"})
     @Query("""
         SELECT p FROM Product p

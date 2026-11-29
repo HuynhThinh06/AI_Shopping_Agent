@@ -20,19 +20,32 @@ public class EmailService {
     @Value("${spring.mail.username:}")
     private String fromEmail;
 
+    @Value("${security.otp.log-plaintext:false}")
+    private boolean logPlaintextOtp;
+
     /**
-     * Gửi Email chứa mã OTP 6 chữ số với giao diện HTML thương hiệu chuyên nghiệp.
-     * Có cơ chế fallback: Nếu chưa cấu hình App Password hoặc gặp lỗi mạng trong lúc dev,
-     * hệ thống sẽ in trực tiếp OTP ra console log để developer kiểm thử ngay lập tức.
+     * Gửi Email chứa mã OTP 6 chữ số với giao diện HTML.
+     * Chỉ cho phép ghi OTP ra log khi bật cờ dev (security.otp.log-plaintext=true).
+     * Trên Production (logPlaintextOtp=false), nếu chưa cấu hình SMTP hoặc gửi lỗi sẽ ném ngoại lệ thật.
      */
     public boolean sendOtpEmail(String toEmail, String otp, String purpose) {
-        log.info("==================================================================");
-        log.info("[OTP NOTIFICATION] To: {} | Purpose: {} | OTP CODE: >>> {} <<<", toEmail, purpose, otp);
-        log.info("==================================================================");
+        String maskedEmail = maskEmail(toEmail);
+
+        if (logPlaintextOtp) {
+            log.info("==================================================================");
+            log.info("[OTP DEV NOTIFICATION] To: {} | Purpose: {} | OTP CODE: >>> {} <<<", toEmail, purpose, otp);
+            log.info("==================================================================");
+        } else {
+            log.info("[EmailService] Preparing OTP email for {} (purpose: {})", maskedEmail, purpose);
+        }
 
         if (mailSender == null || fromEmail == null || fromEmail.isBlank()) {
-            log.warn("[EmailService] Chưa cấu hình spring.mail.username. Chế độ DEV: Sử dụng mã OTP hiển thị ở log phía trên.");
-            return true;
+            if (logPlaintextOtp) {
+                log.warn("[EmailService] Chưa cấu hình spring.mail.username. Chế độ DEV: Sử dụng mã OTP hiển thị ở log.");
+                return true;
+            }
+            log.error("[EmailService] SMTP chưa được cấu hình trên môi trường không cho phép log OTP.");
+            throw new IllegalStateException("Hệ thống gửi email xác thực chưa sẵn sàng. Vui lòng thử lại sau.");
         }
 
         try {
@@ -41,18 +54,29 @@ public class EmailService {
 
             helper.setFrom(fromEmail, "ShoppingAgent AI");
             helper.setTo(toEmail);
-            helper.setSubject("[ShoppingAgent AI] " + purpose + " - Mã xác thực của bạn: " + otp);
+            helper.setSubject("[ShoppingAgent AI] " + purpose + " - Mã xác thực của bạn");
 
             String htmlContent = buildOtpHtmlTemplate(otp, purpose);
             helper.setText(htmlContent, true);
 
             mailSender.send(message);
-            log.info("[EmailService] Đã gửi thành công email OTP tới: {}", toEmail);
+            log.info("[EmailService] Đã gửi thành công email OTP tới: {}", maskedEmail);
             return true;
         } catch (Exception e) {
-            log.error("[EmailService] Không thể gửi email tới {}: {}. (Dùng mã OTP trong log để kiểm thử)", toEmail, e.getMessage());
-            return true; // Không block quy trình kiểm thử local
+            log.error("[EmailService] Không thể gửi email tới {}: {}", maskedEmail, e.getMessage());
+            if (logPlaintextOtp) {
+                return true;
+            }
+            throw new IllegalStateException("Không thể gửi email xác thực lúc này. Vui lòng thử lại sau.", e);
         }
+    }
+
+    private String maskEmail(String email) {
+        if (email == null || !email.contains("@")) return "***";
+        String[] parts = email.split("@", 2);
+        String local = parts[0];
+        String prefix = local.length() <= 2 ? local.substring(0, 1) : local.substring(0, 2);
+        return prefix + "***@" + parts[1];
     }
 
     private String buildOtpHtmlTemplate(String otp, String purpose) {

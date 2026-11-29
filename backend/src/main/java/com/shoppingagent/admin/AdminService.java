@@ -3,6 +3,7 @@ package com.shoppingagent.admin;
 import com.shoppingagent.admin.dto.*;
 import com.shoppingagent.audit.AuditAction;
 import com.shoppingagent.audit.AuditLogService;
+import com.shoppingagent.auth.UserSessionRepository;
 import com.shoppingagent.product.CategoryRepository;
 import com.shoppingagent.product.ProductRepository;
 import com.shoppingagent.review.ReviewRepository;
@@ -11,6 +12,7 @@ import com.shoppingagent.review.SummarizerService;
 import com.shoppingagent.review.dto.ReviewResponseDTO;
 import com.shoppingagent.search.SearchQueryRepository;
 import com.shoppingagent.shared.entity.*;
+import com.shoppingagent.shared.security.SessionAuthCacheService;
 import com.shoppingagent.shared.security.UserAuthCacheService;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Query;
@@ -57,6 +59,12 @@ public class AdminService {
 
     @Autowired(required = false)
     private SummarizerService summarizerService;
+
+    @Autowired(required = false)
+    private UserSessionRepository userSessionRepository;
+
+    @Autowired(required = false)
+    private SessionAuthCacheService sessionAuthCacheService;
 
     // ── 1. Thống kê tổng quan (Dashboard / KPIs) ────────────────────────────
 
@@ -949,6 +957,14 @@ public class AdminService {
         if (userAuthCacheService != null) {
             userAuthCacheService.evictUser(id);
         }
+        if (willLock) {
+            if (userSessionRepository != null) {
+                userSessionRepository.revokeAllByUserId(id);
+            }
+            if (sessionAuthCacheService != null) {
+                sessionAuthCacheService.evictAllSessions();
+            }
+        }
 
         if (auditLogService != null) {
             AuditAction action = willLock ? AuditAction.USER_LOCK : AuditAction.USER_UNLOCK;
@@ -999,6 +1015,12 @@ public class AdminService {
 
         if (userAuthCacheService != null) {
             userAuthCacheService.evictUser(id);
+        }
+        if (userSessionRepository != null) {
+            userSessionRepository.revokeAllByUserId(id);
+        }
+        if (sessionAuthCacheService != null) {
+            sessionAuthCacheService.evictAllSessions();
         }
 
         if (auditLogService != null) {

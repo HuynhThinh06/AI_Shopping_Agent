@@ -200,3 +200,10 @@ export async function getDashboardTrends(days: 7 | 14 | 30 | 90 = 14): Promise<D
   return res.data;
 }
 
+export async function getAutoPriceSyncStatus(): Promise<import('../types/product').AutoPriceSyncStatusDTO> {
+  const res = await apiClient.get<import('../types/product').AutoPriceSyncStatusDTO>(
+    '/admin/products/prices/auto-sync/status'
+  );
+  return res.data;
+}
+

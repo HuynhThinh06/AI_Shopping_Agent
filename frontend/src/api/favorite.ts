@@ -6,13 +6,9 @@ export interface ToggleFavoriteResponse {
   message: string;
 }
 
-export async function fetchUserFavoriteIds(userEmail?: string, userId?: number): Promise<number[] | null> {
+export async function fetchUserFavoriteIds(): Promise<number[] | null> {
   try {
-    const params: Record<string, string | number> = {};
-    if (userEmail) params.userEmail = userEmail;
-    if (userId) params.userId = userId;
-
-    const res = await apiClient.get<number[]>('/favorites', { params });
+    const res = await apiClient.get<number[]>('/favorites');
     return Array.isArray(res.data) ? res.data : [];
   } catch (err) {
     console.warn('[Favorites API] Failed to fetch favorites from backend:', err);
@@ -20,12 +16,10 @@ export async function fetchUserFavoriteIds(userEmail?: string, userId?: number):
   }
 }
 
-export async function toggleUserFavorite(productId: number, userEmail?: string, userId?: number): Promise<boolean> {
+export async function toggleUserFavorite(productId: number): Promise<boolean> {
   try {
     const res = await apiClient.post<ToggleFavoriteResponse>('/favorites/toggle', {
       productId,
-      userEmail,
-      userId,
     });
     return res.data.isFavorite;
   } catch (err) {
@@ -34,13 +28,9 @@ export async function toggleUserFavorite(productId: number, userEmail?: string, 
   }
 }
 
-export async function removeUserFavorite(productId: number, userEmail?: string, userId?: number): Promise<void> {
+export async function removeUserFavorite(productId: number): Promise<void> {
   try {
-    const params: Record<string, string | number> = {};
-    if (userEmail) params.userEmail = userEmail;
-    if (userId) params.userId = userId;
-
-    await apiClient.delete(`/favorites/${productId}`, { params });
+    await apiClient.delete(`/favorites/${productId}`);
   } catch (err) {
     console.error('[Favorites API] Failed to delete favorite:', err);
   }

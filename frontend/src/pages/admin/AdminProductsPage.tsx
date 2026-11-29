@@ -9,10 +9,11 @@ import {
   downloadExcelTemplate,
   importProductsExcel,
   bulkUpdateProducts,
+  getAutoPriceSyncStatus,
 } from '../../api/adminApi';
 import type { ProductExcelImportResultDTO } from '../../api/adminApi';
 import type { CategoryOption } from '../../types/admin';
-import type { ProductDetailDTO } from '../../types/product';
+import type { ProductDetailDTO, AutoPriceSyncStatusDTO } from '../../types/product';
 import type { PageResponse } from '../../types/review';
 import {
   Package,
@@ -32,6 +33,7 @@ import {
   FileCheck,
   AlertTriangle,
   EyeOff,
+  Clock,
 } from 'lucide-react';
 
 const DEFAULT_CATEGORIES: CategoryOption[] = [
@@ -72,6 +74,38 @@ export const AdminProductsPage: React.FC = () => {
   const [isDownloadingTemplate, setIsDownloadingTemplate] = useState<boolean>(false);
   const [importResult, setImportResult] = useState<ProductExcelImportResultDTO | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
+
+  // Built-in Server Auto Price Sync Status (read-only)
+  const [autoSyncStatus, setAutoSyncStatus] = useState<AutoPriceSyncStatusDTO | null>(null);
+
+  const loadAutoSyncStatus = async () => {
+    try {
+      const st = await getAutoPriceSyncStatus();
+      setAutoSyncStatus(st);
+      return st;
+    } catch {
+      return null;
+    }
+  };
+
+  useEffect(() => {
+    loadAutoSyncStatus();
+  }, []);
+
+  useEffect(() => {
+    if (!autoSyncStatus?.running) return;
+    const timer = window.setInterval(async () => {
+      const next = await loadAutoSyncStatus();
+      if (next && !next.running) {
+        loadProducts(page);
+        if (next.lastMessage) {
+          setFeedback(next.lastMessage);
+          setTimeout(() => setFeedback(null), 5000);
+        }
+      }
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [autoSyncStatus?.running, page]);
 
   const handleExport = async () => {
     setIsExporting(true);
@@ -313,6 +347,43 @@ export const AdminProductsPage: React.FC = () => {
         </div>
       )}
 
+      {/* Server Built-in Auto Price Sync Status Bar (read-only) */}
+      {autoSyncStatus && (
+        <div className="bg-warm-surface border-2 border-warm-text rounded-2xl p-4 shadow-brutal mb-6">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-black bg-emerald-100 text-emerald-900 border border-emerald-400">
+                <Clock className="w-3 h-3" />
+                <span>{autoSyncStatus.scheduleDescription}</span>
+              </span>
+              {autoSyncStatus.running && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-black bg-amber-100 text-amber-900 border border-amber-400">
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  <span>
+                    Đang chạy ({autoSyncStatus.processedCount}/{autoSyncStatus.totalTargets || '...'})
+                  </span>
+                </span>
+              )}
+              {autoSyncStatus.lastFinishedAt && !autoSyncStatus.running && (
+                <span className="text-[11px] font-bold text-warm-muted">
+                  Lần cuối:{' '}
+                  {new Date(autoSyncStatus.lastFinishedAt).toLocaleString('vi-VN', {
+                    day: '2-digit',
+                    month: '2-digit',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}
+                </span>
+              )}
+            </div>
+            <div className="text-xs font-bold text-warm-text">
+              {autoSyncStatus.lastMessage ||
+                'Hệ thống tự động quét giá từ link nguồn và lưu lịch sử giá mỗi ngày.'}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Filter and Search Bar */}
       <div className="bg-warm-surface border-2 border-warm-text rounded-2xl p-4 shadow-brutal mb-6">
         <form onSubmit={handleSearch} className="flex flex-wrap items-center gap-3">
@@ -471,7 +542,26 @@ export const AdminProductsPage: React.FC = () => {
                       </td>
                       <td className="py-3.5 px-3 font-bold">{prod.brand}</td>
                       <td className="py-3.5 px-3 font-mono font-bold text-warm-primary-text whitespace-nowrap">
-                        {formatPrice(prod.price)}
+                        <div className="flex flex-col gap-0.5">
+                          <div className="flex items-center gap-1.5">
+                            <span>{formatPrice(prod.price)}</span>
+                            {prod.originalPrice && prod.originalPrice > prod.price && (
+                              <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-300 text-[10px] font-black">
+                                -{prod.discountPercent || Math.round(((prod.originalPrice - prod.price) / prod.originalPrice) * 100)}%
+                              </span>
+                            )}
+                          </div>
+                          {prod.originalPrice && prod.originalPrice > prod.price && (
+                            <span className="text-[11px] text-warm-muted line-through">
+                              {formatPrice(prod.originalPrice)}
+                            </span>
+                          )}
+                          {prod.priceUpdatedAt && (
+                            <span className="text-[10px] font-sans text-warm-muted">
+                              CN: {new Date(prod.priceUpdatedAt).toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit' })}
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="py-3.5 px-3 whitespace-nowrap">
                         <div className="flex flex-col gap-1">

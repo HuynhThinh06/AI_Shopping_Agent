@@ -1,7 +1,8 @@
-import React from 'react';
-import { BrowserRouter, Routes, Route, Navigate, Outlet } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { BrowserRouter, Routes, Route, Navigate, Outlet, useLocation } from 'react-router-dom';
 import { AppLayout } from './components/layout/AppLayout';
 import { getAuthUser, getAuthToken } from './utils/storage';
+import { bootstrapAuthSession } from './api/client';
 
 // P0: Core User Flow
 import { HomePage } from './pages/HomePage';
@@ -30,17 +31,47 @@ import { AdminUsersPage } from './pages/admin/AdminUsersPage';
 import { AdminAuditLogsPage } from './pages/admin/AdminAuditLogsPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 
+// Guard bảo vệ các trang yêu cầu đăng nhập
+const RequireAuth: React.FC = () => {
+  const location = useLocation();
+  const user = getAuthUser();
+  const token = getAuthToken();
+  if (!user || !token) {
+    const redirect = encodeURIComponent(location.pathname + location.search);
+    return <Navigate to={`/auth?redirect=${redirect}&expired=1`} replace />;
+  }
+  return <Outlet />;
+};
+
 // Guard bảo vệ các trang quản trị
 const AdminLayout: React.FC = () => {
+  const location = useLocation();
   const user = getAuthUser();
   const token = getAuthToken();
   if (!user || !token || !user.role?.toLowerCase().includes('admin')) {
-    return <Navigate to="/auth?redirect=/admin/dashboard&expired=1" replace />;
+    const redirect = encodeURIComponent(location.pathname + location.search);
+    return <Navigate to={`/auth?redirect=${redirect}&expired=1`} replace />;
   }
   return <Outlet />;
 };
 
 export const App: React.FC = () => {
+  const [sessionReady, setSessionReady] = useState<boolean>(() => Boolean(getAuthToken() || !getAuthUser()));
+
+  useEffect(() => {
+    if (!sessionReady) {
+      bootstrapAuthSession().finally(() => setSessionReady(true));
+    }
+  }, [sessionReady]);
+
+  if (!sessionReady) {
+    return (
+      <div className="min-h-screen bg-warm-bg flex items-center justify-center text-xs font-bold text-warm-muted">
+        Đang khôi phục phiên đăng nhập an toàn...
+      </div>
+    );
+  }
+
   return (
     <BrowserRouter>
       <Routes>
@@ -50,17 +81,21 @@ export const App: React.FC = () => {
           <Route path="/search" element={<SearchResultsPage />} />
           <Route path="/product/:id" element={<ProductDetailPage />} />
 
-          {/* P2: Extended User Features */}
+          {/* Public Catalog & Compare */}
           <Route path="/category" element={<CategoryPage />} />
           <Route path="/category/:code" element={<CategoryPage />} />
           <Route path="/compare" element={<ComparePage />} />
-          <Route path="/favorites" element={<FavoritesPage />} />
-          <Route path="/history" element={<HistoryPage />} />
-          <Route path="/my-reviews" element={<MyReviewsPage />} />
           <Route path="/auth" element={<AuthPage />} />
           <Route path="/login" element={<AuthPage />} />
           <Route path="/register" element={<AuthPage />} />
-          <Route path="/settings" element={<SettingsPage />} />
+
+          {/* Authenticated User Features */}
+          <Route element={<RequireAuth />}>
+            <Route path="/favorites" element={<FavoritesPage />} />
+            <Route path="/history" element={<HistoryPage />} />
+            <Route path="/my-reviews" element={<MyReviewsPage />} />
+            <Route path="/settings" element={<SettingsPage />} />
+          </Route>
 
           {/* P1 & P2: Admin Control Center (Yêu cầu quyền Admin) */}
           <Route element={<AdminLayout />}>

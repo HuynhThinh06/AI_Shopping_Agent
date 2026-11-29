@@ -1,42 +1,50 @@
 package com.shoppingagent.product;
 
+import com.shoppingagent.product.dto.ProductCreateRequest;
 import com.shoppingagent.product.dto.ProductDetailDTO;
+import com.shoppingagent.product.dto.ProductPriceHistoryDTO;
+import com.shoppingagent.product.dto.ProductUpdateRequest;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
 
-/**
- * Controller quản lý thông tin sản phẩm.
- *
- * Endpoints:
- *   GET  /products          — Danh sách có filter + phân trang
- *   GET  /products/{id}     — Chi tiết sản phẩm theo ID
- *   POST /products          — Tạo sản phẩm mới (có upload ảnh)
- */
+import java.util.List;
+
 @RestController
 @RequestMapping("/products")
-@RequiredArgsConstructor
 @Tag(name = "Products", description = "Quản lý thông tin sản phẩm")
 public class ProductController {
 
-    private final ProductService productService;
+    private static final int MAX_BATCH_IDS = 20;
 
-    // ── [MỚI - B7] GET /products ─────────────────────────────────────────────
+    private final ProductService productService;
+    private final PriceHistoryService priceHistoryService;
+
+    @Autowired
+    public ProductController(ProductService productService, PriceHistoryService priceHistoryService) {
+        this.productService = productService;
+        this.priceHistoryService = priceHistoryService;
+    }
+
+    public ProductController(ProductService productService) {
+        this(productService, null);
+    }
 
     @GetMapping
     @Operation(
         summary     = "Danh sách sản phẩm (filter + phân trang)",
-        description = "Tất cả tham số đều tùy chọn. Sắp xếp mặc định: avg_rating giảm dần.\n\n" +
-                      "Ví dụ sử dụng:\n" +
-                      "- Tất cả laptop:  GET /api/products?categoryCode=laptop\n" +
-                      "- Theo giá:       GET /api/products?minPrice=10000000&maxPrice=20000000\n" +
-                      "- Theo từ khoá:   GET /api/products?keyword=Dell\n" +
-                      "- Kết hợp:        GET /api/products?categoryCode=laptop&maxPrice=20000000&keyword=Dell&page=0&size=20"
+        description = "Tất cả tham số đều tùy chọn. Chỉ Admin mới được phép xem sản phẩm đã ẩn (includeInactive=true)."
     )
     public ResponseEntity<Page<ProductDetailDTO>> searchProducts(
             @Parameter(description = "Mã ngành hàng: `laptop` hoặc `phone`")
@@ -49,10 +57,14 @@ public class ProductController {
             @RequestParam(required = false) String keyword,
             @Parameter(description = "Số trang, bắt đầu từ 0")
             @RequestParam(defaultValue = "0")  int page,
-            @Parameter(description = "Số sản phẩm mỗi trang, tối đa 50")
+            @Parameter(description = "Số sản phẩm mỗi trang, tối đa 100")
             @RequestParam(defaultValue = "20") int size,
-            @Parameter(description = "Bao gồm cả sản phẩm đã ẩn/ngừng bán (dành cho Admin)")
+            @Parameter(description = "Bao gồm cả sản phẩm đã ẩn/ngừng bán (chỉ dành cho Admin)")
             @RequestParam(defaultValue = "false") boolean includeInactive) {
+
+        if (includeInactive && !isAdmin()) {
+            throw new AccessDeniedException("Chỉ Quản trị viên mới được phép truy xuất sản phẩm đã ẩn");
+        }
 
         int safePage = Math.max(0, page);
         int safeSize = Math.min(Math.max(1, size), 100);
@@ -60,87 +72,99 @@ public class ProductController {
                 productService.searchProducts(categoryCode, minPrice, maxPrice, keyword, safePage, safeSize, includeInactive));
     }
 
-    // ── GET /products/featured ──────────────────────────────────────────────
-
     @GetMapping("/featured")
     @Operation(summary = "Lấy danh sách sản phẩm nổi bật (sắp xếp theo avg_rating giảm dần)")
-    public ResponseEntity<java.util.List<ProductDetailDTO>> getFeaturedProducts(
+    public ResponseEntity<List<ProductDetailDTO>> getFeaturedProducts(
             @RequestParam(defaultValue = "8") int limit) {
         return ResponseEntity.ok(productService.getFeaturedProducts(limit));
     }
 
-    // ── GET /products/compare ────────────────────────────────────────────────
     @GetMapping("/compare")
-    @Operation(summary = "Lấy danh sách sản phẩm để so sánh đa chiều (2-4 sản phẩm)")
-    public ResponseEntity<java.util.List<ProductDetailDTO>> compareProducts(
-            @RequestParam java.util.List<Long> ids) {
-        return ResponseEntity.ok(productService.getProductsForComparison(ids));
+    @Operation(summary = "Lấy danh sách sản phẩm để so sánh đa chiều (tối đa 20 sản phẩm)")
+    public ResponseEntity<List<ProductDetailDTO>> compareProducts(
+            @RequestParam List<Long> ids) {
+        validateBatchIds(ids);
+        return ResponseEntity.ok(productService.getProductsForComparison(ids, isAdmin()));
     }
 
-    // ── GET /products/by-ids ────────────────────────────────────────────────
     @GetMapping("/by-ids")
-    @Operation(summary = "Lấy danh sách chi tiết sản phẩm theo mảng ID (Batch query tối ưu)")
-    public ResponseEntity<java.util.List<ProductDetailDTO>> getProductsByIds(
-            @RequestParam java.util.List<Long> ids) {
-        return ResponseEntity.ok(productService.getProductsForComparison(ids));
+    @Operation(summary = "Lấy danh sách chi tiết sản phẩm theo mảng ID (Batch query tối ưu, tối đa 20 ID)")
+    public ResponseEntity<List<ProductDetailDTO>> getProductsByIds(
+            @RequestParam List<Long> ids) {
+        validateBatchIds(ids);
+        return ResponseEntity.ok(productService.getProductsForComparison(ids, isAdmin()));
     }
-
-    // ── GET /products/{id} ───────────────────────────────────────────────────
 
     @GetMapping("/{id}")
     @Operation(summary = "Lấy chi tiết sản phẩm theo ID")
     public ResponseEntity<ProductDetailDTO> getProduct(@PathVariable Long id) {
-        return ResponseEntity.ok(productService.getById(id));
+        return ResponseEntity.ok(productService.getById(id, isAdmin()));
     }
 
-    // ── POST /products ───────────────────────────────────────────────────────
+    @GetMapping("/{id}/price-history")
+    @Operation(summary = "Lấy lịch sử biến động giá theo ngày của sản phẩm (7-365 ngày)")
+    public ResponseEntity<ProductPriceHistoryDTO> getPriceHistory(
+            @PathVariable Long id,
+            @RequestParam(defaultValue = "30") int days) {
+        return ResponseEntity.ok(priceHistoryService.getPriceHistory(id, days, isAdmin()));
+    }
 
-    @PostMapping(consumes = org.springframework.http.MediaType.APPLICATION_JSON_VALUE)
+    @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE)
+    @PreAuthorize("hasRole('ADMIN')")
     @Operation(summary = "Tạo sản phẩm mới (dạng JSON)")
     public ResponseEntity<ProductDetailDTO> createProductJson(
-            @Valid @RequestBody com.shoppingagent.product.dto.ProductCreateRequest request) {
+            @Valid @RequestBody ProductCreateRequest request) {
         return ResponseEntity.ok(productService.createProduct(request, null));
     }
 
-    @PostMapping(consumes = org.springframework.http.MediaType.MULTIPART_FORM_DATA_VALUE)
-    @Operation(
-        summary     = "Tạo sản phẩm mới (có kèm upload ảnh)",
-        description = "Upload ảnh lên Cloudinary, lưu URL vào bảng product_images.\n" +
-                      "Ảnh đầu tiên được đánh dấu is_primary = true."
-    )
+    @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(summary = "Tạo sản phẩm mới (có kèm upload ảnh)")
     public ResponseEntity<ProductDetailDTO> createProduct(
-            @Valid @RequestPart("product") com.shoppingagent.product.dto.ProductCreateRequest request,
-            @RequestPart(value = "images", required = false)
-            java.util.List<org.springframework.web.multipart.MultipartFile> images) {
+            @Valid @RequestPart("product") ProductCreateRequest request,
+            @RequestPart(value = "images", required = false) List<MultipartFile> images) {
         return ResponseEntity.ok(productService.createProduct(request, images));
     }
 
-    // ── PUT /products/{id} ───────────────────────────────────────────────────
-
-    @PutMapping(value = "/{id}", consumes = org.springframework.http.MediaType.APPLICATION_JSON_VALUE)
+    @PutMapping(value = "/{id}", consumes = MediaType.APPLICATION_JSON_VALUE)
+    @PreAuthorize("hasRole('ADMIN')")
     @Operation(summary = "Cập nhật sản phẩm (dạng JSON)")
     public ResponseEntity<ProductDetailDTO> updateProductJson(
             @PathVariable Long id,
-            @Valid @RequestBody com.shoppingagent.product.dto.ProductUpdateRequest request) {
+            @Valid @RequestBody ProductUpdateRequest request) {
         return ResponseEntity.ok(productService.updateProduct(id, request, null));
     }
 
-    @PutMapping(value = "/{id}", consumes = org.springframework.http.MediaType.MULTIPART_FORM_DATA_VALUE)
+    @PutMapping(value = "/{id}", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @PreAuthorize("hasRole('ADMIN')")
     @Operation(summary = "Cập nhật sản phẩm (kèm upload ảnh mới)")
     public ResponseEntity<ProductDetailDTO> updateProductMultipart(
             @PathVariable Long id,
-            @Valid @RequestPart("product") com.shoppingagent.product.dto.ProductUpdateRequest request,
-            @RequestPart(value = "images", required = false)
-            java.util.List<org.springframework.web.multipart.MultipartFile> images) {
+            @Valid @RequestPart("product") ProductUpdateRequest request,
+            @RequestPart(value = "images", required = false) List<MultipartFile> images) {
         return ResponseEntity.ok(productService.updateProduct(id, request, images));
     }
 
-    // ── DELETE /products/{id} ────────────────────────────────────────────────
-
     @DeleteMapping("/{id}")
+    @PreAuthorize("hasRole('ADMIN')")
     @Operation(summary = "Xóa mềm sản phẩm (ẩn khỏi catalog và tìm kiếm)")
     public ResponseEntity<Void> deleteProduct(@PathVariable Long id) {
         productService.deleteProduct(id);
         return ResponseEntity.noContent().build();
+    }
+
+    private void validateBatchIds(List<Long> ids) {
+        if (ids != null && ids.size() > MAX_BATCH_IDS) {
+            throw new IllegalArgumentException("Chỉ hỗ trợ truy vấn tối đa " + MAX_BATCH_IDS + " sản phẩm mỗi lần");
+        }
+    }
+
+    private boolean isAdmin() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || !auth.isAuthenticated()) {
+            return false;
+        }
+        return auth.getAuthorities().stream()
+                .anyMatch(a -> "ROLE_ADMIN".equalsIgnoreCase(a.getAuthority()));
     }
 }

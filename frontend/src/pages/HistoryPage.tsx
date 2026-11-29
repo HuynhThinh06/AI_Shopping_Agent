@@ -15,7 +15,7 @@ export const HistoryPage: React.FC = () => {
 
     const user = getAuthUser();
     if (user?.email) {
-      apiClient.get<any[]>('/search/history', { params: { userEmail: user.email } })
+      apiClient.get<any[]>('/search/history')
         .then((res) => {
           if (Array.isArray(res.data) && res.data.length > 0) {
             const backendItems: SearchHistoryItem[] = res.data.map((d) => ({

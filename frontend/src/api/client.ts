@@ -1,6 +1,5 @@
 import axios from 'axios';
-import type { Category, Product, SearchResponse, SummaryDTO, Review } from '../types';
-import { getAuthToken, saveAuthToken, getRefreshToken, saveRefreshToken, logoutUser } from '../utils/storage';
+import { getAuthToken, getAuthUser, saveAuthToken, saveAuthUser, logoutUser } from '../utils/storage';
 
 // ── Axios Client for React app ─────────────────────────────────────────────
 export const apiClient = axios.create({
@@ -38,6 +37,65 @@ const processQueue = (error: unknown, token: string | null = null) => {
   failedQueue = [];
 };
 
+async function performSilentRefresh(): Promise<string> {
+  const refreshResponse = await axios.post<{
+    token?: string;
+    accessToken?: string;
+    user?: {
+      displayName?: string;
+      username?: string;
+      email: string;
+      role?: string;
+    };
+  }>('/api/auth/refresh', {}, { withCredentials: true });
+
+  const newAccessToken = refreshResponse.data.accessToken || refreshResponse.data.token;
+  if (!newAccessToken) {
+    throw new Error('Missing access token in refresh response');
+  }
+  saveAuthToken(newAccessToken);
+
+  if (refreshResponse.data.user) {
+    const u = refreshResponse.data.user;
+    const displayName = u.displayName || u.username || u.email.split('@')[0];
+    const initials = displayName
+      .split(' ')
+      .map((n) => n[0])
+      .join('')
+      .slice(0, 2)
+      .toUpperCase();
+    saveAuthUser({
+      name: displayName,
+      email: u.email,
+      avatarText: initials || 'U',
+      role: u.role || 'user',
+    });
+  }
+
+  return newAccessToken;
+}
+
+/**
+ * Khôi phục Access Token vào RAM từ HttpOnly Cookie khi người dùng F5 / mở lại tab.
+ */
+let bootstrapPromise: Promise<void> | null = null;
+export function bootstrapAuthSession(): Promise<void> {
+  if (getAuthToken() || !getAuthUser()) {
+    return Promise.resolve();
+  }
+  if (!bootstrapPromise) {
+    bootstrapPromise = performSilentRefresh()
+      .then(() => undefined)
+      .catch(() => {
+        logoutUser();
+      })
+      .finally(() => {
+        bootstrapPromise = null;
+      });
+  }
+  return bootstrapPromise;
+}
+
 apiClient.interceptors.response.use(
   (response) => response,
   async (error) => {
@@ -47,9 +105,10 @@ apiClient.interceptors.response.use(
     const isAuthEndpoint =
       originalRequest.url?.includes('/auth/login') ||
       originalRequest.url?.includes('/auth/register') ||
+      originalRequest.url?.includes('/auth/forgot-password') ||
+      originalRequest.url?.includes('/auth/reset-password') ||
       originalRequest.url?.includes('/auth/refresh');
 
-    // Nếu gặp 401 trên các API nghiệp vụ và chưa từng retry
     if (error.response?.status === 401 && !originalRequest._retry && !isAuthEndpoint) {
       if (isRefreshing) {
         return new Promise((resolve, reject) => {
@@ -66,28 +125,7 @@ apiClient.interceptors.response.use(
       isRefreshing = true;
 
       try {
-        const fallbackRefreshToken = getRefreshToken();
-        // Dùng axios instance riêng biệt để tránh interceptor loop
-        const refreshResponse = await axios.post<{
-          token?: string;
-          accessToken?: string;
-          refreshToken?: string;
-        }>(
-          '/api/auth/refresh',
-          { refreshToken: fallbackRefreshToken || undefined },
-          { withCredentials: true }
-        );
-
-        const newAccessToken = refreshResponse.data.accessToken || refreshResponse.data.token;
-        const newRefreshToken = refreshResponse.data.refreshToken;
-
-        if (newAccessToken) {
-          saveAuthToken(newAccessToken);
-        }
-        if (newRefreshToken) {
-          saveRefreshToken(newRefreshToken);
-        }
-
+        const newAccessToken = await performSilentRefresh();
         processQueue(null, newAccessToken);
         originalRequest.headers.Authorization = `Bearer ${newAccessToken}`;
         return apiClient(originalRequest);
@@ -112,76 +150,3 @@ apiClient.interceptors.response.use(
     return Promise.reject(error);
   }
 );
-
-// ── Native Fetch Helper Functions ──────────────────────────────────────────
-const API_BASE = 'http://localhost:8080/api';
-
-function getAuthHeaders(extraHeaders: Record<string, string> = {}): Record<string, string> {
-  const token = getAuthToken();
-  const headers: Record<string, string> = { ...extraHeaders };
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`;
-  }
-  return headers;
-}
-
-export async function fetchCategories(): Promise<Category[]> {
-  const res = await fetch(`${API_BASE}/categories`);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
-}
-
-export async function fetchFeaturedProducts(limit = 8): Promise<Product[]> {
-  const res = await fetch(`${API_BASE}/products/featured?limit=${limit}`);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
-}
-
-export async function searchProducts(query: string): Promise<SearchResponse> {
-  const trimmed = query.trim();
-  const res = await fetch(`${API_BASE}/search`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ queryText: trimmed, query: trimmed }),
-  });
-  if (!res.ok) {
-    const errText = await res.text();
-    throw new Error(`Search error (${res.status}): ${errText}`);
-  }
-  return res.json();
-}
-
-export async function fetchProductDetail(id: number | string): Promise<Product> {
-  const res = await fetch(`${API_BASE}/products/${id}`);
-  if (!res.ok) throw new Error(`Product not found (${res.status})`);
-  return res.json();
-}
-
-export async function fetchProductSummary(id: number | string): Promise<SummaryDTO> {
-  const res = await fetch(`${API_BASE}/products/${id}/summary`);
-  if (!res.ok) throw new Error(`Failed to fetch AI summary (${res.status})`);
-  return res.json();
-}
-
-export async function fetchProductReviews(
-  id: number | string,
-  page = 0,
-  size = 10
-): Promise<{ content: Review[]; totalElements: number }> {
-  const res = await fetch(`${API_BASE}/products/${id}/reviews?page=${page}&size=${size}`);
-  if (!res.ok) throw new Error(`Failed to fetch reviews (${res.status})`);
-  return res.json();
-}
-
-export async function createProductReview(
-  id: number | string,
-  review: { reviewerName: string; rating: number; content: string }
-): Promise<Review> {
-  const res = await fetch(`${API_BASE}/products/${id}/reviews`, {
-    method: 'POST',
-    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify(review),
-  });
-  if (!res.ok) throw new Error(`Failed to create review (${res.status})`);
-  return res.json();
-}

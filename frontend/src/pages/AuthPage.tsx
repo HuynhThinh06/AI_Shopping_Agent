@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { saveAuthUser, saveAuthToken, saveRefreshToken } from '../utils/storage';
+import { saveAuthUser, saveAuthToken } from '../utils/storage';
+import { getSafeRedirectPath } from '../utils/urlSecurity';
 import { authApi } from '../api/authApi';
 import {
   Sparkles,
@@ -54,7 +55,7 @@ export const AuthPage: React.FC = () => {
     general?: string;
   }>({});
 
-  const explicitRedirect = searchParams.get('redirect');
+  const safeRedirect = getSafeRedirectPath(searchParams.get('redirect'), '');
   const isExpired = searchParams.get('expired') === '1';
 
   // Clear errors when switching modes
@@ -145,9 +146,6 @@ export const AuthPage: React.FC = () => {
       });
 
       saveAuthToken(res.accessToken || res.token);
-      if (res.refreshToken) {
-        saveRefreshToken(res.refreshToken);
-      }
       const displayName = res.user.displayName || name || email.split('@')[0];
       const initials = displayName
         ? displayName.split(' ').map((n) => n[0]).join('').slice(0, 2).toUpperCase()
@@ -160,7 +158,7 @@ export const AuthPage: React.FC = () => {
         role: res.user.role || 'user',
       });
 
-      const target = explicitRedirect || '/';
+      const target = safeRedirect || '/';
       navigate(target, { replace: true });
     } catch (err: any) {
       const message = err?.response?.data?.message || err.message || 'Mã xác thực không hợp lệ';
@@ -199,9 +197,6 @@ export const AuthPage: React.FC = () => {
       });
 
       saveAuthToken(res.accessToken || res.token);
-      if (res.refreshToken) {
-        saveRefreshToken(res.refreshToken);
-      }
       const displayName = res.user.displayName || fallbackName || loginEmail.split('@')[0];
       const initials = displayName
         ? displayName.split(' ').map((n) => n[0]).join('').slice(0, 2).toUpperCase()
@@ -214,8 +209,8 @@ export const AuthPage: React.FC = () => {
         role: res.user.role || fallbackRole || 'user',
       });
 
-      const isAdminAccount = (res.user.role && res.user.role.toLowerCase().includes('admin')) || loginEmail.toLowerCase().includes('admin');
-      const target = explicitRedirect || (isAdminAccount ? '/admin/dashboard' : '/');
+      const isAdminAccount = Boolean(res.user.role && res.user.role.toLowerCase().includes('admin'));
+      const target = safeRedirect || (isAdminAccount ? '/admin/dashboard' : '/');
       navigate(target, { replace: true });
     } catch (err: any) {
       console.warn('[Auth] Server login failed, fallback to offline demo:', err);
@@ -258,6 +253,12 @@ export const AuthPage: React.FC = () => {
     // 3. Kiểm tra Mật khẩu
     if (!password) {
       newErrors.password = 'Vui lòng nhập mật khẩu.';
+    } else if (mode === 'register') {
+      if (password.length < 8) {
+        newErrors.password = 'Mật khẩu phải có độ dài tối thiểu 8 ký tự.';
+      } else if (!/(?=.*[a-z])(?=.*[A-Z])(?=.*\d)/.test(password)) {
+        newErrors.password = 'Mật khẩu phải chứa ít nhất 1 chữ hoa, 1 chữ thường và 1 chữ số.';
+      }
     } else if (password.length < 6) {
       newErrors.password = 'Mật khẩu phải có độ dài tối thiểu 6 ký tự.';
     }
@@ -465,11 +466,6 @@ export const AuthPage: React.FC = () => {
                 <RotateCw className={`w-3.5 h-3.5 ${isResendingOtp ? 'animate-spin' : ''}`} />
                 <span>{resendCooldown > 0 ? `Gửi lại sau (${resendCooldown}s)` : 'Gửi lại mã mới'}</span>
               </button>
-            </div>
-
-            {/* Dev helper note */}
-            <div className="p-2.5 rounded-xl bg-amber-50/80 border border-amber-300 text-[11px] text-amber-900 leading-relaxed font-medium">
-              💡 <strong>Lưu ý kiểm thử:</strong> Mã OTP đồng thời được in trực tiếp trên <strong>Terminal Console của Backend</strong> để bạn có thể sao chép kiểm thử ngay mà không phụ thuộc vào gửi Gmail thật.
             </div>
 
             {/* Action Submit */}

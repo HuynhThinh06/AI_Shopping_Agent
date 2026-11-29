@@ -40,9 +40,26 @@ public class Product {
     @Column(name = "stock_quantity", nullable = false)
     private Integer stockQuantity = 0;
 
-    /** Giá sản phẩm tính bằng VNĐ */
+    /** Giá sản phẩm hiện tại / khuyến mãi tính bằng VNĐ */
     @Column(nullable = false)
     private Long price;
+
+    /** Giá niêm yết gốc trước khuyến mãi (nullable để tương thích dữ liệu cũ) */
+    @Column(name = "original_price")
+    private Long originalPrice;
+
+    /** Thời điểm cập nhật giá gần nhất */
+    @Column(name = "price_updated_at")
+    private LocalDateTime priceUpdatedAt;
+
+    @Transient
+    public Integer getDiscountPercent() {
+        if (originalPrice == null || price == null || originalPrice <= price || originalPrice <= 0) {
+            return null;
+        }
+        int pct = (int) Math.round(((double) (originalPrice - price) / originalPrice) * 100.0);
+        return Math.max(1, Math.min(99, pct));
+    }
 
     @Column(name = "product_url", columnDefinition = "TEXT")
     private String productUrl;

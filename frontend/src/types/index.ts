@@ -12,6 +12,9 @@ export interface Product {
   name: string;
   brand: string;
   price: number;
+  originalPrice?: number | null;
+  discountPercent?: number | null;
+  priceUpdatedAt?: string | null;
   productUrl?: string;
   avgRating?: number;
   reviewCount?: number;
