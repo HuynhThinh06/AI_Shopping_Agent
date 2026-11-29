@@ -14,6 +14,7 @@ import {
   type AuthUser,
 } from '../utils/storage';
 import { getSafeExternalUrl } from '../utils/urlSecurity';
+import { PriceHistoryChart } from '../components/product/PriceHistoryChart';
 import {
   Sparkles,
   Star,
@@ -575,17 +576,51 @@ export const ProductDetailPage: React.FC = () => {
             <span>{product.reviewCount || reviews.length || 0} bài đánh giá xác thực từ người dùng</span>
           </div>
 
-          {/* Honest Pricing Block (No fake discount or fake original price) */}
+          {/* Promotional & List Pricing Block */}
           <div className="p-5 rounded-2xl border-2 border-warm-border bg-warm-bg flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-brutal-xs">
             <div>
-              <div className="text-xs text-warm-muted font-bold flex items-center gap-2">
-                <span>Giá bán niêm yết chính hãng:</span>
+              <div className="text-xs text-warm-muted font-bold flex flex-wrap items-center gap-2">
+                <span>
+                  {product.originalPrice && product.originalPrice > product.price
+                    ? 'Giá khuyến mãi hôm nay:'
+                    : 'Giá bán hiện tại:'}
+                </span>
                 <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-black border border-emerald-300">
                   {product.stockQuantity && product.stockQuantity > 0 ? 'Còn hàng' : 'Sẵn sàng giao'}
                 </span>
+                {product.originalPrice && product.originalPrice > product.price && (
+                  <span className="px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 text-[10px] font-black border border-rose-300">
+                    -{product.discountPercent || Math.round(((product.originalPrice - product.price) / product.originalPrice) * 100)}%
+                  </span>
+                )}
               </div>
-              <div className="text-3xl sm:text-4xl font-black text-amber-700 mt-1">
-                {formatVnd(product.price)}
+              <div className="flex flex-wrap items-baseline gap-2.5 mt-1">
+                <span className="text-3xl sm:text-4xl font-black text-amber-700">
+                  {formatVnd(product.price)}
+                </span>
+                {product.originalPrice && product.originalPrice > product.price && (
+                  <span className="text-sm sm:text-base font-bold text-warm-muted line-through">
+                    {formatVnd(product.originalPrice)}
+                  </span>
+                )}
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-bold">
+                {product.originalPrice && product.originalPrice > product.price && (
+                  <span className="text-emerald-700">
+                    Tiết kiệm {formatVnd(product.originalPrice - product.price)}
+                  </span>
+                )}
+                {product.priceUpdatedAt && (
+                  <span className="text-warm-muted">
+                    Cập nhật giá: {new Date(product.priceUpdatedAt).toLocaleString('vi-VN', {
+                      day: '2-digit',
+                      month: '2-digit',
+                      year: 'numeric',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </span>
+                )}
               </div>
             </div>
 
@@ -676,6 +711,9 @@ export const ProductDetailPage: React.FC = () => {
           </div>
         </div>
       </section>
+
+      {/* 2.5 Daily Promotional Price History Chart */}
+      <PriceHistoryChart productId={product.id} />
 
       {/* 3. AI Smart Summary Section */}
       <section className="brutal-card p-6 sm:p-8 bg-warm-surface space-y-4">

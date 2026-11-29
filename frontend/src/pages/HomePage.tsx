@@ -302,9 +302,23 @@ export const HomePage: React.FC = () => {
 
                     {/* Price */}
                     <div>
-                      <div className="text-[11px] font-bold text-warm-muted">Giá niêm yết:</div>
-                      <div className="text-xl font-black text-amber-700">
-                        {formatVnd(p.price)}
+                      <div className="text-[11px] font-bold text-warm-muted flex items-center gap-1.5">
+                        <span>{p.originalPrice && p.originalPrice > p.price ? 'Giá ưu đãi hôm nay:' : 'Giá bán hiện tại:'}</span>
+                        {p.originalPrice && p.originalPrice > p.price && (
+                          <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-300 text-[10px] font-black">
+                            -{p.discountPercent || Math.round(((p.originalPrice - p.price) / p.originalPrice) * 100)}%
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-baseline gap-2">
+                        <span className="text-xl font-black text-amber-700">
+                          {formatVnd(p.price)}
+                        </span>
+                        {p.originalPrice && p.originalPrice > p.price && (
+                          <span className="text-xs font-bold text-warm-muted line-through">
+                            {formatVnd(p.originalPrice)}
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>

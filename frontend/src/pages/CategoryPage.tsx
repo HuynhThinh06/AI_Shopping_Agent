@@ -621,8 +621,20 @@ export const CategoryPage: React.FC = () => {
                         </div>
 
                         {/* Price */}
-                        <div className="mt-2 text-base font-black font-mono text-warm-primary-text">
-                          {formatPrice(p.price)}
+                        <div className="mt-2 flex flex-wrap items-baseline gap-2">
+                          <span className="text-base font-black font-mono text-warm-primary-text">
+                            {formatPrice(p.price)}
+                          </span>
+                          {p.originalPrice && p.originalPrice > p.price && (
+                            <>
+                              <span className="text-xs font-mono text-warm-muted line-through">
+                                {formatPrice(p.originalPrice)}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-300 text-[10px] font-black">
+                                -{p.discountPercent || Math.round(((p.originalPrice - p.price) / p.originalPrice) * 100)}%
+                              </span>
+                            </>
+                          )}
                         </div>
 
                         {/* Specs Tags */}

@@ -1364,9 +1364,23 @@ export const SearchResultsPage: React.FC = () => {
                         } flex flex-col justify-between shrink-0 space-y-3`}
                       >
                         <div>
-                          <div className="text-xs text-warm-muted font-bold">Giá bán tham khảo:</div>
-                          <div className="text-xl sm:text-2xl font-black text-amber-700">
-                            {formatVnd(product.price)}
+                          <div className="text-xs text-warm-muted font-bold flex items-center gap-1.5">
+                            <span>{product.originalPrice && product.originalPrice > product.price ? 'Giá ưu đãi hôm nay:' : 'Giá bán tham khảo:'}</span>
+                            {product.originalPrice && product.originalPrice > product.price && (
+                              <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-300 text-[10px] font-black">
+                                -{product.discountPercent || Math.round(((product.originalPrice - product.price) / product.originalPrice) * 100)}%
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-baseline gap-2">
+                            <span className="text-xl sm:text-2xl font-black text-amber-700">
+                              {formatVnd(product.price)}
+                            </span>
+                            {product.originalPrice && product.originalPrice > product.price && (
+                              <span className="text-xs font-bold text-warm-muted line-through">
+                                {formatVnd(product.originalPrice)}
+                              </span>
+                            )}
                           </div>
 
                           {/* Score metrics box */}
