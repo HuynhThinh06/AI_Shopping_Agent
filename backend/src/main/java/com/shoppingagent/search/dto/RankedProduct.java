@@ -4,6 +4,7 @@ import lombok.Builder;
 import lombok.Data;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.Map;
 
 /** Một sản phẩm trong danh sách kết quả xếp hạng */
@@ -15,6 +16,9 @@ public class RankedProduct {
     private String name;
     private String brand;
     private Long price;
+    private Long originalPrice;
+    private Integer discountPercent;
+    private LocalDateTime priceUpdatedAt;
     private BigDecimal avgRating;
     private Integer reviewCount;
     private String productUrl;

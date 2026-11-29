@@ -2,12 +2,13 @@ package com.shoppingagent.product;
 
 import com.shoppingagent.product.dto.ProductCreateRequest;
 import com.shoppingagent.product.dto.ProductDetailDTO;
+import com.shoppingagent.product.dto.ProductPriceHistoryDTO;
 import com.shoppingagent.product.dto.ProductUpdateRequest;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -22,13 +23,23 @@ import java.util.List;
 
 @RestController
 @RequestMapping("/products")
-@RequiredArgsConstructor
 @Tag(name = "Products", description = "Quản lý thông tin sản phẩm")
 public class ProductController {
 
     private static final int MAX_BATCH_IDS = 20;
 
     private final ProductService productService;
+    private final PriceHistoryService priceHistoryService;
+
+    @Autowired
+    public ProductController(ProductService productService, PriceHistoryService priceHistoryService) {
+        this.productService = productService;
+        this.priceHistoryService = priceHistoryService;
+    }
+
+    public ProductController(ProductService productService) {
+        this(productService, null);
+    }
 
     @GetMapping
     @Operation(
@@ -88,6 +99,14 @@ public class ProductController {
     @Operation(summary = "Lấy chi tiết sản phẩm theo ID")
     public ResponseEntity<ProductDetailDTO> getProduct(@PathVariable Long id) {
         return ResponseEntity.ok(productService.getById(id, isAdmin()));
+    }
+
+    @GetMapping("/{id}/price-history")
+    @Operation(summary = "Lấy lịch sử biến động giá theo ngày của sản phẩm (7-365 ngày)")
+    public ResponseEntity<ProductPriceHistoryDTO> getPriceHistory(
+            @PathVariable Long id,
+            @RequestParam(defaultValue = "30") int days) {
+        return ResponseEntity.ok(priceHistoryService.getPriceHistory(id, days, isAdmin()));
     }
 
     @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE)

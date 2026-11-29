@@ -9,8 +9,8 @@ import com.shoppingagent.shared.entity.Product;
 import com.shoppingagent.shared.entity.ProductImage;
 import com.shoppingagent.shared.security.UrlValidator;
 import com.shoppingagent.shared.service.CloudinaryService;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -20,16 +20,17 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 @Slf4j
 @Service
-@RequiredArgsConstructor
 @Transactional(readOnly = true)
 public class ProductService {
 
@@ -38,6 +39,30 @@ public class ProductService {
     private final ProductImageRepository productImageRepository;
     private final CloudinaryService cloudinaryService;
     private final AuditLogService auditLogService;
+    private final PriceHistoryService priceHistoryService;
+
+    @Autowired
+    public ProductService(ProductRepository productRepository,
+                          CategoryRepository categoryRepository,
+                          ProductImageRepository productImageRepository,
+                          CloudinaryService cloudinaryService,
+                          AuditLogService auditLogService,
+                          PriceHistoryService priceHistoryService) {
+        this.productRepository = productRepository;
+        this.categoryRepository = categoryRepository;
+        this.productImageRepository = productImageRepository;
+        this.cloudinaryService = cloudinaryService;
+        this.auditLogService = auditLogService;
+        this.priceHistoryService = priceHistoryService;
+    }
+
+    public ProductService(ProductRepository productRepository,
+                          CategoryRepository categoryRepository,
+                          ProductImageRepository productImageRepository,
+                          CloudinaryService cloudinaryService,
+                          AuditLogService auditLogService) {
+        this(productRepository, categoryRepository, productImageRepository, cloudinaryService, auditLogService, null);
+    }
 
     @org.springframework.cache.annotation.Cacheable(value = "productDetails", key = "#id")
     public ProductDetailDTO getById(Long id) {
@@ -173,12 +198,18 @@ public class ProductService {
             }
         }
 
+        LocalDateTime priceNow = LocalDateTime.now(PriceHistoryService.VN_ZONE);
+        Long normalizedOriginalPrice = PriceHistoryService.normalizeOriginalPrice(
+                request.getPrice(), request.getOriginalPrice());
+
         Product product = Product.builder()
                 .category(category)
                 .sku(cleanSku)
                 .name(request.getName())
                 .brand(request.getBrand())
                 .price(request.getPrice())
+                .originalPrice(normalizedOriginalPrice)
+                .priceUpdatedAt(priceNow)
                 .stockQuantity(request.getStockQuantity() != null ? request.getStockQuantity() : 10)
                 .productUrl(request.getProductUrl())
                 .specs(request.getSpecs() != null ? request.getSpecs() : Collections.emptyMap())
@@ -223,6 +254,9 @@ public class ProductService {
         product.setImages(productImages);
 
         Product saved = productRepository.save(product);
+        if (priceHistoryService != null) {
+            priceHistoryService.recordDailySnapshot(saved, "ADMIN_MANUAL", "Tạo mới sản phẩm");
+        }
 
         if (auditLogService != null) {
             Map<String, Object> details = new LinkedHashMap<>();
@@ -231,6 +265,7 @@ public class ProductService {
             details.put("brand", saved.getBrand());
             details.put("categoryCode", category.getCode());
             details.put("price", saved.getPrice());
+            details.put("originalPrice", saved.getOriginalPrice());
             details.put("stockQuantity", saved.getStockQuantity());
             auditLogService.log(AuditAction.PRODUCT_CREATE, "PRODUCT", saved.getId(),
                     "Thêm mới sản phẩm '" + saved.getName() + "' (SKU: " + saved.getSku() + ")", details);
@@ -245,11 +280,15 @@ public class ProductService {
         Product product = productRepository.findById(id)
                 .orElseThrow(() -> new ProductNotFoundException(id));
 
+        Long beforePrice = product.getPrice();
+        Long beforeOriginalPrice = product.getOriginalPrice();
+
         Map<String, Object> beforeState = new LinkedHashMap<>();
         beforeState.put("name", product.getName());
         beforeState.put("brand", product.getBrand());
         beforeState.put("sku", product.getSku());
-        beforeState.put("price", product.getPrice());
+        beforeState.put("price", beforePrice);
+        beforeState.put("originalPrice", beforeOriginalPrice);
         beforeState.put("stockQuantity", product.getStockQuantity());
         beforeState.put("isActive", product.getIsActive());
 
@@ -273,6 +312,18 @@ public class ProductService {
             product.setSku(cleanSku);
         }
         if (request.getPrice() != null) product.setPrice(request.getPrice());
+        if (request.getOriginalPrice() != null) {
+            product.setOriginalPrice(PriceHistoryService.normalizeOriginalPrice(
+                    product.getPrice(), request.getOriginalPrice()));
+        } else if (product.getOriginalPrice() != null && product.getPrice() != null
+                && product.getOriginalPrice() <= product.getPrice()) {
+            product.setOriginalPrice(null);
+        }
+        boolean priceChanged = !Objects.equals(beforePrice, product.getPrice())
+                || !Objects.equals(beforeOriginalPrice, product.getOriginalPrice());
+        if (priceChanged) {
+            product.setPriceUpdatedAt(LocalDateTime.now(PriceHistoryService.VN_ZONE));
+        }
         if (request.getStockQuantity() != null) product.setStockQuantity(request.getStockQuantity());
         if (request.getProductUrl() != null) {
             UrlValidator.validateOptionalHttpUrl(request.getProductUrl(), "productUrl");
@@ -325,6 +376,9 @@ public class ProductService {
         }
 
         Product saved = productRepository.save(product);
+        if (priceChanged && priceHistoryService != null) {
+            priceHistoryService.recordDailySnapshot(saved, "ADMIN_MANUAL", "Cập nhật giá trong trang quản trị");
+        }
 
         if (auditLogService != null) {
             Map<String, Object> afterState = new LinkedHashMap<>();
@@ -332,6 +386,7 @@ public class ProductService {
             afterState.put("brand", saved.getBrand());
             afterState.put("sku", saved.getSku());
             afterState.put("price", saved.getPrice());
+            afterState.put("originalPrice", saved.getOriginalPrice());
             afterState.put("stockQuantity", saved.getStockQuantity());
             afterState.put("isActive", saved.getIsActive());
 
@@ -374,6 +429,9 @@ public class ProductService {
                 .name(p.getName())
                 .brand(p.getBrand())
                 .price(p.getPrice())
+                .originalPrice(PriceHistoryService.normalizeOriginalPrice(p.getPrice(), p.getOriginalPrice()))
+                .discountPercent(p.getDiscountPercent())
+                .priceUpdatedAt(p.getPriceUpdatedAt())
                 .stockQuantity(p.getStockQuantity())
                 .isActive(p.getIsActive())
                 .productUrl(p.getProductUrl())
