@@ -1,0 +1,249 @@
+package com.shoppingagent.product;
+
+import com.shoppingagent.product.dto.*;
+import jakarta.annotation.PreDestroy;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Built-in daily automatic price synchronization coordinator running inside Spring Boot.
+ */
+@Slf4j
+@Service
+public class DailyPriceAutoSyncService {
+
+    private static final int BATCH_CHUNK_SIZE = 100;
+
+    private final PriceHistoryService priceHistoryService;
+    private final RetailPriceFetcherService retailPriceFetcherService;
+    private final boolean enabled;
+    private final String cronExpression;
+    private final long delayMs;
+    private final int maxProductsPerRun;
+
+    private final AtomicBoolean running = new AtomicBoolean(false);
+    private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "daily-price-auto-sync");
+        t.setDaemon(true);
+        return t;
+    });
+
+    private volatile String triggerType = "NONE";
+    private volatile int totalTargets = 0;
+    private volatile int processedCount = 0;
+    private volatile int scrapedCount = 0;
+    private volatile int updatedCount = 0;
+    private volatile int unchangedCount = 0;
+    private volatile int skippedAnomalyCount = 0;
+    private volatile int failedCount = 0;
+    private volatile LocalDateTime lastStartedAt = null;
+    private volatile LocalDateTime lastFinishedAt = null;
+    private volatile String lastMessage = "Chưa chạy đồng bộ tự động nào trong phiên máy chủ hiện tại.";
+    private volatile List<String> recentWarnings = List.of();
+
+    @Autowired
+    public DailyPriceAutoSyncService(
+            PriceHistoryService priceHistoryService,
+            RetailPriceFetcherService retailPriceFetcherService,
+            @Value("${price.sync.enabled:true}") boolean enabled,
+            @Value("${price.sync.cron:0 0 6 * * *}") String cronExpression,
+            @Value("${price.sync.delay-ms:1200}") long delayMs,
+            @Value("${price.sync.max-products-per-run:200}") int maxProductsPerRun) {
+        this.priceHistoryService = priceHistoryService;
+        this.retailPriceFetcherService = retailPriceFetcherService;
+        this.enabled = enabled;
+        this.cronExpression = cronExpression;
+        this.delayMs = Math.max(0L, delayMs);
+        this.maxProductsPerRun = Math.min(Math.max(maxProductsPerRun, 1), 500);
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        executor.shutdownNow();
+    }
+
+    @Scheduled(cron = "${price.sync.cron:0 0 6 * * *}", zone = "Asia/Ho_Chi_Minh")
+    public void scheduledDailySync() {
+        if (!enabled) {
+            log.debug("[DailyPriceAutoSync] Skipped scheduled run because price.sync.enabled=false");
+            return;
+        }
+        executeSync("SCHEDULED", maxProductsPerRun);
+    }
+
+    public AutoPriceSyncStatusDTO triggerManualSyncAsync(Integer limitOverride) {
+        if (!running.compareAndSet(false, true)) {
+            return getStatus();
+        }
+        int safeLimit = limitOverride != null
+                ? Math.min(Math.max(limitOverride, 1), 500)
+                : maxProductsPerRun;
+
+        prepareRunState("MANUAL");
+        executor.submit(() -> runWithLockHeld("MANUAL", safeLimit));
+        return getStatus();
+    }
+
+    public AutoPriceSyncStatusDTO executeSync(String trigger, int limit) {
+        if (!running.compareAndSet(false, true)) {
+            log.warn("[DailyPriceAutoSync] Sync already in progress; skipping duplicate {} trigger.", trigger);
+            return getStatus();
+        }
+        int safeLimit = Math.min(Math.max(limit, 1), 500);
+        prepareRunState(trigger);
+        return runWithLockHeld(trigger, safeLimit);
+    }
+
+    public AutoPriceSyncStatusDTO getStatus() {
+        return AutoPriceSyncStatusDTO.builder()
+                .enabled(enabled)
+                .cronExpression(cronExpression)
+                .scheduleDescription(formatScheduleDescription(cronExpression, enabled))
+                .running(running.get())
+                .triggerType(triggerType)
+                .totalTargets(totalTargets)
+                .processedCount(processedCount)
+                .scrapedCount(scrapedCount)
+                .updatedCount(updatedCount)
+                .unchangedCount(unchangedCount)
+                .skippedAnomalyCount(skippedAnomalyCount)
+                .failedCount(failedCount)
+                .lastStartedAt(lastStartedAt)
+                .lastFinishedAt(lastFinishedAt)
+                .lastMessage(lastMessage)
+                .recentWarnings(recentWarnings)
+                .build();
+    }
+
+    private void prepareRunState(String trigger) {
+        this.triggerType = trigger;
+        this.totalTargets = 0;
+        this.processedCount = 0;
+        this.scrapedCount = 0;
+        this.updatedCount = 0;
+        this.unchangedCount = 0;
+        this.skippedAnomalyCount = 0;
+        this.failedCount = 0;
+        this.lastStartedAt = LocalDateTime.now(PriceHistoryService.VN_ZONE);
+        this.lastFinishedAt = null;
+        this.lastMessage = "Đang đồng bộ giá khuyến mãi tự động từ trang nguồn...";
+        this.recentWarnings = List.of();
+    }
+
+    private AutoPriceSyncStatusDTO runWithLockHeld(String trigger, int safeLimit) {
+        List<String> warnings = new ArrayList<>();
+        try {
+            List<PriceSyncTargetDTO> allTargets = priceHistoryService.getPriceSyncTargets();
+            List<PriceSyncTargetDTO> selected = allTargets.size() > safeLimit
+                    ? allTargets.subList(0, safeLimit)
+                    : allTargets;
+            this.totalTargets = selected.size();
+
+            log.info("[DailyPriceAutoSync] Starting {} run for {} target products (total available={}).",
+                    trigger, selected.size(), allTargets.size());
+
+            List<PriceSyncItemRequest> scrapedItems = new ArrayList<>();
+            for (int i = 0; i < selected.size(); i++) {
+                PriceSyncTargetDTO target = selected.get(i);
+                this.processedCount = i + 1;
+
+                if (!RetailPriceFetcherService.isAllowedRetailUrl(target.getProductUrl())) {
+                    this.failedCount++;
+                    if (warnings.size() < 10) {
+                        warnings.add("SP #" + target.getId() + ": URL nguồn chưa thuộc domain hỗ trợ tự động.");
+                    }
+                    continue;
+                }
+
+                Optional<RetailPriceFetcherService.FetchedRetailPrice> fetchedOpt =
+                        retailPriceFetcherService.fetchPrice(target.getProductUrl());
+
+                if (fetchedOpt.isPresent()) {
+                    var fetched = fetchedOpt.get();
+                    scrapedItems.add(PriceSyncItemRequest.builder()
+                            .productId(target.getId())
+                            .price(fetched.price())
+                            .originalPrice(fetched.originalPrice())
+                            .note(fetched.note())
+                            .build());
+                    this.scrapedCount++;
+                } else {
+                    this.failedCount++;
+                }
+
+                if (delayMs > 0 && i + 1 < selected.size()) {
+                    Thread.sleep(delayMs);
+                }
+            }
+
+            int totalUpdated = 0;
+            int totalUnchanged = 0;
+            int totalSkipped = 0;
+
+            for (int start = 0; start < scrapedItems.size(); start += BATCH_CHUNK_SIZE) {
+                int end = Math.min(start + BATCH_CHUNK_SIZE, scrapedItems.size());
+                BatchPriceSyncResultDTO batchResult = priceHistoryService.batchSyncPrices(
+                        BatchPriceSyncRequest.builder()
+                                .source("AUTO_SYNC")
+                                .allowLargeDrop(false)
+                                .items(scrapedItems.subList(start, end))
+                                .build()
+                );
+                totalUpdated += batchResult.getUpdatedCount();
+                totalUnchanged += batchResult.getUnchangedCount();
+                totalSkipped += batchResult.getSkippedAnomalyCount();
+                if (batchResult.getWarnings() != null) {
+                    for (String w : batchResult.getWarnings()) {
+                        if (warnings.size() < 10) {
+                            warnings.add(w);
+                        }
+                    }
+                }
+            }
+
+            this.updatedCount = totalUpdated;
+            this.unchangedCount = totalUnchanged;
+            this.skippedAnomalyCount = totalSkipped;
+            this.recentWarnings = List.copyOf(warnings);
+            this.lastFinishedAt = LocalDateTime.now(PriceHistoryService.VN_ZONE);
+            this.lastMessage = String.format(
+                    "Hoàn tất (%s): quét %d/%d SP — %d cập nhật giá, %d giữ nguyên, %d bất thường, %d không lấy được giá.",
+                    trigger, scrapedCount, totalTargets, totalUpdated, totalUnchanged, totalSkipped, failedCount
+            );
+            log.info("[DailyPriceAutoSync] {}", this.lastMessage);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            this.lastFinishedAt = LocalDateTime.now(PriceHistoryService.VN_ZONE);
+            this.lastMessage = "Tiến trình đồng bộ tự động đã bị gián đoạn.";
+            log.warn("[DailyPriceAutoSync] Sync interrupted.");
+        } catch (Exception ex) {
+            this.lastFinishedAt = LocalDateTime.now(PriceHistoryService.VN_ZONE);
+            this.lastMessage = "Lỗi đồng bộ tự động: " + ex.getMessage();
+            log.error("[DailyPriceAutoSync] Unexpected sync error", ex);
+        } finally {
+            this.running.set(false);
+        }
+        return getStatus();
+    }
+
+    private String formatScheduleDescription(String cron, boolean isEnabled) {
+        if (!isEnabled) {
+            return "Đã tắt tự động (PRICE_SYNC_ENABLED=false)";
+        }
+        if ("0 0 6 * * *".equals(cron)) {
+            return "Tự động chạy 06:00 hằng ngày (GMT+7)";
+        }
+        return "Lịch cron tự động: " + cron + " (GMT+7)";
+    }
+}

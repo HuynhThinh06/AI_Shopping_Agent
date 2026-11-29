@@ -3,6 +3,8 @@ package com.shoppingagent.admin;
 import com.shoppingagent.admin.dto.*;
 import com.shoppingagent.audit.AuditLogDTO;
 import com.shoppingagent.audit.AuditLogService;
+import com.shoppingagent.product.DailyPriceAutoSyncService;
+import com.shoppingagent.product.dto.AutoPriceSyncStatusDTO;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
@@ -28,6 +30,7 @@ public class AdminController {
     private final AdminService adminService;
     private final ProductExcelService productExcelService;
     private final AuditLogService auditLogService;
+    private final DailyPriceAutoSyncService dailyPriceAutoSyncService;
 
     // ── 1. Thống kê hệ thống & Dashboard ────────────────────────────────────
 
@@ -230,6 +233,19 @@ public class AdminController {
     @Operation(summary = "Thao tác hàng loạt với sản phẩm (activate | deactivate)")
     public ResponseEntity<BulkActionResultDTO> bulkUpdateProducts(@RequestBody BulkActionRequest request) {
         return ResponseEntity.ok(adminService.bulkUpdateProducts(request));
+    }
+
+    @GetMapping("/products/prices/auto-sync/status")
+    @Operation(summary = "Xem trạng thái bộ đồng bộ giá tự động theo lịch hằng ngày của server")
+    public ResponseEntity<AutoPriceSyncStatusDTO> getAutoPriceSyncStatus() {
+        return ResponseEntity.ok(dailyPriceAutoSyncService.getStatus());
+    }
+
+    @PostMapping("/products/prices/auto-sync/run")
+    @Operation(summary = "Kích hoạt chạy ngay tiến trình đồng bộ giá tự động từ productUrl trên server")
+    public ResponseEntity<AutoPriceSyncStatusDTO> triggerAutoPriceSync(
+            @RequestParam(required = false) Integer limit) {
+        return ResponseEntity.ok(dailyPriceAutoSyncService.triggerManualSyncAsync(limit));
     }
 
     // ── 8. Nhật ký thao tác Quản trị viên (Audit Logs) ──────────────────────

@@ -1,0 +1,174 @@
+package com.shoppingagent.product;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.shoppingagent.product.dto.AutoPriceSyncStatusDTO;
+import com.shoppingagent.product.dto.BatchPriceSyncRequest;
+import com.shoppingagent.product.dto.BatchPriceSyncResultDTO;
+import com.shoppingagent.product.dto.PriceSyncTargetDTO;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import java.util.List;
+import java.util.Optional;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+@DisplayName("RetailPriceFetcherService & DailyPriceAutoSyncService — Tự động lấy & đồng bộ giá")
+class RetailPriceFetcherServiceTest {
+
+    @Mock
+    private PriceHistoryService priceHistoryService;
+
+    @Mock
+    private RetailPriceFetcherService mockFetcher;
+
+    @Test
+    @DisplayName("SSRF Whitelist: chỉ cho phép domain bán lẻ được phê duyệt")
+    void shouldAllowOnlyWhitelistedRetailDomains() {
+        assertThat(RetailPriceFetcherService.isAllowedRetailUrl("https://www.thegioididong.com/dtdd/iphone-15")).isTrue();
+        assertThat(RetailPriceFetcherService.isAllowedRetailUrl("https://thegioididong.com/laptop/abc")).isTrue();
+        assertThat(RetailPriceFetcherService.isAllowedRetailUrl("https://www.dienmayxanh.com/laptop/abc")).isTrue();
+        assertThat(RetailPriceFetcherService.isAllowedRetailUrl("https://www.topzone.vn/iphone/iphone-15")).isTrue();
+
+        assertThat(RetailPriceFetcherService.isAllowedRetailUrl("http://127.0.0.1:8080/api/admin/stats")).isFalse();
+        assertThat(RetailPriceFetcherService.isAllowedRetailUrl("http://169.254.169.254/latest/meta-data")).isFalse();
+        assertThat(RetailPriceFetcherService.isAllowedRetailUrl("https://evil.thegioididong.com.attacker.com/x")).isFalse();
+        assertThat(RetailPriceFetcherService.isAllowedRetailUrl("file:///etc/passwd")).isFalse();
+        assertThat(RetailPriceFetcherService.isAllowedRetailUrl("   ")).isFalse();
+    }
+
+    @Test
+    @DisplayName("Parser HTML: trích xuất giá hiện tại từ TGDD ProductGroup JSON-LD & giá gốc từ <del>")
+    void shouldExtractFromProductGroupJsonLdAndReactDelTag() {
+        String html = """
+                <html><head>
+                <script type="application/ld+json">
+                {
+                  "@context": "https://schema.org",
+                  "@type": "ProductGroup",
+                  "hasVariant": [
+                    {
+                      "@type": "Product",
+                      "sku": "0131491003785",
+                      "offers": {
+                        "@type": "Offer",
+                        "price": 20990000,
+                        "availability": "https://schema.org/InStock",
+                        "url": "https://www.thegioididong.com/dtdd/iphone-15?code=0131491003785"
+                      }
+                    },
+                    {
+                      "@type": "Product",
+                      "sku": "0131491009999",
+                      "offers": {
+                        "@type": "Offer",
+                        "price": 22990000,
+                        "availability": "https://schema.org/InStock",
+                        "url": "https://www.thegioididong.com/dtdd/iphone-15?code=0131491009999"
+                      }
+                    }
+                  ]
+                }
+                </script>
+                </head><body>
+                <span class="text-24 font-700 text-red-5">20.990.000<!-- -->đ</span>
+                <del class="text-14 text-gray-5">21.990.000<!-- -->đ</del>
+                </body></html>
+                """;
+
+        RetailPriceFetcherService fetcher = new RetailPriceFetcherService(new ObjectMapper(), 15);
+        var defaultRes = fetcher.extractPriceFromHtml(html, "https://www.thegioididong.com/dtdd/iphone-15");
+        assertThat(defaultRes).isPresent();
+        assertThat(defaultRes.get().price()).isEqualTo(20_990_000L);
+        assertThat(defaultRes.get().originalPrice()).isEqualTo(21_990_000L);
+        assertThat(defaultRes.get().note()).contains("thegioididong.com");
+
+        // Variant matching by ?code=
+        var variantRes = fetcher.extractPriceFromHtml(html, "https://www.thegioididong.com/dtdd/iphone-15?code=0131491009999");
+        assertThat(variantRes).isPresent();
+        assertThat(variantRes.get().price()).isEqualTo(22_990_000L);
+    }
+
+    @Test
+    @DisplayName("Parser HTML fallback: hỗ trợ cấu trúc cũ .box-price-present và .box-price-old")
+    void shouldExtractLegacyTgddSelectors() {
+        String html = """
+                <div class="box-price">
+                  <p class="box-price-present">16.490.000₫</p>
+                  <p class="box-price-old">18.990.000₫</p>
+                </div>
+                """;
+
+        RetailPriceFetcherService fetcher = new RetailPriceFetcherService(new ObjectMapper(), 15);
+        var res = fetcher.extractPriceFromHtml(html, "https://www.thegioididong.com/laptop/asus-vivobook");
+        assertThat(res).isPresent();
+        assertThat(res.get().price()).isEqualTo(16_490_000L);
+        assertThat(res.get().originalPrice()).isEqualTo(18_990_000L);
+    }
+
+    @Test
+    @DisplayName("DailyPriceAutoSyncService: quét danh sách nguồn, bỏ qua URL lỗi và gọi batchSyncPrices")
+    void shouldOrchestrateAutoSyncSafely() {
+        List<PriceSyncTargetDTO> targets = List.of(
+                PriceSyncTargetDTO.builder()
+                        .id(1L)
+                        .name("Laptop 1")
+                        .price(18_000_000L)
+                        .productUrl("https://www.thegioididong.com/laptop/laptop-1")
+                        .build(),
+                PriceSyncTargetDTO.builder()
+                        .id(2L)
+                        .name("Evil URL")
+                        .price(10_000_000L)
+                        .productUrl("https://attacker.example.com/fake")
+                        .build(),
+                PriceSyncTargetDTO.builder()
+                        .id(3L)
+                        .name("Fetch Failed")
+                        .price(15_000_000L)
+                        .productUrl("https://www.thegioididong.com/dtdd/missing")
+                        .build()
+        );
+
+        when(priceHistoryService.getPriceSyncTargets()).thenReturn(targets);
+        when(mockFetcher.fetchPrice("https://www.thegioididong.com/laptop/laptop-1"))
+                .thenReturn(Optional.of(new RetailPriceFetcherService.FetchedRetailPrice(17_490_000L, 19_990_000L, "Đồng bộ tự động")));
+        when(mockFetcher.fetchPrice("https://www.thegioididong.com/dtdd/missing"))
+                .thenReturn(Optional.empty());
+        when(priceHistoryService.batchSyncPrices(any(BatchPriceSyncRequest.class)))
+                .thenReturn(BatchPriceSyncResultDTO.builder()
+                        .totalReceived(1)
+                        .updatedCount(1)
+                        .unchangedCount(0)
+                        .skippedAnomalyCount(0)
+                        .build());
+
+        DailyPriceAutoSyncService syncService = new DailyPriceAutoSyncService(
+                priceHistoryService, mockFetcher, true, "0 0 6 * * *", 0L, 200
+        );
+
+        AutoPriceSyncStatusDTO status = syncService.executeSync("SCHEDULED", 200);
+
+        assertThat(status.isEnabled()).isTrue();
+        assertThat(status.isRunning()).isFalse();
+        assertThat(status.getTotalTargets()).isEqualTo(3);
+        assertThat(status.getProcessedCount()).isEqualTo(3);
+        assertThat(status.getScrapedCount()).isEqualTo(1);
+        assertThat(status.getUpdatedCount()).isEqualTo(1);
+        assertThat(status.getFailedCount()).isEqualTo(2);
+
+        ArgumentCaptor<BatchPriceSyncRequest> batchCaptor = ArgumentCaptor.forClass(BatchPriceSyncRequest.class);
+        verify(priceHistoryService).batchSyncPrices(batchCaptor.capture());
+        assertThat(batchCaptor.getValue().getSource()).isEqualTo("AUTO_SYNC");
+        assertThat(batchCaptor.getValue().getItems()).hasSize(1);
+        assertThat(batchCaptor.getValue().getItems().get(0).getProductId()).isEqualTo(1L);
+        assertThat(batchCaptor.getValue().getItems().get(0).getPrice()).isEqualTo(17_490_000L);
+    }
+}
