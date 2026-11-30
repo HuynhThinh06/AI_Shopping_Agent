@@ -1,6 +1,8 @@
 package com.shoppingagent.product;
 
 import com.shoppingagent.product.dto.*;
+import com.shoppingagent.shared.entity.Product;
+import com.shoppingagent.shared.entity.ProductOffer;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -12,9 +14,12 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -30,6 +35,13 @@ public class DailyPriceAutoSyncService {
 
     private final PriceHistoryService priceHistoryService;
     private final RetailPriceFetcherService retailPriceFetcherService;
+
+    @Autowired(required = false)
+    private ProductOfferRepository productOfferRepository;
+
+    @Autowired(required = false)
+    private ProductOfferService productOfferService;
+
     private final boolean enabled;
     private final String cronExpression;
     private final long delayMs;
@@ -191,6 +203,16 @@ public class DailyPriceAutoSyncService {
     }
 
     private AutoPriceSyncStatusDTO runWithLockHeld(String trigger, int safeLimit) {
+        if (productOfferRepository != null && productOfferService != null) {
+            try {
+                List<ProductOffer> activeOffers = productOfferRepository.findAllActiveOffersForSync();
+                if (activeOffers != null && !activeOffers.isEmpty()) {
+                    return runMultiRetailerOfferSync(trigger, safeLimit, activeOffers);
+                }
+            } catch (Exception ex) {
+                log.warn("[DailyPriceAutoSync] Falling back to legacy single-URL sync: {}", ex.getMessage());
+            }
+        }
         List<String> warnings = new ArrayList<>();
         try {
             List<PriceSyncTargetDTO> allTargets = priceHistoryService.getPriceSyncTargets();
@@ -350,6 +372,176 @@ public class DailyPriceAutoSyncService {
             this.lastFinishedAt = LocalDateTime.now(PriceHistoryService.VN_ZONE);
             this.lastMessage = "Lỗi đồng bộ tự động: " + ex.getMessage();
             log.error("[DailyPriceAutoSync] Unexpected sync error", ex);
+        } finally {
+            this.running.set(false);
+        }
+        return getStatus();
+    }
+
+    private AutoPriceSyncStatusDTO runMultiRetailerOfferSync(
+            String trigger,
+            int safeLimit,
+            List<ProductOffer> allOffers) {
+        List<String> warnings = new ArrayList<>();
+        try {
+            List<ProductOffer> selected = allOffers.size() > safeLimit
+                    ? allOffers.subList(0, safeLimit)
+                    : allOffers;
+            this.totalTargets = selected.size();
+
+            log.info("[DailyPriceAutoSync] Starting multi-retailer {} run for {} active offers (total available={}).",
+                    trigger, selected.size(), allOffers.size());
+
+            Map<Long, Product> affectedProducts = new LinkedHashMap<>();
+            Map<Long, String> discontinuedOfferReasons = new LinkedHashMap<>();
+            Map<Long, ProductOffer> discontinuedOffersMap = new LinkedHashMap<>();
+            int totalUpdated = 0;
+            int totalUnchanged = 0;
+            int totalSkipped = 0;
+            int consecutiveNetworkFailures = 0;
+            boolean abortedEarly = false;
+            String lastErrorReason = "không xác định";
+
+            for (int i = 0; i < selected.size(); i++) {
+                ProductOffer offer = selected.get(i);
+                this.processedCount = i + 1;
+
+                if (!RetailPriceFetcherService.isAllowedRetailUrl(offer.getProductUrl())) {
+                    this.failedCount++;
+                    consecutiveNetworkFailures = 0;
+                    continue;
+                }
+
+                RetailPriceFetcherService.FetchAttempt attempt =
+                        retailPriceFetcherService.fetchPriceDetailed(offer.getProductUrl());
+
+                if (attempt != null && attempt.isSuccess()) {
+                    var fetched = attempt.data();
+                    this.scrapedCount++;
+                    consecutiveNetworkFailures = 0;
+
+                    Long existingPrice = offer.getPrice();
+                    Long newPrice = fetched.price();
+                    if (existingPrice != null && existingPrice > 0
+                            && (newPrice < Math.round(existingPrice * 0.30) || newPrice > existingPrice * 3L)) {
+                        totalSkipped++;
+                        this.skippedAnomalyCount = totalSkipped;
+                        if (warnings.size() < 10) {
+                            warnings.add(String.format("Offer #%d (%s): biến động giá bất thường %d -> %d VNĐ",
+                                    offer.getId(), offer.getRetailerName(), existingPrice, newPrice));
+                            this.recentWarnings = List.copyOf(warnings);
+                        }
+                    } else {
+                        Long resolvedOrig = fetched.originalPrice() != null
+                                ? PriceHistoryService.normalizeOriginalPrice(newPrice, fetched.originalPrice())
+                                : PriceHistoryService.normalizeOriginalPrice(newPrice, offer.getOriginalPrice());
+
+                        boolean changed = !Objects.equals(existingPrice, newPrice)
+                                || !Objects.equals(offer.getOriginalPrice(), resolvedOrig)
+                                || !Objects.equals(offer.getInStock(), fetched.inStock());
+
+                        offer.setPrice(newPrice);
+                        offer.setOriginalPrice(resolvedOrig);
+                        offer.setInStock(fetched.inStock());
+                        offer.setLastSyncedAt(LocalDateTime.now(PriceHistoryService.VN_ZONE));
+                        offer.setLastSyncNote(fetched.note());
+                        productOfferRepository.save(offer);
+
+                        if (offer.getProduct() != null && offer.getProduct().getId() != null) {
+                            affectedProducts.putIfAbsent(offer.getProduct().getId(), offer.getProduct());
+                        }
+                        if (changed) {
+                            totalUpdated++;
+                        } else {
+                            totalUnchanged++;
+                        }
+                    }
+                } else {
+                    this.failedCount++;
+                    String reason = (attempt != null && attempt.errorReason() != null && !attempt.errorReason().isBlank())
+                            ? attempt.errorReason()
+                            : "Không lấy được giá";
+                    lastErrorReason = reason;
+                    if (attempt != null && attempt.discontinued()) {
+                        discontinuedOfferReasons.put(offer.getId(), reason);
+                        discontinuedOffersMap.put(offer.getId(), offer);
+                        consecutiveNetworkFailures = 0;
+                    }
+                    if (warnings.size() < 10) {
+                        warnings.add("Offer #" + offer.getId() + " (" + offer.getRetailerName() + "): " + reason);
+                        this.recentWarnings = List.copyOf(warnings);
+                    }
+                    if (attempt != null && attempt.networkLevelError()) {
+                        consecutiveNetworkFailures++;
+                    } else if (attempt == null || !attempt.discontinued()) {
+                        consecutiveNetworkFailures = 0;
+                    }
+
+                    if (scrapedCount == 0
+                            && consecutiveNetworkFailures >= maxConsecutiveNetworkFailures
+                            && (i + 1) < selected.size()) {
+                        abortedEarly = true;
+                        break;
+                    }
+                }
+
+                if (delayMs > 0 && i + 1 < selected.size()) {
+                    Thread.sleep(delayMs);
+                }
+            }
+
+            int deactivatedOffers = 0;
+            Set<Long> productIdsToRecompute = new LinkedHashSet<>(affectedProducts.keySet());
+            if (!abortedEarly && !discontinuedOffersMap.isEmpty()) {
+                boolean withinSafety = selected.size() < 5
+                        || ((double) discontinuedOffersMap.size() / selected.size()) <= 0.30;
+                if (withinSafety) {
+                    for (ProductOffer discOffer : discontinuedOffersMap.values()) {
+                        discOffer.setIsActive(false);
+                        discOffer.setInStock(false);
+                        discOffer.setLastSyncedAt(LocalDateTime.now(PriceHistoryService.VN_ZONE));
+                        discOffer.setLastSyncNote(discontinuedOfferReasons.get(discOffer.getId()));
+                        productOfferRepository.save(discOffer);
+                        deactivatedOffers++;
+                        if (discOffer.getProduct() != null && discOffer.getProduct().getId() != null) {
+                            affectedProducts.putIfAbsent(discOffer.getProduct().getId(), discOffer.getProduct());
+                            productIdsToRecompute.add(discOffer.getProduct().getId());
+                        }
+                    }
+                }
+            }
+
+            for (Long pid : productIdsToRecompute) {
+                Product p = affectedProducts.get(pid);
+                if (p != null) {
+                    productOfferService.recomputeProductBestPrice(p, "AUTO_SYNC", null);
+                }
+            }
+
+            this.updatedCount = totalUpdated;
+            this.unchangedCount = totalUnchanged;
+            this.skippedAnomalyCount = totalSkipped;
+            this.recentWarnings = List.copyOf(warnings);
+            this.lastFinishedAt = LocalDateTime.now(PriceHistoryService.VN_ZONE);
+            if (abortedEarly) {
+                this.lastMessage = String.format(
+                        "Dừng sớm (%s): %d/%d nơi bán liên tiếp lỗi kết nối (%s).",
+                        trigger, failedCount, totalTargets, lastErrorReason);
+            } else {
+                String suffix = deactivatedOffers > 0 ? String.format(", %d nơi bán ngừng kinh doanh", deactivatedOffers) : "";
+                this.lastMessage = String.format(
+                        "Hoàn tất (%s): quét %d/%d nơi bán — %d cập nhật, %d giữ nguyên, %d bất thường, %d lỗi%s.",
+                        trigger, scrapedCount, totalTargets, totalUpdated, totalUnchanged, totalSkipped, failedCount, suffix);
+            }
+            log.info("[DailyPriceAutoSync] {}", this.lastMessage);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            this.lastFinishedAt = LocalDateTime.now(PriceHistoryService.VN_ZONE);
+            this.lastMessage = "Tiến trình đồng bộ tự động đã bị gián đoạn.";
+        } catch (Exception ex) {
+            this.lastFinishedAt = LocalDateTime.now(PriceHistoryService.VN_ZONE);
+            this.lastMessage = "Lỗi đồng bộ tự động: " + ex.getMessage();
+            log.error("[DailyPriceAutoSync] Multi-retailer sync error", ex);
         } finally {
             this.running.set(false);
         }
