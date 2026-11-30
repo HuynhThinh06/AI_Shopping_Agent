@@ -34,7 +34,16 @@ public class RetailPriceFetcherService {
 
     public record FetchedRetailPrice(Long price, Long originalPrice, String note) {}
 
-    public record FetchAttempt(FetchedRetailPrice data, String errorReason, boolean networkLevelError) {
+    public record FetchAttempt(
+            FetchedRetailPrice data,
+            String errorReason,
+            boolean networkLevelError,
+            boolean discontinued
+    ) {
+        public FetchAttempt(FetchedRetailPrice data, String errorReason, boolean networkLevelError) {
+            this(data, errorReason, networkLevelError, false);
+        }
+
         public boolean isSuccess() {
             return data != null;
         }
@@ -77,6 +86,18 @@ public class RetailPriceFetcherService {
 
     private static final Pattern CODE_PARAM_PATTERN = Pattern.compile("[?&]code=([^&#]+)");
     private static final Pattern HTML_COMMENT_OR_TAG = Pattern.compile("<!--.*?-->|<[^>]+>", Pattern.DOTALL);
+    private static final Pattern DISCONTINUED_TAG_PATTERN = Pattern.compile(
+            ">\\s*(?:SẢN\\s+PHẨM\\s+)?(?:NGƯNG|NGỪNG|DỪNG|TẠM\\s+NGƯNG|TẠM\\s+NGỪNG)\\s+KINH\\s+DOANH\\s*<",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+    );
+    private static final Pattern DISCONTINUED_JSONLD_PATTERN = Pattern.compile(
+            "\"availability\"\\s*:\\s*\"https?://schema\\.org/Discontinued\"",
+            Pattern.CASE_INSENSITIVE
+    );
+    private static final Pattern INSTOCK_JSONLD_PATTERN = Pattern.compile(
+            "\"availability\"\\s*:\\s*\"https?://schema\\.org/InStock\"",
+            Pattern.CASE_INSENSITIVE
+    );
 
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient;
@@ -173,6 +194,17 @@ public class RetailPriceFetcherService {
         }
     }
 
+    public static boolean isDiscontinuedHtml(String html) {
+        if (html == null || html.isBlank()) {
+            return false;
+        }
+        if (DISCONTINUED_TAG_PATTERN.matcher(html).find()) {
+            return true;
+        }
+        return DISCONTINUED_JSONLD_PATTERN.matcher(html).find()
+                && !INSTOCK_JSONLD_PATTERN.matcher(html).find();
+    }
+
     public Optional<FetchedRetailPrice> fetchPrice(String productUrl) {
         return Optional.ofNullable(fetchPriceDetailed(productUrl).data());
     }
@@ -204,16 +236,27 @@ public class RetailPriceFetcherService {
             HttpResponse<InputStream> response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
             int status = response.statusCode();
             if (status < 200 || status >= 300) {
-                log.warn("[RetailPriceFetcher] Non-2xx status={} for url={}", status, productUrl);
                 try (InputStream ignored = response.body()) {
                     // close stream cleanly
                 }
+                if (status == 404 || status == 410) {
+                    log.info("[RetailPriceFetcher] Discontinued/gone HTTP status={} for url={}", status, productUrl);
+                    return new FetchAttempt(null,
+                            "Sản phẩm không còn tồn tại trên trang nguồn (HTTP " + status + ")",
+                            false,
+                            true);
+                }
+                log.warn("[RetailPriceFetcher] Non-2xx status={} for url={}", status, productUrl);
                 boolean netErr = (status == 403 || status == 429 || status >= 500);
                 return new FetchAttempt(null, "HTTP " + status, netErr);
             }
 
             String encoding = response.headers().firstValue("Content-Encoding").orElse("");
             String html = readBody(response.body(), encoding);
+            if (isDiscontinuedHtml(html)) {
+                log.info("[RetailPriceFetcher] Detected discontinued product on retail page url={}", productUrl);
+                return new FetchAttempt(null, "Ngừng kinh doanh trên trang nguồn", false, true);
+            }
             Optional<FetchedRetailPrice> parsed = extractPriceFromHtml(html, productUrl);
             if (parsed.isEmpty()) {
                 log.warn("[RetailPriceFetcher] Unable to parse price from HTML for url={}", productUrl);

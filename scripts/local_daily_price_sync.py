@@ -54,6 +54,12 @@ LEGACY_OLD_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 HTML_COMMENT_OR_TAG_RE = re.compile(r"<!--.*?-->|<[^>]+>", re.DOTALL)
+DISCONTINUED_TAG_RE = re.compile(
+    r">\s*(?:SẢN\s+PHẨM\s+)?(?:NGƯNG|NGỪNG|DỪNG|TẠM\s+NGƯNG|TẠM\s+NGỪNG)\s+KINH\s+DOANH\s*<",
+    re.IGNORECASE,
+)
+DISCONTINUED_JSONLD_RE = re.compile(r'"availability"\s*:\s*"https?://schema\.org/Discontinued"', re.IGNORECASE)
+INSTOCK_JSONLD_RE = re.compile(r'"availability"\s*:\s*"https?://schema\.org/InStock"', re.IGNORECASE)
 
 
 @dataclass
@@ -305,39 +311,66 @@ def extract_price_from_html(html: str, source_url: str) -> Optional[FetchedRetai
     return FetchedRetailPrice(price=current_price, original_price=normalized_orig, note=note[:255])
 
 
-def fetch_retail_price(url: str, timeout_sec: float) -> tuple[Optional[FetchedRetailPrice], Optional[str]]:
-    if not is_allowed_retail_url(url):
-        return None, "URL nguồn chưa thuộc domain hỗ trợ"
+def is_discontinued_html(html: str) -> bool:
+    if not html or not html.strip():
+        return False
+    if DISCONTINUED_TAG_RE.search(html):
+        return True
+    return bool(DISCONTINUED_JSONLD_RE.search(html) and not INSTOCK_JSONLD_RE.search(html))
 
-    req = urllib.request.Request(
-        url.strip(),
-        method="GET",
-        headers={
-            "User-Agent": USER_AGENT,
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-            "Accept-Language": "vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7",
-            "Accept-Encoding": "gzip",
-            "Cache-Control": "no-cache",
-        },
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
-            if resp.status < 200 or resp.status >= 300:
-                return None, f"HTTP {resp.status}"
-            raw_bytes = resp.read(4 * 1024 * 1024)
-            encoding = (resp.headers.get("Content-Encoding") or "").lower()
-            if "gzip" in encoding:
-                raw_bytes = gzip.decompress(raw_bytes)
-            html = raw_bytes.decode("utf-8", errors="replace")
-    except urllib.error.HTTPError as e:
-        return None, f"HTTP {e.code}"
-    except Exception as ex:
-        return None, f"{type(ex).__name__}: {ex}"
+
+def fetch_retail_price(
+    url: str, timeout_sec: float
+) -> tuple[Optional[FetchedRetailPrice], Optional[str], bool]:
+    if not is_allowed_retail_url(url):
+        return None, "URL nguồn chưa thuộc domain hỗ trợ", False
+
+    html: Optional[str] = None
+    last_err: Optional[str] = None
+
+    for attempt in range(2):
+        req = urllib.request.Request(
+            url.strip(),
+            method="GET",
+            headers={
+                "User-Agent": USER_AGENT,
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+                "Accept-Language": "vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7",
+                "Accept-Encoding": "gzip",
+                "Cache-Control": "no-cache",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+                if resp.status < 200 or resp.status >= 300:
+                    return None, f"HTTP {resp.status}", False
+                raw_bytes = resp.read(4 * 1024 * 1024)
+                encoding = (resp.headers.get("Content-Encoding") or "").lower()
+                if "gzip" in encoding:
+                    raw_bytes = gzip.decompress(raw_bytes)
+                html = raw_bytes.decode("utf-8", errors="replace")
+                break
+        except urllib.error.HTTPError as e:
+            if e.code in (404, 410):
+                return None, f"HTTP {e.code} - trang nguồn đã gỡ", True
+            return None, f"HTTP {e.code}", False
+        except Exception as ex:
+            last_err = f"{type(ex).__name__}: {ex}"
+            if attempt == 0:
+                time.sleep(1.0)
+                continue
+            return None, last_err, False
+
+    if html is None:
+        return None, last_err or "Lỗi tải trang nguồn", False
+
+    if is_discontinued_html(html):
+        return None, "NGƯNG KINH DOANH trên trang nguồn", True
 
     fetched = extract_price_from_html(html, url)
     if fetched is None:
-        return None, "Không đọc được giá từ HTML trang nguồn"
-    return fetched, None
+        return None, "Không đọc được giá từ HTML trang nguồn", False
+    return fetched, None, False
 
 
 def main() -> int:
@@ -354,6 +387,11 @@ def main() -> int:
         "--allow-large-drop",
         action="store_true",
         help="Override anomaly protection (>70%% drop or >3x spike)",
+    )
+    parser.add_argument(
+        "--no-auto-deactivate",
+        action="store_true",
+        help="Do not automatically mark discontinued retail products as is_active=FALSE",
     )
     parser.add_argument("--dry-run", action="store_true", help="Scrape without committing DB updates")
     args = parser.parse_args()
@@ -417,12 +455,15 @@ def main() -> int:
         skipped_anomaly = 0
         failed = 0
         failure_samples: list[str] = []
+        discontinued_items: list[tuple[int, str, str]] = []
 
         with conn.cursor() as cur:
             for idx, (pid, pname, existing_price, existing_original, url) in enumerate(targets, start=1):
-                fetched, err = fetch_retail_price(url, args.timeout)
+                fetched, err, is_discontinued = fetch_retail_price(url, args.timeout)
                 if fetched is None:
                     failed += 1
+                    if is_discontinued:
+                        discontinued_items.append((pid, pname, err or "NGƯNG KINH DOANH"))
                     if len(failure_samples) < 10:
                         failure_samples.append(f"SP #{pid}: {err}")
                 else:
@@ -498,12 +539,40 @@ def main() -> int:
                 if args.delay > 0 and idx < len(targets):
                     time.sleep(args.delay)
 
+        deactivated_count = 0
+        if not args.no_auto_deactivate and discontinued_items:
+            within_safety = len(targets) < 5 or (len(discontinued_items) / len(targets)) <= 0.30
+            if within_safety:
+                with conn.cursor() as cur:
+                    for pid, pname, reason in discontinued_items:
+                        if not args.dry_run:
+                            cur.execute(
+                                """
+                                UPDATE products
+                                SET is_active = FALSE,
+                                    updated_at = %s
+                                WHERE id = %s AND is_active = TRUE
+                                """,
+                                (datetime.now(VN_TZ).replace(tzinfo=None), pid),
+                            )
+                            if cur.rowcount > 0:
+                                deactivated_count += 1
+                        else:
+                            deactivated_count += 1
+                        logger.info("Auto-deactivated discontinued SP #%d (%s): %s", pid, pname[:60], reason)
+            else:
+                logger.warning(
+                    "Safety guard tripped: skipped auto-deactivating %d/%d discontinued products (>30%% threshold).",
+                    len(discontinued_items),
+                    len(targets),
+                )
+
         if not args.dry_run:
             conn.commit()
 
         elapsed = time.monotonic() - started
         logger.info(
-            "Finished in %.1fs: total=%d scraped=%d updated=%d unchanged=%d discounted=%d skipped_anomaly=%d failed=%d",
+            "Finished in %.1fs: total=%d scraped=%d updated=%d unchanged=%d discounted=%d skipped_anomaly=%d failed=%d discontinued_found=%d deactivated=%d",
             elapsed,
             len(targets),
             scraped,
@@ -512,6 +581,8 @@ def main() -> int:
             discounted,
             skipped_anomaly,
             failed,
+            len(discontinued_items),
+            deactivated_count,
         )
         if failure_samples:
             logger.warning("Sample failures (%d shown): %s", len(failure_samples), " | ".join(failure_samples))

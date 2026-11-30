@@ -16,6 +16,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -235,5 +236,87 @@ class RetailPriceFetcherServiceTest {
         assertThat(status.getScrapedCount()).isEqualTo(171);
         assertThat(status.getLastFinishedAt()).isEqualTo(latestTime);
         assertThat(status.getLastMessage()).contains("CSDL Neon").contains("171/171");
+    }
+
+    @Test
+    @DisplayName("isDiscontinuedHtml: nhận diện chính xác nhãn NGƯNG KINH DOANH và JSON-LD Discontinued")
+    void shouldDetectDiscontinuedRetailHtmlSafely() {
+        assertThat(RetailPriceFetcherService.isDiscontinuedHtml(
+                "<div class=\"text-red-5 font-700 text-18\">NGƯNG KINH DOANH</div>")).isTrue();
+        assertThat(RetailPriceFetcherService.isDiscontinuedHtml(
+                "<script type=\"application/ld+json\">{\"offers\":{\"availability\":\"https://schema.org/Discontinued\"}}</script>")).isTrue();
+        assertThat(RetailPriceFetcherService.isDiscontinuedHtml(
+                "<script type=\"application/ld+json\">{\"hasVariant\":[{\"offers\":{\"availability\":\"https://schema.org/Discontinued\"}},{\"offers\":{\"availability\":\"https://schema.org/InStock\"}}]}</script>")).isFalse();
+        assertThat(RetailPriceFetcherService.isDiscontinuedHtml(
+                "<span class=\"text-red-5\">20.990.000đ</span>")).isFalse();
+    }
+
+    @Test
+    @DisplayName("DailyPriceAutoSyncService: tự động ẩn sản phẩm ngừng kinh doanh và tôn trọng ngưỡng an toàn 30%")
+    void shouldAutoDeactivateDiscontinuedWithinSafetyGuard() {
+        List<PriceSyncTargetDTO> targets = new ArrayList<>();
+        for (long i = 1; i <= 5; i++) {
+            targets.add(PriceSyncTargetDTO.builder()
+                    .id(i)
+                    .name("Phone " + i)
+                    .price(10_000_000L)
+                    .productUrl("https://www.thegioididong.com/dtdd/phone-" + i)
+                    .build());
+        }
+
+        when(priceHistoryService.getPriceSyncTargets()).thenReturn(targets);
+        for (long i = 1; i <= 4; i++) {
+            when(mockFetcher.fetchPriceDetailed("https://www.thegioididong.com/dtdd/phone-" + i))
+                    .thenReturn(new RetailPriceFetcherService.FetchAttempt(
+                            new RetailPriceFetcherService.FetchedRetailPrice(9_900_000L, 10_990_000L, "Đồng bộ"),
+                            null, false, false));
+        }
+        when(mockFetcher.fetchPriceDetailed("https://www.thegioididong.com/dtdd/phone-5"))
+                .thenReturn(new RetailPriceFetcherService.FetchAttempt(
+                        null, "Ngừng kinh doanh trên trang nguồn", false, true));
+        when(priceHistoryService.batchSyncPrices(any())).thenReturn(BatchPriceSyncResultDTO.builder()
+                .totalReceived(4).updatedCount(4).build());
+        when(priceHistoryService.deactivateDiscontinuedProducts(Map.of(5L, "Ngừng kinh doanh trên trang nguồn")))
+                .thenReturn(1);
+
+        DailyPriceAutoSyncService syncService = new DailyPriceAutoSyncService(
+                priceHistoryService, mockFetcher, true, "0 0 6 * * *", 0L, 200, 10);
+
+        AutoPriceSyncStatusDTO status = syncService.executeSync("MANUAL", 200);
+        assertThat(status.getLastMessage()).contains("1 tự động ẩn (ngừng bán)");
+        verify(priceHistoryService).deactivateDiscontinuedProducts(Map.of(5L, "Ngừng kinh doanh trên trang nguồn"));
+    }
+
+    @Test
+    @DisplayName("DailyPriceAutoSyncService: chặn tự động ẩn hàng loạt khi tỷ lệ ngừng kinh doanh vượt 30%")
+    void shouldSkipBulkDeactivateWhenRatioExceedsThirtyPercent() {
+        List<PriceSyncTargetDTO> targets = new ArrayList<>();
+        for (long i = 1; i <= 5; i++) {
+            targets.add(PriceSyncTargetDTO.builder()
+                    .id(i)
+                    .name("Phone " + i)
+                    .price(10_000_000L)
+                    .productUrl("https://www.thegioididong.com/dtdd/phone-" + i)
+                    .build());
+        }
+        when(priceHistoryService.getPriceSyncTargets()).thenReturn(targets);
+        when(mockFetcher.fetchPriceDetailed("https://www.thegioididong.com/dtdd/phone-1"))
+                .thenReturn(new RetailPriceFetcherService.FetchAttempt(
+                        new RetailPriceFetcherService.FetchedRetailPrice(9_900_000L, null, "Đồng bộ"),
+                        null, false, false));
+        for (long i = 2; i <= 5; i++) {
+            when(mockFetcher.fetchPriceDetailed("https://www.thegioididong.com/dtdd/phone-" + i))
+                    .thenReturn(new RetailPriceFetcherService.FetchAttempt(
+                            null, "Ngừng kinh doanh trên trang nguồn", false, true));
+        }
+        when(priceHistoryService.batchSyncPrices(any())).thenReturn(BatchPriceSyncResultDTO.builder()
+                .totalReceived(1).updatedCount(1).build());
+
+        DailyPriceAutoSyncService syncService = new DailyPriceAutoSyncService(
+                priceHistoryService, mockFetcher, true, "0 0 6 * * *", 0L, 200, 10);
+
+        AutoPriceSyncStatusDTO status = syncService.executeSync("MANUAL", 200);
+        verify(priceHistoryService, never()).deactivateDiscontinuedProducts(any());
+        assertThat(status.getRecentWarnings()).anyMatch(w -> w.contains("ngưỡng an toàn 30%"));
     }
 }

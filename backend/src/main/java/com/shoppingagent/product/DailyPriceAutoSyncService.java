@@ -11,7 +11,9 @@ import org.springframework.stereotype.Service;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -201,6 +203,7 @@ public class DailyPriceAutoSyncService {
                     trigger, selected.size(), allTargets.size());
 
             List<PriceSyncItemRequest> scrapedItems = new ArrayList<>();
+            Map<Long, String> discontinuedReasons = new LinkedHashMap<>();
             int consecutiveNetworkFailures = 0;
             boolean abortedEarly = false;
             String lastErrorReason = "không xác định";
@@ -238,13 +241,17 @@ public class DailyPriceAutoSyncService {
                             ? attempt.errorReason()
                             : "Không lấy được giá";
                     lastErrorReason = reason;
+                    if (attempt != null && attempt.discontinued()) {
+                        discontinuedReasons.put(target.getId(), reason);
+                        consecutiveNetworkFailures = 0;
+                    }
                     if (warnings.size() < 10) {
                         warnings.add("SP #" + target.getId() + ": " + reason);
                         this.recentWarnings = List.copyOf(warnings);
                     }
                     if (attempt != null && attempt.networkLevelError()) {
                         consecutiveNetworkFailures++;
-                    } else {
+                    } else if (attempt == null || !attempt.discontinued()) {
                         consecutiveNetworkFailures = 0;
                     }
 
@@ -297,6 +304,23 @@ public class DailyPriceAutoSyncService {
                 }
             }
 
+            int deactivatedCount = 0;
+            if (!abortedEarly && !discontinuedReasons.isEmpty()) {
+                boolean withinSafetyRatio = selected.size() < 5
+                        || ((double) discontinuedReasons.size() / selected.size()) <= 0.30;
+                if (withinSafetyRatio) {
+                    deactivatedCount = priceHistoryService.deactivateDiscontinuedProducts(discontinuedReasons);
+                } else {
+                    String guardWarning = String.format(
+                            "Bỏ qua tự động ẩn hàng loạt: phát hiện %d/%d SP ngừng kinh doanh (vượt ngưỡng an toàn 30%%).",
+                            discontinuedReasons.size(), selected.size());
+                    if (warnings.size() < 10) {
+                        warnings.add(guardWarning);
+                    }
+                    log.warn("[DailyPriceAutoSync] {}", guardWarning);
+                }
+            }
+
             this.updatedCount = totalUpdated;
             this.unchangedCount = totalUnchanged;
             this.skippedAnomalyCount = totalSkipped;
@@ -308,9 +332,12 @@ public class DailyPriceAutoSyncService {
                         trigger, failedCount, totalTargets, lastErrorReason
                 );
             } else {
+                String deactivatedSuffix = deactivatedCount > 0
+                        ? String.format(", %d tự động ẩn (ngừng bán)", deactivatedCount)
+                        : "";
                 this.lastMessage = String.format(
-                        "Hoàn tất (%s): quét %d/%d SP — %d cập nhật giá, %d giữ nguyên, %d bất thường, %d không lấy được giá.",
-                        trigger, scrapedCount, totalTargets, totalUpdated, totalUnchanged, totalSkipped, failedCount
+                        "Hoàn tất (%s): quét %d/%d SP — %d cập nhật giá, %d giữ nguyên, %d bất thường, %d không lấy được giá%s.",
+                        trigger, scrapedCount, totalTargets, totalUpdated, totalUnchanged, totalSkipped, failedCount, deactivatedSuffix
                 );
             }
             log.info("[DailyPriceAutoSync] {}", this.lastMessage);
