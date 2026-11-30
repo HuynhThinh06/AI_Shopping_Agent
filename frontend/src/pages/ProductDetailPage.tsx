@@ -466,6 +466,10 @@ export const ProductDetailPage: React.FC = () => {
 
   const specGroups = isPhone ? phoneGroups : laptopGroups;
   const renderedKeys = new Set<string>();
+  const categoryType = isPhone ? 'phone' : 'laptop';
+  const brandCategoryUrl = product.brand
+    ? `/category?type=${categoryType}&brand=${encodeURIComponent(product.brand.trim())}`
+    : `/category?type=${categoryType}`;
 
   return (
     <div className="space-y-8 py-4">
@@ -473,11 +477,11 @@ export const ProductDetailPage: React.FC = () => {
       <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs font-bold text-warm-muted">
         <Link to="/" className="hover:text-amber-700">Trang chủ</Link>
         <span>/</span>
-        <Link to={`/search?q=${product.categoryCode}`} className="hover:text-amber-700 capitalize">
+        <Link to={`/category?type=${categoryType}`} className="hover:text-amber-700">
           {isPhone ? 'Điện thoại' : 'Laptop'}
         </Link>
         <span>/</span>
-        <Link to={`/search?q=${product.brand}`} className="hover:text-amber-700 uppercase">
+        <Link to={brandCategoryUrl} className="hover:text-amber-700 uppercase">
           {product.brand}
         </Link>
         <span>/</span>

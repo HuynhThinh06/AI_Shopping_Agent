@@ -26,6 +26,22 @@ import {
   ChevronRight,
 } from 'lucide-react';
 
+const parseBrandsFromParam = (raw: string | null): string[] => {
+  if (!raw) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  raw.split(',').forEach((part) => {
+    const clean = part.trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push(clean);
+    }
+  });
+  return result;
+};
+
 export const CategoryPage: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
@@ -35,6 +51,7 @@ export const CategoryPage: React.FC = () => {
   // Nguồn chân lý duy nhất từ URL (Single Source of Truth), loại trừ triệt để Stale State
   const rawType = (paramCode || searchParams.get('type') || 'laptop').toLowerCase().trim();
   const activeType = rawType.includes('phone') ? 'phone' : 'laptop';
+  const brandParam = searchParams.get('brand') || '';
 
   const [allCategoryProducts, setAllCategoryProducts] = useState<ProductDetailDTO[]>(() => {
     return queryCache.getPersistent<ProductDetailDTO[]>(`category_products_${activeType}`) || [];
@@ -45,7 +62,7 @@ export const CategoryPage: React.FC = () => {
   const [loading, setLoading] = useState<boolean>(() => {
     return !queryCache.has(`category_products_${activeType}`);
   });
-  const [selectedBrands, setSelectedBrands] = useState<string[]>([]);
+  const [selectedBrands, setSelectedBrands] = useState<string[]>(() => parseBrandsFromParam(searchParams.get('brand')));
   const [priceRange, setPriceRange] = useState<string>('all');
   const [sortBy, setSortBy] = useState<string>('rating');
   const [currentPage, setCurrentPage] = useState<number>(0);
@@ -148,10 +165,14 @@ export const CategoryPage: React.FC = () => {
 
   useEffect(() => {
     setCurrentPage(0);
-    setSelectedBrands([]);
     setPriceRange('all');
     loadProducts(activeType);
   }, [activeType]);
+
+  useEffect(() => {
+    setSelectedBrands(parseBrandsFromParam(brandParam));
+    setCurrentPage(0);
+  }, [activeType, brandParam]);
 
   // Dynamic Brand Extraction: Case-insensitive grouping to avoid duplicate brand casing
   const dynamicBrands = useMemo(() => {
@@ -228,12 +249,13 @@ export const CategoryPage: React.FC = () => {
   const filteredProducts = useMemo(() => {
     let list = [...allCategoryProducts];
 
-    // Filter by Brand
+    // Filter by Brand (case-insensitive exact match)
     if (selectedBrands.length > 0) {
-      const lowerBrands = selectedBrands.map((b) => b.toLowerCase());
-      list = list.filter((p) =>
-        lowerBrands.some((b) => p.brand.toLowerCase() === b || p.brand.toLowerCase().includes(b))
-      );
+      const lowerBrands = selectedBrands.map((b) => b.trim().toLowerCase());
+      list = list.filter((p) => {
+        const pBrand = (p.brand || '').trim().toLowerCase();
+        return lowerBrands.includes(pBrand);
+      });
     }
 
     // Filter by Price Range
@@ -270,8 +292,18 @@ export const CategoryPage: React.FC = () => {
 
   const handleBrandToggle = (brand: string) => {
     setCurrentPage(0);
-    setSelectedBrands((prev) =>
-      prev.includes(brand) ? prev.filter((b) => b !== brand) : [...prev, brand]
+    const lowerTarget = brand.trim().toLowerCase();
+    const exists = selectedBrands.some((b) => b.trim().toLowerCase() === lowerTarget);
+    const nextBrands = exists
+      ? selectedBrands.filter((b) => b.trim().toLowerCase() !== lowerTarget)
+      : [...selectedBrands, brand];
+    setSelectedBrands(nextBrands);
+    setSearchParams(
+      {
+        type: activeType,
+        ...(nextBrands.length > 0 ? { brand: nextBrands.join(',') } : {}),
+      },
+      { replace: true }
     );
   };
 
@@ -284,6 +316,7 @@ export const CategoryPage: React.FC = () => {
     setSelectedBrands([]);
     setPriceRange('all');
     setCurrentPage(0);
+    setSearchParams({ type: activeType }, { replace: true });
   };
 
   const handleFavoriteToggle = (id: number) => {
@@ -407,7 +440,7 @@ export const CategoryPage: React.FC = () => {
               </div>
               <div className="space-y-1 max-h-60 overflow-y-auto pr-1">
                 {dynamicBrands.map(({ brand, count }) => {
-                  const isChecked = selectedBrands.includes(brand);
+                  const isChecked = selectedBrands.some((b) => b.trim().toLowerCase() === brand.toLowerCase());
                   return (
                     <label
                       key={brand}
