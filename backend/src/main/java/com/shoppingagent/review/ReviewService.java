@@ -46,13 +46,13 @@ public class ReviewService {
     }
 
     @Transactional
-    @org.springframework.cache.annotation.CacheEvict(value = {"productDetails", "featuredProducts"}, allEntries = true)
+    @org.springframework.cache.annotation.CacheEvict(value = {"productDetails", "featuredProducts", "productCatalog"}, allEntries = true)
     public ReviewResponseDTO createReview(Long productId, ReviewCreateRequest req) {
         return createReview(productId, req, null);
     }
 
     @Transactional
-    @org.springframework.cache.annotation.CacheEvict(value = {"productDetails", "featuredProducts"}, allEntries = true)
+    @org.springframework.cache.annotation.CacheEvict(value = {"productDetails", "featuredProducts", "productCatalog"}, allEntries = true)
     public ReviewResponseDTO createReview(Long productId, ReviewCreateRequest req, Integer userId) {
         Product product = productRepository.findById(productId)
                 .filter(p -> !Boolean.FALSE.equals(p.getIsActive()))

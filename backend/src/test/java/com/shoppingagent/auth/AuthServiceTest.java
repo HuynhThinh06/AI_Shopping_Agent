@@ -520,4 +520,33 @@ class AuthServiceTest {
         assertThatThrownBy(() -> authService.refreshToken(null, null))
                 .isInstanceOf(SecurityException.class);
     }
+
+    @Test
+    @DisplayName("Đăng nhập bằng email truy vấn trực tiếp findByEmail (chỉ 1 query DB)")
+    void shouldLookupByEmailDirectlyWhenIdentifierContainsAtSign() {
+        User user = User.builder()
+                .id(9)
+                .username("user_email")
+                .email("user@example.com")
+                .passwordHash("$2a$10$hashedPassword")
+                .role("user")
+                .displayName("Email User")
+                .isActive(true)
+                .build();
+
+        when(userRepository.findByEmail("user@example.com")).thenReturn(Optional.of(user));
+        when(passwordEncoder.matches("secret123", "$2a$10$hashedPassword")).thenReturn(true);
+        when(jwtTokenProvider.generateToken(user)).thenReturn("jwt-email");
+        when(jwtTokenProvider.generateRefreshToken()).thenReturn("ref-email");
+        when(jwtTokenProvider.hashToken("ref-email")).thenReturn("hash-email");
+        when(jwtTokenProvider.getJwtExpirationMs()).thenReturn(900000L);
+
+        AuthResponse response = authService.login(
+                LoginRequest.builder().usernameOrEmail("user@example.com").password("secret123").build(),
+                null);
+
+        assertThat(response.getAccessToken()).isEqualTo("jwt-email");
+        verify(userRepository, times(1)).findByEmail("user@example.com");
+        verify(userRepository, never()).findByUsername(anyString());
+    }
 }

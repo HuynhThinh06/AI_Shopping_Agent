@@ -232,7 +232,7 @@ public class AdminService {
     }
 
     @Transactional
-    @CacheEvict(value = {"adminSystemStats", "adminDashboardStats", "productDetails", "featuredProducts"}, allEntries = true)
+    @CacheEvict(value = {"adminSystemStats", "adminDashboardStats", "productDetails", "featuredProducts", "productCatalog"}, allEntries = true)
     public AdminReviewDTO toggleReviewSpam(Long reviewId) {
         Review review = reviewRepository.findById(reviewId)
                 .orElseThrow(() -> new IllegalArgumentException("Không tìm thấy review ID: " + reviewId));
@@ -261,7 +261,7 @@ public class AdminService {
     }
 
     @Transactional
-    @CacheEvict(value = {"adminSystemStats", "adminDashboardStats", "productDetails", "featuredProducts"}, allEntries = true)
+    @CacheEvict(value = {"adminSystemStats", "adminDashboardStats", "productDetails", "featuredProducts", "productCatalog"}, allEntries = true)
     public AdminReviewDTO approveReview(Long reviewId) {
         Review review = reviewRepository.findById(reviewId)
                 .orElseThrow(() -> new IllegalArgumentException("Không tìm thấy review ID: " + reviewId));
@@ -287,7 +287,7 @@ public class AdminService {
     }
 
     @Transactional
-    @CacheEvict(value = {"adminSystemStats", "adminDashboardStats", "productDetails", "featuredProducts"}, allEntries = true)
+    @CacheEvict(value = {"adminSystemStats", "adminDashboardStats", "productDetails", "featuredProducts", "productCatalog"}, allEntries = true)
     public void deleteReview(Long reviewId) {
         Review review = reviewRepository.findById(reviewId)
                 .orElseThrow(() -> new IllegalArgumentException("Không tìm thấy review ID: " + reviewId));
@@ -309,7 +309,7 @@ public class AdminService {
     }
 
     @Transactional
-    @CacheEvict(value = {"adminSystemStats", "adminDashboardStats", "productDetails", "featuredProducts"}, allEntries = true)
+    @CacheEvict(value = {"adminSystemStats", "adminDashboardStats", "productDetails", "featuredProducts", "productCatalog"}, allEntries = true)
     public BulkActionResultDTO bulkModerateReviews(BulkActionRequest req) {
         if (req == null || req.getIds() == null || req.getIds().isEmpty()) {
             throw new IllegalArgumentException("Danh sách ID đánh giá không được để trống");
@@ -396,7 +396,7 @@ public class AdminService {
     }
 
     @Transactional
-    @CacheEvict(value = {"featuredProducts", "categoryFacets", "productDetails", "adminSystemStats", "adminDashboardStats"}, allEntries = true)
+    @CacheEvict(value = {"featuredProducts", "productCatalog", "categories", "categoryFacets", "productDetails", "adminSystemStats", "adminDashboardStats"}, allEntries = true)
     public BulkActionResultDTO bulkUpdateProducts(BulkActionRequest req) {
         if (req == null || req.getIds() == null || req.getIds().isEmpty()) {
             throw new IllegalArgumentException("Danh sách ID sản phẩm không được để trống");
