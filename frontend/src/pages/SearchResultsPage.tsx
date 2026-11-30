@@ -1422,11 +1422,22 @@ export const SearchResultsPage: React.FC = () => {
                         } flex flex-col justify-between shrink-0 space-y-3`}
                       >
                         <div>
-                          <div className="text-xs text-warm-muted font-bold flex items-center gap-1.5">
-                            <span>{product.originalPrice && product.originalPrice > product.price ? 'Giá ưu đãi hôm nay:' : 'Giá bán tham khảo:'}</span>
+                          <div className="text-xs text-warm-muted font-bold flex flex-wrap items-center gap-1.5">
+                            <span>
+                              {(product.offerCount ?? 0) > 1
+                                ? `Giá tốt nhất (${product.offerCount} nơi bán):`
+                                : product.originalPrice && product.originalPrice > product.price
+                                ? 'Giá ưu đãi hôm nay:'
+                                : 'Giá bán tham khảo:'}
+                            </span>
                             {product.originalPrice && product.originalPrice > product.price && (
                               <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-300 text-[10px] font-black">
                                 -{product.discountPercent || Math.round(((product.originalPrice - product.price) / product.originalPrice) * 100)}%
+                              </span>
+                            )}
+                            {(product.offerCount ?? 0) > 1 && (
+                              <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 border border-indigo-300 text-[10px] font-black">
+                                So sánh {product.offerCount} nơi bán
                               </span>
                             )}
                           </div>

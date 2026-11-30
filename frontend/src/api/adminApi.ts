@@ -207,3 +207,39 @@ export async function getAutoPriceSyncStatus(): Promise<import('../types/product
   return res.data;
 }
 
+export async function getProductOffers(
+  productId: number
+): Promise<import('../types/product').ProductOfferDTO[]> {
+  const res = await apiClient.get<import('../types/product').ProductOfferDTO[]>(
+    `/admin/products/${productId}/offers`
+  );
+  return res.data;
+}
+
+export async function createProductOffer(
+  productId: number,
+  payload: import('../types/product').ProductOfferRequest
+): Promise<import('../types/product').ProductOfferDTO> {
+  const res = await apiClient.post<import('../types/product').ProductOfferDTO>(
+    `/admin/products/${productId}/offers`,
+    payload
+  );
+  return res.data;
+}
+
+export async function updateProductOffer(
+  productId: number,
+  offerId: number,
+  payload: import('../types/product').ProductOfferRequest
+): Promise<import('../types/product').ProductOfferDTO> {
+  const res = await apiClient.put<import('../types/product').ProductOfferDTO>(
+    `/admin/products/${productId}/offers/${offerId}`,
+    payload
+  );
+  return res.data;
+}
+
+export async function deleteProductOffer(productId: number, offerId: number): Promise<void> {
+  await apiClient.delete(`/admin/products/${productId}/offers/${offerId}`);
+}
+

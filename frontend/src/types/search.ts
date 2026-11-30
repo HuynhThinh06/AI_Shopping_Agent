@@ -28,6 +28,7 @@ export interface RankedProduct {
   reviewCount?: number;
   primaryImageUrl?: string;
   productUrl?: string;
+  offerCount?: number;
   specs?: Record<string, any>;
   rankPosition: number;
   score: number;

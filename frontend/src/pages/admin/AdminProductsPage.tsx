@@ -587,6 +587,11 @@ export const AdminProductsPage: React.FC = () => {
                               {formatPrice(prod.originalPrice)}
                             </span>
                           )}
+                          {(prod.offerCount ?? 0) > 1 && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 border border-indigo-300 text-[10px] font-sans font-black w-max">
+                              {prod.offerCount} nơi bán
+                            </span>
+                          )}
                           {prod.priceUpdatedAt && (
                             <span className="text-[10px] font-sans text-warm-muted">
                               CN: {formatVnDateTime(prod.priceUpdatedAt, { shortDateTime: true })}
