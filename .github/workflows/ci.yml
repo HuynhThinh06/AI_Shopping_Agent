@@ -44,8 +44,20 @@ jobs:
           java-version: "21"
           cache: maven
 
+      - name: Cache Maven Wrapper
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/wrapper
+          key: ${{ runner.os }}-maven-wrapper-${{ hashFiles('backend/.mvn/wrapper/maven-wrapper.properties') }}
+
       - name: Build & test (mvn verify)
-        run: ./mvnw -B -ntp verify
+        run: |
+          if ./mvnw -B --version; then
+            ./mvnw -B -ntp verify
+          else
+            echo "::warning::Maven wrapper download failed; falling back to pre-installed mvn"
+            mvn -B -ntp verify
+          fi
 
       - name: Publish test report
         if: always()
