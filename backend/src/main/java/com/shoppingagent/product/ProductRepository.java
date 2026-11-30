@@ -113,7 +113,9 @@ public interface ProductRepository extends JpaRepository<Product, Long> {
               AND (:maxPrice     IS NULL OR p.price         <= :maxPrice)
               AND (:keyword      IS NULL OR :keyword = ''
                    OR LOWER(p.name)  LIKE LOWER(CONCAT('%', :keyword, '%'))
-                   OR LOWER(p.brand) LIKE LOWER(CONCAT('%', :keyword, '%')))
+                   OR LOWER(p.brand) LIKE LOWER(CONCAT('%', :keyword, '%'))
+                   OR LOWER(p.sku)   LIKE LOWER(CONCAT('%', :keyword, '%'))
+                   OR CAST(p.id AS string) = :keyword)
             """,
         countQuery = """
             SELECT COUNT(p) FROM Product p
@@ -124,7 +126,9 @@ public interface ProductRepository extends JpaRepository<Product, Long> {
               AND (:maxPrice     IS NULL OR p.price         <= :maxPrice)
               AND (:keyword      IS NULL OR :keyword = ''
                    OR LOWER(p.name)  LIKE LOWER(CONCAT('%', :keyword, '%'))
-                   OR LOWER(p.brand) LIKE LOWER(CONCAT('%', :keyword, '%')))
+                   OR LOWER(p.brand) LIKE LOWER(CONCAT('%', :keyword, '%'))
+                   OR LOWER(p.sku)   LIKE LOWER(CONCAT('%', :keyword, '%'))
+                   OR CAST(p.id AS string) = :keyword)
             """
     )
     Page<Product> searchProductsWithInactive(

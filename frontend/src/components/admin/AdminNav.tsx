@@ -16,8 +16,8 @@ export const AdminNav: React.FC = () => {
   ];
 
   return (
-    <div className="bg-warm-surface border-2 border-warm-text rounded-2xl p-3 shadow-brutal mb-6 flex flex-col md:flex-row md:items-center justify-between gap-3">
-      <div className="flex flex-wrap items-center gap-2">
+    <div className="bg-warm-surface border-2 border-warm-text rounded-2xl p-2.5 shadow-brutal mb-6 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 lg:pb-0 flex-nowrap">
         {navItems.map((item) => {
           const Icon = item.icon;
           return (
@@ -25,17 +25,17 @@ export const AdminNav: React.FC = () => {
               key={item.to}
               to={item.to}
               className={({ isActive }) =>
-                `flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-black transition-all ${
+                `flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black transition-all whitespace-nowrap shrink-0 ${
                   isActive
-                    ? 'bg-warm-primary text-warm-primary-text border-2 border-warm-text shadow-brutal-xs -translate-y-0.5'
+                    ? 'bg-warm-primary text-warm-primary-text border-2 border-warm-text shadow-brutal-xs'
                     : 'bg-warm-bg hover:bg-warm-secondary text-warm-text border border-warm-text/30'
                 }`
               }
             >
-              <Icon className="w-3.5 h-3.5" />
+              <Icon className="w-3.5 h-3.5 shrink-0" />
               <span>{item.label}</span>
               {item.badge && (
-                <span className="text-[10px] px-1.5 py-0.2 rounded-md bg-warm-pastel-amber border border-warm-text/40 font-mono">
+                <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-warm-pastel-amber border border-warm-text/40 font-mono">
                   {item.badge}
                 </span>
               )}
@@ -44,14 +44,14 @@ export const AdminNav: React.FC = () => {
         })}
       </div>
 
-      <div className="flex items-center justify-end">
+      <div className="flex items-center justify-end shrink-0">
         <Link
           to="/"
-          className="flex items-center gap-2 px-4 py-2 rounded-xl bg-warm-bg hover:bg-warm-secondary text-warm-text font-black text-xs border-2 border-warm-text shadow-brutal-xs transition-all hover:-translate-y-0.5"
+          className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-warm-bg hover:bg-warm-secondary text-warm-text font-black text-xs border-2 border-warm-text shadow-brutal-xs transition-all hover:-translate-y-0.5 whitespace-nowrap shrink-0"
           title="Mở giao diện khách hàng để trải nghiệm"
         >
-          <Store className="w-4 h-4 text-warm-primary" />
-          <span>Về Storefront Khách Hàng</span>
+          <Store className="w-4 h-4 text-warm-primary shrink-0" />
+          <span>Về Storefront</span>
         </Link>
       </div>
     </div>

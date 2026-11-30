@@ -23,6 +23,7 @@ import java.security.SecureRandom;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -39,6 +40,10 @@ public class AuthService {
     private static final int OTP_EMAIL_MAX_ATTEMPTS = 3;
     private static final int MAX_RESEND_COUNT = 3;
     private static final int RESEND_COOLDOWN_SECONDS = 60;
+    private static final long ROTATION_GRACE_WINDOW_MS = 10_000L;
+
+    private record RotatedTokenCacheEntry(AuthResponse response, long expiresAtMs) {}
+    private final ConcurrentHashMap<String, RotatedTokenCacheEntry> recentlyRotatedTokens = new ConcurrentHashMap<>();
 
     private final UserRepository userRepository;
     private final UserSessionRepository userSessionRepository;
@@ -301,10 +306,21 @@ public class AuthService {
     @Transactional(noRollbackFor = {SecurityException.class, IllegalStateException.class})
     public AuthResponse refreshToken(String rawRefreshToken, HttpServletRequest httpRequest) {
         if (rawRefreshToken == null || rawRefreshToken.isBlank()) {
-            throw new IllegalArgumentException("Refresh token không hợp lệ hoặc bị thiếu");
+            throw new SecurityException("Phiên đăng nhập không tồn tại hoặc đã hết hạn");
         }
 
         String tokenHash = jwtTokenProvider.hashToken(rawRefreshToken);
+
+        // Concurrent tab / React StrictMode grace window (10s): trả về token mới đã rotate thay vì báo mất cắp nhầm
+        RotatedTokenCacheEntry cachedRotation = recentlyRotatedTokens.get(tokenHash);
+        if (cachedRotation != null) {
+            if (System.currentTimeMillis() <= cachedRotation.expiresAtMs()) {
+                log.debug("[Auth] Serving recently rotated token within grace window");
+                return cachedRotation.response();
+            }
+            recentlyRotatedTokens.remove(tokenHash);
+        }
+
         Optional<UserSession> sessionOpt = userSessionRepository.findByTokenHash(tokenHash);
 
         if (sessionOpt.isEmpty()) {
@@ -346,7 +362,13 @@ public class AuthService {
             sessionAuthCacheService.evictSession(session.getId());
         }
 
-        return createSessionAndGenerateTokens(user, httpRequest);
+        AuthResponse rotated = createSessionAndGenerateTokens(user, httpRequest);
+        if (recentlyRotatedTokens.size() > 500) {
+            long nowMs = System.currentTimeMillis();
+            recentlyRotatedTokens.entrySet().removeIf(e -> e.getValue().expiresAtMs() < nowMs);
+        }
+        recentlyRotatedTokens.put(tokenHash, new RotatedTokenCacheEntry(rotated, System.currentTimeMillis() + ROTATION_GRACE_WINDOW_MS));
+        return rotated;
     }
 
     @Transactional

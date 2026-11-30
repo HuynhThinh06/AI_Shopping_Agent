@@ -85,7 +85,7 @@ public class CategoryFacetService {
             options.add(FacetOptionDTO.builder()
                     .id("apple_a")
                     .label("Apple A-Series Bionic")
-                    .queryPattern("apple|bionic|a15|a16|a17|a18")
+                    .queryPattern("apple\\s*a\\d+|bionic|\\ba1[5-9]\\s*(?:pro|bionic)\\b")
                     .build());
             options.add(FacetOptionDTO.builder()
                     .id("snapdragon")
@@ -132,7 +132,7 @@ public class CategoryFacetService {
             options.add(FacetOptionDTO.builder()
                     .id("apple_m")
                     .label("Apple Silicon (M1 / M2 / M3 / M4)")
-                    .queryPattern("apple|m1|m2|m3|m4")
+                    .queryPattern("apple\\s*m\\d|\\bm[1-5]\\s*(?:pro|max|ultra)?\\b")
                     .build());
             options.add(FacetOptionDTO.builder()
                     .id("snapdragon")

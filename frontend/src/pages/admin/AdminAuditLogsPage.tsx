@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { AdminNav } from '../../components/admin/AdminNav';
 import { getAuditLogs } from '../../api/adminApi';
+import { formatVnDateTime } from '../../utils/dateFormat';
 import type { AuditLogDTO } from '../../types/admin';
 import {
   ScrollText,
@@ -29,6 +30,7 @@ const ACTION_OPTIONS = [
   { value: 'ALL', label: 'Tất cả hành động' },
   { value: 'PRODUCT_CREATE', label: 'Thêm sản phẩm' },
   { value: 'PRODUCT_UPDATE', label: 'Cập nhật sản phẩm' },
+  { value: 'PRODUCT_PRICE_SYNC', label: 'Đồng bộ giá tự động' },
   { value: 'PRODUCT_DELETE', label: 'Xóa mềm sản phẩm' },
   { value: 'PRODUCT_IMPORT_EXCEL', label: 'Nhập sản phẩm Excel' },
   { value: 'PRODUCT_BULK_ACTIVATE', label: 'Kích hoạt sản phẩm hàng loạt' },
@@ -58,7 +60,7 @@ function getActionBadgeStyle(action: string): string {
   if (action.includes('CREATE') || action.includes('APPROVE') || action.includes('ACTIVATE') || action.includes('UNLOCK')) {
     return 'bg-emerald-100 text-emerald-800 border-emerald-300';
   }
-  if (action.includes('BULK') || action.includes('IMPORT')) {
+  if (action.includes('BULK') || action.includes('IMPORT') || action.includes('PRICE_SYNC')) {
     return 'bg-indigo-100 text-indigo-800 border-indigo-300';
   }
   return 'bg-amber-100 text-amber-900 border-amber-300';
@@ -283,12 +285,12 @@ export const AdminAuditLogsPage: React.FC = () => {
           <table className="w-full text-left text-xs">
             <thead className="bg-warm-bg border-b-2 border-warm-text text-warm-text font-black uppercase text-[10px] tracking-wider">
               <tr>
-                <th className="py-3 px-3">ID / Thời gian</th>
-                <th className="py-3 px-3">Quản trị viên</th>
-                <th className="py-3 px-3">Đối tượng</th>
-                <th className="py-3 px-3">Hành động</th>
-                <th className="py-3 px-3">Mô tả thao tác</th>
-                <th className="py-3 px-3 text-right">Chi tiết JSON</th>
+                <th className="py-3 px-2 sm:px-2.5">ID / Thời gian</th>
+                <th className="py-3 px-2 sm:px-2.5 hidden lg:table-cell">Quản trị viên</th>
+                <th className="py-3 px-2 sm:px-2.5 hidden xl:table-cell">Đối tượng</th>
+                <th className="py-3 px-2 sm:px-2.5">Hành động</th>
+                <th className="py-3 px-2 sm:px-2.5">Mô tả thao tác</th>
+                <th className="py-3 px-2 sm:px-2.5 text-right">Chi tiết JSON</th>
               </tr>
             </thead>
             <tbody className="divide-y-2 divide-warm-border-subtle font-medium">
@@ -315,17 +317,17 @@ export const AdminAuditLogsPage: React.FC = () => {
                         className="hover:bg-warm-bg/70 transition-colors cursor-pointer"
                         onClick={() => setExpandedId(isExpanded ? null : item.id)}
                       >
-                        <td className="py-3.5 px-3 whitespace-nowrap">
+                        <td className="py-3.5 px-2 sm:px-2.5 whitespace-nowrap">
                           <div className="font-mono font-bold text-warm-text">#{item.id}</div>
                           <div className="text-[11px] font-mono text-warm-muted flex items-center gap-1 mt-0.5">
-                            <Clock className="w-3 h-3" />
+                            <Clock className="w-3 h-3 shrink-0" />
                             <span>
-                              {item.createdAt ? new Date(item.createdAt).toLocaleString('vi-VN') : '—'}
+                              {item.createdAt ? formatVnDateTime(item.createdAt) : '—'}
                             </span>
                           </div>
                         </td>
 
-                        <td className="py-3.5 px-3 whitespace-nowrap">
+                        <td className="py-3.5 px-2 sm:px-2.5 whitespace-nowrap hidden lg:table-cell">
                           <div className="font-black text-warm-text flex items-center gap-1.5">
                             <User className="w-3.5 h-3.5 text-warm-primary" />
                             <span>@{item.adminUsername}</span>
@@ -338,7 +340,7 @@ export const AdminAuditLogsPage: React.FC = () => {
                           )}
                         </td>
 
-                        <td className="py-3.5 px-3 whitespace-nowrap">
+                        <td className="py-3.5 px-2 sm:px-2.5 whitespace-nowrap hidden xl:table-cell">
                           <span
                             className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-black border ${getEntityBadgeStyle(
                               item.entityType
@@ -349,9 +351,9 @@ export const AdminAuditLogsPage: React.FC = () => {
                           </span>
                         </td>
 
-                        <td className="py-3.5 px-3 whitespace-nowrap">
+                        <td className="py-3.5 px-2 sm:px-2.5 whitespace-nowrap">
                           <span
-                            className={`inline-flex items-center px-2.5 py-0.5 rounded-lg text-[10px] font-mono font-black border ${getActionBadgeStyle(
+                            className={`inline-flex items-center px-2 py-0.5 rounded-lg text-[10px] font-mono font-black border ${getActionBadgeStyle(
                               item.action
                             )}`}
                           >
@@ -359,11 +361,11 @@ export const AdminAuditLogsPage: React.FC = () => {
                           </span>
                         </td>
 
-                        <td className="py-3.5 px-3 max-w-md">
+                        <td className="py-3.5 px-2 sm:px-2.5 min-w-[160px] max-w-xs sm:max-w-sm break-words">
                           <div className="font-bold text-warm-text">{item.summary}</div>
                         </td>
 
-                        <td className="py-3.5 px-3 text-right whitespace-nowrap">
+                        <td className="py-3.5 px-2 sm:px-2.5 text-right whitespace-nowrap">
                           {hasDetails ? (
                             <button
                               type="button"
@@ -386,7 +388,7 @@ export const AdminAuditLogsPage: React.FC = () => {
                         <tr className="bg-warm-bg/90">
                           <td colSpan={6} className="p-4 border-t border-warm-border-subtle">
                             <div className="text-[11px] font-black text-warm-muted uppercase mb-1.5">
-                              Chi tiết thay đổi (`details` JSONB):
+                              Chi tiết thay đổi (JSONB):
                             </div>
                             <pre className="p-3 rounded-xl bg-warm-surface border-2 border-warm-text font-mono text-[11px] text-warm-text overflow-x-auto max-h-64">
                               {JSON.stringify(item.details, null, 2)}

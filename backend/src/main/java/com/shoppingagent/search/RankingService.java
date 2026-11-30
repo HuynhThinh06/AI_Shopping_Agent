@@ -174,17 +174,27 @@ public class RankingService {
     private double computeSpecMatch(Product product, ExtractedCriteria criteria) {
         double brandMultiplier = 1.0;
         if (criteria != null && criteria.getBrand() != null && !criteria.getBrand().isBlank()) {
-            boolean brandMatch = false;
-            String cb = criteria.getBrand().trim().toLowerCase();
             String pb = product.getBrand() != null ? product.getBrand().trim().toLowerCase() : "";
             String pn = product.getName() != null ? product.getName().trim().toLowerCase() : "";
+            boolean brandMatch = false;
 
-            if (cb.equals("macbook") || cb.equals("apple") || cb.equals("mac")) {
-                brandMatch = pb.contains("macbook") || pb.contains("apple") || pn.contains("macbook");
-            } else if (cb.equals("iphone")) {
-                brandMatch = pb.contains("iphone") || pb.contains("apple") || pn.contains("iphone");
-            } else {
-                brandMatch = pb.contains(cb) || pn.contains(cb);
+            for (String token : criteria.getBrand().split(",")) {
+                String cb = token.trim().toLowerCase();
+                if (cb.isEmpty()) continue;
+                if (cb.equals("macbook") || cb.equals("apple") || cb.equals("mac")) {
+                    if (pb.contains("macbook") || pb.contains("apple") || pn.contains("macbook")) {
+                        brandMatch = true;
+                        break;
+                    }
+                } else if (cb.equals("iphone")) {
+                    if (pb.contains("iphone") || pb.contains("apple") || pn.contains("iphone")) {
+                        brandMatch = true;
+                        break;
+                    }
+                } else if (pb.contains(cb) || pn.contains(cb)) {
+                    brandMatch = true;
+                    break;
+                }
             }
 
             if (!brandMatch) {

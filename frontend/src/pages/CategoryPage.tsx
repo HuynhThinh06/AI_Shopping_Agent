@@ -14,6 +14,11 @@ import {
   getFavoriteIds,
 } from '../utils/storage';
 import {
+  formatSpecLabel,
+  formatSpecValue,
+  formatRatingDisplay,
+} from '../utils/specFormatter';
+import {
   Laptop,
   Smartphone,
   SlidersHorizontal,
@@ -638,6 +643,7 @@ export const CategoryPage: React.FC = () => {
                               type="button"
                               onClick={() => handleFavoriteToggle(p.id)}
                               title={fav ? 'Bỏ thích' : 'Lưu vào yêu thích'}
+                              aria-label={fav ? `Bỏ ${p.name} khỏi yêu thích` : `Lưu ${p.name} vào yêu thích`}
                               className="p-1.5 rounded-lg border border-warm-text hover:bg-warm-bg cursor-pointer transition-colors"
                             >
                               <Heart
@@ -650,6 +656,7 @@ export const CategoryPage: React.FC = () => {
                               type="button"
                               onClick={() => handleCompareToggle(p.id, p.categoryCode || activeType, p.name, p.specs)}
                               title={comp ? 'Đã thêm so sánh' : 'Thêm vào so sánh'}
+                              aria-label={comp ? `Bỏ ${p.name} khỏi so sánh` : `Thêm ${p.name} vào so sánh`}
                               className={`p-1.5 rounded-lg border border-warm-text cursor-pointer transition-colors ${
                                 comp ? 'bg-amber-400 text-warm-text' : 'hover:bg-warm-bg text-warm-muted'
                               }`}
@@ -687,15 +694,20 @@ export const CategoryPage: React.FC = () => {
                         </Link>
 
                         {/* Rating & Review Count */}
-                        <div className="flex items-center gap-1.5 mt-1.5 text-xs">
-                          <div className="flex items-center gap-0.5 text-amber-500 font-black">
-                            <Star className="w-3.5 h-3.5 fill-current" />
-                            <span>{p.avgRating ? p.avgRating.toFixed(1) : '5.0'}</span>
-                          </div>
-                          <span className="text-[11px] text-warm-muted font-medium">
-                            ({p.reviewCount} đánh giá)
-                          </span>
-                        </div>
+                        {(() => {
+                          const rDisplay = formatRatingDisplay(p.avgRating, p.reviewCount);
+                          return (
+                            <div className="flex items-center gap-1.5 mt-1.5 text-xs">
+                              <div className={`flex items-center gap-0.5 font-black ${rDisplay.hasRating ? 'text-amber-500' : 'text-warm-muted'}`}>
+                                <Star className={`w-3.5 h-3.5 ${rDisplay.hasRating ? 'fill-current' : 'text-stone-300'}`} />
+                                <span>{rDisplay.text}</span>
+                              </div>
+                              <span className="text-[11px] text-warm-muted font-medium">
+                                ({p.reviewCount ?? 0} đánh giá)
+                              </span>
+                            </div>
+                          );
+                        })()}
 
                         {/* Price */}
                         <div className="mt-2 flex flex-wrap items-baseline gap-2">
@@ -720,9 +732,9 @@ export const CategoryPage: React.FC = () => {
                             {Object.entries(p.specs).slice(0, 3).map(([k, v]) => (
                               <span
                                 key={k}
-                                className="px-2 py-0.5 bg-warm-bg rounded-md border border-warm-text/20 text-[10px] font-mono text-warm-muted font-bold"
+                                className="px-2 py-0.5 bg-warm-bg rounded-md border border-warm-text/20 text-[10px] text-warm-muted font-bold"
                               >
-                                {k}: {typeof v === 'object' ? JSON.stringify(v) : String(v)}
+                                {formatSpecLabel(k)}: {formatSpecValue(k, v, p.categoryCode || activeType)}
                               </span>
                             ))}
                           </div>

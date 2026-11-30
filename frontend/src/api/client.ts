@@ -19,12 +19,49 @@ apiClient.interceptors.request.use((config) => {
   return config;
 });
 
-// Cơ chế Silent Refresh Token Queue khi Access Token hết hạn (401 Unauthorized)
+// Cơ chế Silent Refresh Token Queue + Multi-tab Lock khi Access Token hết hạn (401 Unauthorized)
 let isRefreshing = false;
+let lastBootstrapExpired = false;
+let refreshPromise: Promise<string> | null = null;
 let failedQueue: Array<{
   resolve: (token: string) => void;
   reject: (error: unknown) => void;
 }> = [];
+
+const authBroadcastChannel =
+  typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined'
+    ? new BroadcastChannel('shopping_agent_auth')
+    : null;
+
+if (authBroadcastChannel) {
+  authBroadcastChannel.onmessage = (event) => {
+    const data = event?.data;
+    if (data?.type === 'TOKEN_REFRESHED' && typeof data.accessToken === 'string') {
+      saveAuthToken(data.accessToken);
+      lastBootstrapExpired = false;
+    } else if (data?.type === 'LOGOUT') {
+      logoutUser();
+    }
+  };
+}
+
+export function wasSessionExpired(): boolean {
+  return lastBootstrapExpired;
+}
+
+export function clearSessionExpiredFlag(): void {
+  lastBootstrapExpired = false;
+}
+
+export function broadcastLogout(): void {
+  authBroadcastChannel?.postMessage({ type: 'LOGOUT' });
+}
+
+export function broadcastTokenRefreshed(accessToken: string): void {
+  if (accessToken) {
+    authBroadcastChannel?.postMessage({ type: 'TOKEN_REFRESHED', accessToken });
+  }
+}
 
 const processQueue = (error: unknown, token: string | null = null) => {
   failedQueue.forEach((prom) => {
@@ -37,7 +74,14 @@ const processQueue = (error: unknown, token: string | null = null) => {
   failedQueue = [];
 };
 
-async function performSilentRefresh(): Promise<string> {
+async function executeRefreshRequest(): Promise<string> {
+  // Nếu tab khác vừa làm mới access token và phát qua BroadcastChannel/RAM, sử dụng ngay nếu còn hạn
+  const existingValidToken = getAuthToken();
+  if (existingValidToken) {
+    lastBootstrapExpired = false;
+    return existingValidToken;
+  }
+
   const refreshResponse = await axios.post<{
     token?: string;
     accessToken?: string;
@@ -54,6 +98,8 @@ async function performSilentRefresh(): Promise<string> {
     throw new Error('Missing access token in refresh response');
   }
   saveAuthToken(newAccessToken);
+  lastBootstrapExpired = false;
+  authBroadcastChannel?.postMessage({ type: 'TOKEN_REFRESHED', accessToken: newAccessToken });
 
   if (refreshResponse.data.user) {
     const u = refreshResponse.data.user;
@@ -75,6 +121,25 @@ async function performSilentRefresh(): Promise<string> {
   return newAccessToken;
 }
 
+async function performSilentRefresh(): Promise<string> {
+  if (refreshPromise) {
+    return refreshPromise;
+  }
+
+  const run = async () => {
+    if (typeof navigator !== 'undefined' && navigator.locks?.request) {
+      return navigator.locks.request('shopping_agent_auth_refresh', async () => executeRefreshRequest());
+    }
+    return executeRefreshRequest();
+  };
+
+  refreshPromise = run().finally(() => {
+    refreshPromise = null;
+  });
+
+  return refreshPromise;
+}
+
 /**
  * Khôi phục Access Token vào RAM từ HttpOnly Cookie khi người dùng F5 / mở lại tab.
  */
@@ -85,8 +150,11 @@ export function bootstrapAuthSession(): Promise<void> {
   }
   if (!bootstrapPromise) {
     bootstrapPromise = performSilentRefresh()
-      .then(() => undefined)
+      .then(() => {
+        lastBootstrapExpired = false;
+      })
       .catch(() => {
+        lastBootstrapExpired = true;
         logoutUser();
       })
       .finally(() => {
@@ -95,6 +163,8 @@ export function bootstrapAuthSession(): Promise<void> {
   }
   return bootstrapPromise;
 }
+
+const PROTECTED_PREFIXES = ['/admin', '/favorites', '/history', '/my-reviews', '/settings'];
 
 apiClient.interceptors.response.use(
   (response) => response,
@@ -132,11 +202,14 @@ apiClient.interceptors.response.use(
       } catch (refreshErr) {
         processQueue(refreshErr, null);
         console.warn('[API Client] Phiên làm việc đã hết hạn hoặc không thể refresh (401). Tự động dọn dẹp phiên.');
+        lastBootstrapExpired = true;
         logoutUser();
+        authBroadcastChannel?.postMessage({ type: 'LOGOUT' });
 
         if (typeof window !== 'undefined') {
-          const currentPath = window.location.pathname;
-          if (currentPath.startsWith('/admin') && !currentPath.includes('/auth') && !currentPath.includes('/login')) {
+          const currentPath = window.location.pathname + window.location.search;
+          const isProtected = PROTECTED_PREFIXES.some((prefix) => window.location.pathname.startsWith(prefix));
+          if (isProtected && !window.location.pathname.includes('/auth') && !window.location.pathname.includes('/login')) {
             window.location.href = `/auth?redirect=${encodeURIComponent(currentPath)}&expired=1`;
           }
         }

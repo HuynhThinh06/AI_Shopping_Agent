@@ -146,7 +146,7 @@ export const AdminWeightsPage: React.FC = () => {
               Cấu Hình Trọng Số Xếp Hạng Đa Tiêu Chí (Weighted Scoring)
             </h1>
             <span className="px-2.5 py-0.5 rounded-full bg-warm-secondary border border-warm-text text-warm-secondary-text text-xs font-black">
-              Bảng `ranking_weights`
+              Cấu hình hệ số ngành hàng
             </span>
           </div>
           <p className="text-xs sm:text-sm text-warm-muted font-medium mt-1">
@@ -405,7 +405,7 @@ export const AdminWeightsPage: React.FC = () => {
             <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs font-medium flex items-start gap-2">
               <Info className="w-4 h-4 shrink-0 mt-0.5" />
               <span>
-                Cấu hình này được lưu trực tiếp vào bảng `ranking_weights` của PostgreSQL và tự động áp dụng ngay cho tất cả các truy vấn tìm kiếm mới.
+                Cấu hình này được lưu trực tiếp vào PostgreSQL và tự động áp dụng ngay cho tất cả các truy vấn tìm kiếm mới.
               </span>
             </div>
           </div>

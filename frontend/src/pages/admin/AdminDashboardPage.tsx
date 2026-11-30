@@ -2,6 +2,7 @@ import React, { useState, useEffect, Suspense } from 'react';
 import { Link } from 'react-router-dom';
 import { AdminNav } from '../../components/admin/AdminNav';
 import { getSystemStats } from '../../api/adminApi';
+import { formatVnDateTime } from '../../utils/dateFormat';
 import type { SystemStatsDTO } from '../../types/admin';
 
 const TrendCharts = React.lazy(() => import('../../components/admin/TrendCharts'));
@@ -23,12 +24,29 @@ import {
 export const AdminDashboardPage: React.FC = () => {
   const [stats, setStats] = useState<SystemStatsDTO | null>(null);
   const [loading, setLoading] = useState(true);
+  const [healthStatus, setHealthStatus] = useState<'UP' | 'DEGRADED' | 'UNKNOWN'>('UNKNOWN');
 
   useEffect(() => {
     getSystemStats()
-      .then(setStats)
-      .catch((err) => console.error('Failed to load dashboard stats:', err))
+      .then((res) => {
+        setStats(res);
+        setHealthStatus('UP');
+      })
+      .catch((err) => {
+        console.error('Failed to load dashboard stats:', err);
+        setHealthStatus('DEGRADED');
+      })
       .finally(() => setLoading(false));
+
+    fetch('/api/actuator/health')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((payload) => {
+        if (payload?.status === 'UP') setHealthStatus('UP');
+        else if (payload?.status) setHealthStatus('DEGRADED');
+      })
+      .catch(() => {
+        // Bỏ qua nếu /api/actuator/health không public qua reverse proxy
+      });
   }, []);
 
   return (
@@ -43,8 +61,16 @@ export const AdminDashboardPage: React.FC = () => {
               <LayoutDashboard className="w-6 h-6 text-warm-primary" />
               Bảng Điều Khiển Quản Trị Hệ Thống (Admin Dashboard)
             </h1>
-            <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 text-xs font-black">
-              Online
+            <span
+              className={`px-2.5 py-0.5 rounded-full border text-xs font-black ${
+                loading
+                  ? 'bg-stone-100 text-stone-700 border-stone-300'
+                  : healthStatus === 'UP'
+                  ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                  : 'bg-amber-100 text-amber-800 border-amber-300'
+              }`}
+            >
+              {loading ? 'Đang kiểm tra...' : healthStatus === 'UP' ? 'Online' : 'Cảnh báo'}
             </span>
           </div>
           <p className="text-xs sm:text-sm text-warm-muted font-medium mt-1">
@@ -218,7 +244,7 @@ export const AdminDashboardPage: React.FC = () => {
             <div className="flex items-center gap-2">
               <Search className="w-4 h-4 text-warm-primary" />
               <h2 className="text-xs sm:text-sm font-black text-warm-text uppercase tracking-wider">
-                Nhật Ký Truy Vấn Tìm Kiếm AI Gần Đây (`search_queries`)
+                Nhật Ký Truy Vấn Tìm Kiếm AI Gần Đây
               </h2>
             </div>
             <span className="text-[11px] font-bold text-warm-muted">
@@ -250,7 +276,7 @@ export const AdminDashboardPage: React.FC = () => {
                       {q.criteriaSummary}
                     </td>
                     <td className="py-3 px-4 font-mono text-[11px] text-warm-muted whitespace-nowrap">
-                      {q.createdAt ? new Date(q.createdAt).toLocaleString('vi-VN') : '—'}
+                      {q.createdAt ? formatVnDateTime(q.createdAt) : '—'}
                     </td>
                   </tr>
                 ))}
@@ -270,43 +296,59 @@ export const AdminDashboardPage: React.FC = () => {
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="p-3.5 rounded-xl bg-warm-bg border-2 border-warm-text flex items-center justify-between">
+          <div className="p-3.5 rounded-xl bg-warm-bg border-2 border-warm-text flex items-center justify-between gap-2">
             <div>
               <div className="font-black text-xs text-warm-text">PostgreSQL + GIN Index</div>
-              <div className="text-[10px] text-warm-muted">idx_products_specs_gin</div>
+              <div className="text-[10px] text-warm-muted">
+                {stats ? `${stats.totalProducts} SP trong hệ thống` : 'idx_products_specs_gin'}
+              </div>
             </div>
-            <span className="flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full border border-emerald-300">
-              <ShieldCheck className="w-3 h-3" /> Hoạt động
+            <span
+              className={`flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full border shrink-0 ${
+                healthStatus === 'UP'
+                  ? 'text-emerald-700 bg-emerald-100 border-emerald-300'
+                  : 'text-amber-700 bg-amber-100 border-amber-300'
+              }`}
+            >
+              <ShieldCheck className="w-3 h-3" /> {healthStatus === 'UP' ? 'Hoạt động' : 'Chưa xác minh'}
             </span>
           </div>
 
-          <div className="p-3.5 rounded-xl bg-warm-bg border-2 border-warm-text flex items-center justify-between">
+          <div className="p-3.5 rounded-xl bg-warm-bg border-2 border-warm-text flex items-center justify-between gap-2">
             <div>
               <div className="font-black text-xs text-warm-text">Google Gemini API</div>
               <div className="text-[10px] text-warm-muted">Structured Output (JSON)</div>
             </div>
-            <span className="flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full border border-emerald-300">
-              <ShieldCheck className="w-3 h-3" /> Kết nối tốt
+            <span
+              className={`flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full border shrink-0 ${
+                stats
+                  ? 'text-emerald-700 bg-emerald-100 border-emerald-300'
+                  : 'text-stone-700 bg-stone-100 border-stone-300'
+              }`}
+            >
+              <ShieldCheck className="w-3 h-3" /> {stats ? 'Đã cấu hình' : 'Đang chờ'}
             </span>
           </div>
 
-          <div className="p-3.5 rounded-xl bg-warm-bg border-2 border-warm-text flex items-center justify-between">
+          <div className="p-3.5 rounded-xl bg-warm-bg border-2 border-warm-text flex items-center justify-between gap-2">
             <div>
               <div className="font-black text-xs text-warm-text">AI Review Summarizer Cache</div>
-              <div className="text-[10px] text-warm-muted">bảng `review_summaries`</div>
+              <div className="text-[10px] text-warm-muted">
+                {stats ? `${stats.totalReviews} đánh giá đã đồng bộ` : 'Bộ nhớ đệm tóm tắt'}
+              </div>
             </div>
-            <span className="flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full border border-emerald-300">
-              <ShieldCheck className="w-3 h-3" /> Tối ưu ~5ms
+            <span className="flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full border border-emerald-300 shrink-0">
+              <ShieldCheck className="w-3 h-3" /> Sẵn sàng
             </span>
           </div>
 
-          <div className="p-3.5 rounded-xl bg-warm-bg border-2 border-warm-text flex items-center justify-between">
+          <div className="p-3.5 rounded-xl bg-warm-bg border-2 border-warm-text flex items-center justify-between gap-2">
             <div>
               <div className="font-black text-xs text-warm-text">Weighted Scoring Engine</div>
               <div className="text-[10px] text-warm-muted">Min-Max Normalization</div>
             </div>
-            <span className="flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full border border-emerald-300">
-              <ShieldCheck className="w-3 h-3" /> Sẵn sàng
+            <span className="flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full border border-emerald-300 shrink-0">
+              <ShieldCheck className="w-3 h-3" /> Hoạt động
             </span>
           </div>
         </div>

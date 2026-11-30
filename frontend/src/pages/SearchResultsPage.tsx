@@ -6,11 +6,13 @@ import type { SearchResponse, RankedProduct, CategoryFacetDTO, FacetOptionDTO } 
 import {
   addSearchHistory,
   getAuthUser,
+  getAuthToken,
   toggleCompareId,
   getCompareIds,
   clearCompare,
   detectProductCategory,
 } from '../utils/storage';
+import { formatSpecLabel, formatSpecValue, formatTargetLabel } from '../utils/specFormatter';
 import {
   Sparkles,
   Search,
@@ -65,10 +67,21 @@ export const testFacetOptionMatch = (
   if (opt.queryPattern) {
     try {
       const reg = new RegExp(opt.queryPattern, 'i');
-      const cpuStr = ((specs.cpu || specs.chipset || '') + ' ' + pName).toLowerCase();
-      const specsStr = (JSON.stringify(specs) + ' ' + pName).toLowerCase();
-      if (reg.test(cpuStr) || reg.test(specsStr)) {
-        return true;
+      const isChipFilter =
+        opt.specKey === 'cpu' ||
+        opt.specKey === 'chipset' ||
+        /^(apple_a|apple_m|snapdragon|dimensity|exynos|intel_|amd_)/.test(opt.id || '');
+      const cpuOnly = String(specs.cpu || specs.chipset || '').trim();
+      if (isChipFilter && cpuOnly) {
+        if (reg.test(cpuOnly.toLowerCase())) {
+          return true;
+        }
+      } else {
+        const cpuStr = (cpuOnly + ' ' + pName).toLowerCase();
+        const specsStr = (JSON.stringify(specs) + ' ' + pName).toLowerCase();
+        if (reg.test(cpuStr) || reg.test(specsStr)) {
+          return true;
+        }
       }
     } catch {
       // bỏ qua nếu pattern không hợp lệ
@@ -121,7 +134,7 @@ export const getDefaultFacets = (categoryCode: string): CategoryFacetDTO[] => {
         groupLabel: 'Thế hệ Chip xử lý',
         filterType: 'multiselect',
         options: [
-          { id: 'apple_a', label: 'Apple A-Series Bionic', queryPattern: 'apple|bionic|a15|a16|a17|a18' },
+          { id: 'apple_a', label: 'Apple A-Series Bionic', queryPattern: 'apple\\s*a\\d+|bionic|\\ba1[5-9]\\s*(?:pro|bionic)\\b' },
           { id: 'snapdragon', label: 'Snapdragon (Qualcomm)', queryPattern: 'snapdragon|qualcomm|8 gen|7 gen|778|695|870|888' },
           { id: 'dimensity', label: 'MediaTek Dimensity / Helio', queryPattern: 'dimensity|helio|mediatek|mtk' },
           { id: 'exynos', label: 'Samsung Exynos', queryPattern: 'exynos' },
@@ -174,7 +187,7 @@ export const getDefaultFacets = (categoryCode: string): CategoryFacetDTO[] => {
         { id: 'intel_core_i5', label: 'Intel Core i5 / Core 5', queryPattern: 'i5|core 5|13420|13450|13500|12450|12500|1334u' },
         { id: 'intel_core_i3', label: 'Intel Core i3 / Core 3', queryPattern: 'i3|core 3|1215u|1315u' },
         { id: 'amd_ryzen', label: 'AMD Ryzen (5 / 7 / 8000 Series)', queryPattern: 'ryzen|amd|7535|7735|7840|8845' },
-        { id: 'apple_m', label: 'Apple Silicon (M1 / M2 / M3 / M4)', queryPattern: 'apple|m1|m2|m3|m4' },
+        { id: 'apple_m', label: 'Apple Silicon (M1 / M2 / M3 / M4)', queryPattern: 'apple\\s*m\\d|\\bm[1-5]\\s*(?:pro|max|ultra)?\\b' },
         { id: 'snapdragon', label: 'Snapdragon X Elite / Plus', queryPattern: 'snapdragon|x elite|x plus' },
       ],
     },
@@ -209,7 +222,7 @@ export const SearchResultsPage: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const queryParam = searchParams.get('q') || '';
-  const user = getAuthUser();
+  const [user, setUser] = useState(getAuthUser());
 
   const [queryInput, setQueryInput] = useState(queryParam);
   const [loading, setLoading] = useState(false);
@@ -243,6 +256,9 @@ export const SearchResultsPage: React.FC = () => {
   const [editRam, setEditRam] = useState<string>('');
   const [editTarget, setEditTarget] = useState<string>('');
   const [editScreenHz, setEditScreenHz] = useState<string>('');
+  const [editBattery, setEditBattery] = useState<string>('');
+  const [editCamera, setEditCamera] = useState<string>('');
+  const [editWeight, setEditWeight] = useState<string>('');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   // Deduplication guard against React 18 StrictMode duplicate invocations
@@ -252,11 +268,15 @@ export const SearchResultsPage: React.FC = () => {
     const handleCompareUpdate = () => {
       setCompareIds(getCompareIds());
     };
+    const handleAuthUpdate = () => {
+      setUser(getAuthUser());
+      setCompareIds(getCompareIds());
+    };
     window.addEventListener('compare-updated', handleCompareUpdate);
-    window.addEventListener('auth-updated', handleCompareUpdate);
+    window.addEventListener('auth-updated', handleAuthUpdate);
     return () => {
       window.removeEventListener('compare-updated', handleCompareUpdate);
-      window.removeEventListener('auth-updated', handleCompareUpdate);
+      window.removeEventListener('auth-updated', handleAuthUpdate);
     };
   }, []);
 
@@ -281,6 +301,9 @@ export const SearchResultsPage: React.FC = () => {
         setEditRam(data.extractedCriteria.requiredSpecs?.ram || '');
         setEditTarget(data.extractedCriteria.target || '');
         setEditScreenHz(data.extractedCriteria.requiredSpecs?.refresh_rate || '');
+        setEditBattery(data.extractedCriteria.requiredSpecs?.battery || '');
+        setEditCamera(data.extractedCriteria.requiredSpecs?.camera || data.extractedCriteria.requiredSpecs?.rear_camera || '');
+        setEditWeight(data.extractedCriteria.requiredSpecs?.weight || '');
       }
 
       // Add to search history
@@ -564,8 +587,36 @@ export const SearchResultsPage: React.FC = () => {
     });
 
     // 3. Score items with SAW / MCDM
+    const computeHardwareStrength = (item: RankedProduct): number => {
+      const sp = getSpecs(item);
+      const nameStr = getProductName(item).toLowerCase();
+      const cpuStr = `${sp.cpu || sp.chipset || ''} ${nameStr}`.toLowerCase();
+      const ramMatch = String(sp.ram || nameStr).match(/(\d+)\s*gb/i);
+      const ramVal = ramMatch ? parseInt(ramMatch[1], 10) : 0;
+      const ramScore = ramVal >= 32 ? 1.0 : ramVal >= 16 ? 0.85 : ramVal >= 12 ? 0.72 : ramVal >= 8 ? 0.55 : 0.35;
+
+      const storageRaw = String(sp.storage || sp.ssd || sp.rom || nameStr).toLowerCase();
+      const tbMatch = storageRaw.match(/(\d+)\s*tb/);
+      const gbMatch = storageRaw.match(/(256|512|128|64)\s*gb/);
+      const storageScore = tbMatch ? 1.0 : gbMatch && parseInt(gbMatch[1], 10) >= 512 ? 0.85 : gbMatch && parseInt(gbMatch[1], 10) >= 256 ? 0.65 : 0.45;
+
+      let chipScore = 0.5;
+      if (/(a18\s*pro|m4|m3\s*pro|snapdragon\s*8\s*(elite|gen\s*[34])|ultra\s*9|i9|ryzen\s*9)/.test(cpuStr)) chipScore = 1.0;
+      else if (/(a18|a17|m3|m2|snapdragon\s*8|dimensity\s*9|ultra\s*7|i7|ryzen\s*7)/.test(cpuStr)) chipScore = 0.85;
+      else if (/(a16|m1|snapdragon\s*7|ultra\s*5|i5|ryzen\s*5)/.test(cpuStr)) chipScore = 0.68;
+
+      const hzMatch = String(sp.refresh_rate || sp.screen || sp.display || '').match(/(\d+)\s*hz/i);
+      const hzScore = hzMatch && parseInt(hzMatch[1], 10) >= 120 ? 0.9 : 0.55;
+
+      return 0.35 * ramScore + 0.35 * chipScore + 0.15 * storageScore + 0.15 * hzScore;
+    };
+
     const scored = filtered.map((item) => {
-      const sSpec = Math.max(0.0, Math.min(1.0, item.specMatchScore ?? item.score ?? 0));
+      const backendSpecScore = Math.max(0.0, Math.min(1.0, item.specMatchScore ?? item.score ?? 0));
+      const hwStrength = computeHardwareStrength(item);
+      const sSpec = algoPreset === 'spec'
+        ? Math.max(0.0, Math.min(1.0, 0.55 * backendSpecScore + 0.45 * hwStrength))
+        : backendSpecScore;
 
       let sPrice = 0.0;
       const price = item.price || 0;
@@ -701,6 +752,9 @@ export const SearchResultsPage: React.FC = () => {
     }
     if (editRam) newQueryTerms.push(`RAM ${editRam}`);
     if (editScreenHz) newQueryTerms.push(editScreenHz);
+    if (editBattery) newQueryTerms.push(`pin ${editBattery}`);
+    if (category === 'phone' && editCamera) newQueryTerms.push(`camera ${editCamera}`);
+    if (category === 'laptop' && editWeight) newQueryTerms.push(`nặng ${editWeight}`);
 
     const generatedQuery = newQueryTerms.join(', ');
     setIsEditModalOpen(false);
@@ -786,7 +840,7 @@ export const SearchResultsPage: React.FC = () => {
             </div>
 
             <div className="flex items-center gap-3 text-xs">
-              {user && user.role?.toLowerCase().includes('admin') && (
+              {user && getAuthToken() && user.role?.toLowerCase().includes('admin') && (
                 <Link
                   to="/admin/llm-logs"
                   className="text-xs font-bold text-amber-700 hover:underline flex items-center gap-1"
@@ -875,7 +929,7 @@ export const SearchResultsPage: React.FC = () => {
               {result.extractedCriteria?.target && (
                 <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-purple-100 border-2 border-warm-border font-extrabold text-purple-950 shadow-brutal-xs">
                   <span className="text-warm-muted font-medium">Đối tượng:</span>
-                  <span className="capitalize">{result.extractedCriteria.target}</span>
+                  <span>{formatTargetLabel(result.extractedCriteria.target)}</span>
                 </div>
               )}
 
@@ -885,8 +939,8 @@ export const SearchResultsPage: React.FC = () => {
                     key={k}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-100 border-2 border-warm-border font-extrabold text-amber-950 shadow-brutal-xs"
                   >
-                    <span className="text-warm-muted font-medium">{k.toUpperCase()}:</span>
-                    <span>{String(v)}</span>
+                    <span className="text-warm-muted font-medium">{formatSpecLabel(k)}:</span>
+                    <span>{formatSpecValue(k, v, category)}</span>
                     <button
                       type="button"
                       onClick={() => setIsEditModalOpen(true)}
@@ -915,6 +969,7 @@ export const SearchResultsPage: React.FC = () => {
                 type="button"
                 onClick={() => {
                   setAlgoPreset('balanced');
+                  setSortOrder('score');
                   setDisplayedCount(6);
                 }}
                 className={`px-3 py-1.5 rounded-xl border-2 border-warm-border font-extrabold text-xs shadow-brutal-xs cursor-pointer transition-all ${
@@ -930,6 +985,7 @@ export const SearchResultsPage: React.FC = () => {
                 type="button"
                 onClick={() => {
                   setAlgoPreset('spec');
+                  setSortOrder('score');
                   setDisplayedCount(6);
                 }}
                 className={`px-3 py-1.5 rounded-xl border-2 border-warm-border font-extrabold text-xs shadow-brutal-xs cursor-pointer transition-all ${
@@ -945,6 +1001,7 @@ export const SearchResultsPage: React.FC = () => {
                 type="button"
                 onClick={() => {
                   setAlgoPreset('price');
+                  setSortOrder('score');
                   setDisplayedCount(6);
                 }}
                 className={`px-3 py-1.5 rounded-xl border-2 border-warm-border font-extrabold text-xs shadow-brutal-xs cursor-pointer transition-all ${
@@ -960,6 +1017,7 @@ export const SearchResultsPage: React.FC = () => {
                 type="button"
                 onClick={() => {
                   setAlgoPreset('review');
+                  setSortOrder('score');
                   setDisplayedCount(6);
                 }}
                 className={`px-3 py-1.5 rounded-xl border-2 border-warm-border font-extrabold text-xs shadow-brutal-xs cursor-pointer transition-all ${
@@ -1212,7 +1270,7 @@ export const SearchResultsPage: React.FC = () => {
           </aside>
 
           {/* Right Area: Results List & Toolbar */}
-          <main className="lg:col-span-8 space-y-5">
+          <div className="lg:col-span-8 space-y-5">
             {/* Toolbar */}
             <div className="brutal-card p-4 bg-warm-surface flex flex-wrap items-center justify-between gap-3">
               <div>
@@ -1347,7 +1405,7 @@ export const SearchResultsPage: React.FC = () => {
                             <div className="flex flex-wrap gap-1.5 pt-1 text-[11px] font-semibold text-warm-muted">
                               {Object.entries(getSpecs(product)).slice(0, 4).map(([k, v]) => (
                                 <span key={k} className="px-2 py-0.5 rounded bg-warm-bg border border-warm-border/20">
-                                  {k.toUpperCase()}: {typeof v === 'object' ? JSON.stringify(v) : String(v)}
+                                  {formatSpecLabel(k)}: {formatSpecValue(k, v, category)}
                                 </span>
                               ))}
                             </div>
@@ -1465,7 +1523,7 @@ export const SearchResultsPage: React.FC = () => {
                 ✓ Đã hiển thị toàn bộ {processedProducts.length} sản phẩm phù hợp
               </div>
             )}
-          </main>
+          </div>
         </div>
       )}
 
@@ -1480,7 +1538,7 @@ export const SearchResultsPage: React.FC = () => {
               {compareIds.length}
             </span>
             <div className="text-xs">
-              <strong className="text-warm-text block">Đã chọn {compareIds.length} / 4 sản phẩm</strong>
+              <strong className="text-warm-text block">Đã chọn {compareIds.length} sản phẩm (tối đa 3/ngành hàng)</strong>
               <span className="text-warm-muted text-[11px]">Sẵn sàng so sánh thông số đối đầu</span>
             </div>
           </div>
@@ -1509,8 +1567,8 @@ export const SearchResultsPage: React.FC = () => {
 
       {/* 6. Edit Criteria Modal */}
       {isEditModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="brutal-card p-6 bg-warm-surface w-full max-w-lg space-y-4">
+        <div className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+          <div className="brutal-card p-6 bg-warm-surface w-full max-w-lg space-y-4 my-auto">
             <div className="flex items-center justify-between pb-3 border-b-2 border-warm-border/10">
               <h3 className="text-base font-extrabold text-warm-text flex items-center gap-2">
                 <Edit3 className="w-4 h-4 text-amber-600" />
@@ -1589,6 +1647,49 @@ export const SearchResultsPage: React.FC = () => {
                   placeholder="Ví dụ: 120Hz, 100% sRGB..."
                   className="w-full bg-warm-bg border-2 border-warm-border rounded-xl px-3 py-2 font-bold text-xs"
                 />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-warm-text mb-1">
+                    Dung lượng Pin tối thiểu:
+                  </label>
+                  <input
+                    type="text"
+                    value={editBattery}
+                    onChange={(e) => setEditBattery(e.target.value)}
+                    placeholder={category === 'phone' ? 'Ví dụ: 5000 mAh' : 'Ví dụ: 60 Wh'}
+                    className="w-full bg-warm-bg border-2 border-warm-border rounded-xl px-3 py-2 font-bold text-xs"
+                  />
+                </div>
+
+                {category === 'phone' ? (
+                  <div>
+                    <label className="block font-bold text-warm-text mb-1">
+                      Camera mong muốn:
+                    </label>
+                    <input
+                      type="text"
+                      value={editCamera}
+                      onChange={(e) => setEditCamera(e.target.value)}
+                      placeholder="Ví dụ: 50 MP, chống rung OIS"
+                      className="w-full bg-warm-bg border-2 border-warm-border rounded-xl px-3 py-2 font-bold text-xs"
+                    />
+                  </div>
+                ) : (
+                  <div>
+                    <label className="block font-bold text-warm-text mb-1">
+                      Trọng lượng tối đa:
+                    </label>
+                    <input
+                      type="text"
+                      value={editWeight}
+                      onChange={(e) => setEditWeight(e.target.value)}
+                      placeholder="Ví dụ: dưới 1.5 kg"
+                      className="w-full bg-warm-bg border-2 border-warm-border rounded-xl px-3 py-2 font-bold text-xs"
+                    />
+                  </div>
+                )}
               </div>
 
               <div className="pt-3 flex items-center justify-end gap-2 border-t border-warm-border/10">
