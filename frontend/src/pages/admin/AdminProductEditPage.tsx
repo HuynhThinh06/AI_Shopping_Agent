@@ -74,6 +74,7 @@ export const AdminProductEditPage: React.FC = () => {
   const [brand, setBrand] = useState('');
   const [sku, setSku] = useState('');
   const [price, setPrice] = useState<number>(15000000);
+  const [originalPrice, setOriginalPrice] = useState<string>('');
   const [stockQuantity, setStockQuantity] = useState<number>(20);
   const [isActive, setIsActive] = useState<boolean>(true);
   const [categoryCode, setCategoryCode] = useState('laptop');
@@ -116,6 +117,7 @@ export const AdminProductEditPage: React.FC = () => {
           setBrand(p.brand || '');
           setSku(p.sku || '');
           setPrice(p.price || 0);
+          setOriginalPrice(p.originalPrice ? String(p.originalPrice) : '');
           setStockQuantity(p.stockQuantity ?? 15);
           setIsActive(p.isActive !== false);
           setCategoryCode(p.categoryCode || 'laptop');
@@ -268,11 +270,13 @@ export const AdminProductEditPage: React.FC = () => {
 
     const cleanImageUrls = imageUrls.map((u) => u.trim()).filter((u) => u.length > 0);
 
+    const parsedOriginalPrice = originalPrice.trim() ? Number(originalPrice) : null;
     const payload = {
       name: name.trim(),
       brand: brand.trim(),
       sku: sku.trim() || undefined,
       price,
+      originalPrice: parsedOriginalPrice && parsedOriginalPrice > 0 ? parsedOriginalPrice : 0,
       stockQuantity,
       categoryCode,
       productUrl: productUrl.trim() || undefined,
@@ -353,7 +357,7 @@ export const AdminProductEditPage: React.FC = () => {
             {isEdit ? `Chỉnh Sửa Sản Phẩm #${id}` : 'Thêm Mới Sản Phẩm Vào Kho Dữ Liệu'}
           </h1>
           <p className="text-xs sm:text-sm text-warm-muted font-medium mt-1">
-            Cấu hình thông số kỹ thuật `specs` dạng JSONB được tự động đánh chỉ mục GIN trong PostgreSQL.
+            Cấu hình thông số kỹ thuật JSONB được tự động đánh chỉ mục GIN trong PostgreSQL.
           </p>
         </div>
 
@@ -421,7 +425,7 @@ export const AdminProductEditPage: React.FC = () => {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div>
                 <label className="block text-xs font-black text-warm-text mb-1">Mã SKU</label>
                 <input
@@ -442,6 +446,26 @@ export const AdminProductEditPage: React.FC = () => {
                   step="any"
                   value={price}
                   onChange={(e) => setPrice(Number(e.target.value))}
+                  className="w-full px-3 py-2 rounded-xl border-2 border-warm-text bg-warm-bg text-xs font-bold focus:outline-none font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-black text-warm-text mb-1 flex items-center justify-between gap-1">
+                  <span>Giá niêm yết (VNĐ)</span>
+                  {originalPrice && Number(originalPrice) > price && price > 0 && (
+                    <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 border border-rose-300 text-[10px] font-black">
+                      -{Math.round(((Number(originalPrice) - price) / Number(originalPrice)) * 100)}%
+                    </span>
+                  )}
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step="any"
+                  value={originalPrice}
+                  onChange={(e) => setOriginalPrice(e.target.value)}
+                  placeholder="Để trống nếu không giảm"
                   className="w-full px-3 py-2 rounded-xl border-2 border-warm-text bg-warm-bg text-xs font-bold focus:outline-none font-mono"
                 />
               </div>
@@ -756,8 +780,8 @@ export const AdminProductEditPage: React.FC = () => {
 
             <p className="text-[11px] text-warm-muted font-medium">
               Các khóa thông số GIN ({currentCategoryAttributes.length > 0
-                ? currentCategoryAttributes.map((a) => `\`${a.attributeKey}\``).join(', ')
-                : '`ram`, `cpu`, `storage`, `battery`, `screen_size`, `weight`'}) được đồng bộ từ Quản lý ngành hàng để hỗ trợ AI trích xuất và lọc GIN trên cột `products.specs`.
+                ? currentCategoryAttributes.map((a) => a.attributeKey).join(', ')
+                : 'ram, cpu, storage, battery, screen_size, weight'}) được đồng bộ từ Quản lý ngành hàng để hỗ trợ AI trích xuất và lọc GIN.
             </p>
 
             <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">

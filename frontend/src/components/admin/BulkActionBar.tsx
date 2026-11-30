@@ -150,7 +150,7 @@ export const BulkActionBar: React.FC<BulkActionBarProps> = ({
 
       {/* Confirmation Modal */}
       {pendingAction && (
-        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[60] bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-warm-surface border-2 border-warm-text rounded-2xl p-6 max-w-md w-full shadow-brutal space-y-4">
             <div className="flex items-center gap-3 text-warm-primary">
               <AlertTriangle className="w-6 h-6 shrink-0" />

@@ -3,6 +3,8 @@ import { Link } from 'react-router-dom';
 import { AdminNav } from '../../components/admin/AdminNav';
 import { BulkActionBar, useBulkSelection } from '../../components/admin/BulkActionBar';
 import { apiClient } from '../../api/client';
+import { formatVnDateTime } from '../../utils/dateFormat';
+import { formatRatingDisplay } from '../../utils/specFormatter';
 import {
   getCategoriesList,
   exportProductsExcel,
@@ -286,17 +288,17 @@ export const AdminProductsPage: React.FC = () => {
       {/* Page Header */}
       <div className="bg-warm-surface border-2 border-warm-text rounded-2xl p-5 sm:p-6 shadow-brutal mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-xl sm:text-2xl font-black text-warm-text tracking-tight flex items-center gap-2">
-              <Package className="w-6 h-6 text-warm-primary" />
-              Quản Lý Kho Dữ Liệu Sản Phẩm
+              <Package className="w-6 h-6 text-warm-primary shrink-0" />
+              <span>Quản Lý Kho Dữ Liệu Sản Phẩm</span>
             </h1>
-            <span className="px-2.5 py-0.5 rounded-full bg-warm-secondary border border-warm-text text-warm-secondary-text text-xs font-black">
+            <span className="px-2.5 py-0.5 rounded-full bg-warm-secondary border border-warm-text text-warm-secondary-text text-xs font-black whitespace-nowrap shrink-0">
               {totalElements} sản phẩm
             </span>
           </div>
           <p className="text-xs sm:text-sm text-warm-muted font-medium mt-1">
-            Danh sách tất cả sản phẩm được đồng bộ trong PostgreSQL với trường `specs` JSONB đã được đánh chỉ mục GIN.
+            Danh sách tất cả sản phẩm được đồng bộ trong PostgreSQL với thông số kỹ thuật JSONB đã được đánh chỉ mục GIN.
           </p>
         </div>
 
@@ -381,13 +383,7 @@ export const AdminProductsPage: React.FC = () => {
               )}
               {autoSyncStatus.lastFinishedAt && !autoSyncStatus.running && (
                 <span className="text-[11px] font-bold text-warm-muted">
-                  Lần cuối:{' '}
-                  {new Date(autoSyncStatus.lastFinishedAt).toLocaleString('vi-VN', {
-                    day: '2-digit',
-                    month: '2-digit',
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}
+                  Lần cuối: {formatVnDateTime(autoSyncStatus.lastFinishedAt, { shortDateTime: true })}
                 </span>
               )}
             </div>
@@ -425,7 +421,7 @@ export const AdminProductsPage: React.FC = () => {
               type="text"
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
-              placeholder="Tìm theo tên sản phẩm hoặc thương hiệu (Dell, Asus, iPhone...)"
+              placeholder="Tìm theo tên sản phẩm, thương hiệu, mã SKU hoặc #ID..."
               className="w-full pl-9 pr-4 py-2 rounded-xl border-2 border-warm-text bg-warm-bg text-xs font-bold focus:outline-none"
             />
             <Search className="w-4 h-4 text-warm-muted absolute left-3 top-2.5" />
@@ -503,13 +499,13 @@ export const AdminProductsPage: React.FC = () => {
                   />
                 </th>
                 <th className="py-3 px-2.5">Sản phẩm</th>
-                <th className="py-3 px-2.5">Ngành hàng</th>
-                <th className="py-3 px-2.5">Thương hiệu</th>
+                <th className="py-3 px-2.5 hidden sm:table-cell">Ngành hàng</th>
+                <th className="py-3 px-2.5 hidden lg:table-cell">Thương hiệu</th>
                 <th className="py-3 px-2.5">Giá bán</th>
-                <th className="py-3 px-2.5">Tồn kho / Trạng thái</th>
-                <th className="py-3 px-2.5">Đánh giá</th>
+                <th className="py-3 px-2.5 hidden md:table-cell">Tồn kho / Trạng thái</th>
+                <th className="py-3 px-2.5 hidden lg:table-cell">Đánh giá</th>
                 <th className="py-3 px-2.5 hidden 2xl:table-cell">Thông số Specs (JSONB)</th>
-                <th className="py-3 px-2.5 text-right whitespace-nowrap sticky right-0 z-10 bg-warm-bg border-l border-warm-border-subtle">
+                <th className="py-3 px-2.5 text-right whitespace-nowrap sticky right-0 z-10 bg-warm-bg border-l-2 border-warm-border-subtle">
                   Thao tác
                 </th>
               </tr>
@@ -570,12 +566,12 @@ export const AdminProductsPage: React.FC = () => {
                           </div>
                         </div>
                       </td>
-                      <td className="py-3.5 px-2.5">
+                      <td className="py-3.5 px-2.5 hidden sm:table-cell">
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-warm-pastel-amber border border-warm-text text-warm-secondary-text">
                           {prod.categoryCode}
                         </span>
                       </td>
-                      <td className="py-3.5 px-2.5 font-bold">{prod.brand}</td>
+                      <td className="py-3.5 px-2.5 font-bold hidden lg:table-cell">{prod.brand}</td>
                       <td className="py-3.5 px-2.5 font-mono font-bold text-warm-primary-text whitespace-nowrap">
                         <div className="flex flex-col gap-0.5">
                           <div className="flex items-center gap-1.5">
@@ -593,12 +589,12 @@ export const AdminProductsPage: React.FC = () => {
                           )}
                           {prod.priceUpdatedAt && (
                             <span className="text-[10px] font-sans text-warm-muted">
-                              CN: {new Date(prod.priceUpdatedAt).toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit' })}
+                              CN: {formatVnDateTime(prod.priceUpdatedAt, { shortDateTime: true })}
                             </span>
                           )}
                         </div>
                       </td>
-                      <td className="py-3.5 px-2.5 whitespace-nowrap">
+                      <td className="py-3.5 px-2.5 whitespace-nowrap hidden md:table-cell">
                         <div className="flex flex-col gap-1">
                           <span className="text-[11px] font-bold text-warm-text">
                             SL: {prod.stockQuantity ?? 10}
@@ -614,12 +610,17 @@ export const AdminProductsPage: React.FC = () => {
                           )}
                         </div>
                       </td>
-                    <td className="py-3.5 px-2.5 whitespace-nowrap">
-                      <div className="flex items-center gap-1 font-bold text-warm-text">
-                        <Star className="w-3 h-3 text-amber-500 fill-amber-500" />
-                        <span>{prod.avgRating ? prod.avgRating.toFixed(1) : '5.0'}</span>
-                        <span className="text-[10px] text-warm-muted">({prod.reviewCount})</span>
-                      </div>
+                    <td className="py-3.5 px-2.5 whitespace-nowrap hidden lg:table-cell">
+                      {(() => {
+                        const rDisp = formatRatingDisplay(prod.avgRating, prod.reviewCount);
+                        return (
+                          <div className="flex items-center gap-1 font-bold text-warm-text">
+                            <Star className={`w-3 h-3 ${rDisp.hasRating ? 'text-amber-500 fill-amber-500' : 'text-stone-300'}`} />
+                            <span>{rDisp.text}</span>
+                            <span className="text-[10px] text-warm-muted">({prod.reviewCount ?? 0})</span>
+                          </div>
+                        );
+                      })()}
                     </td>
                     <td className="py-3.5 px-2.5 hidden 2xl:table-cell">
                       <div className="flex flex-wrap gap-1 max-w-[160px]">
@@ -634,7 +635,7 @@ export const AdminProductsPage: React.FC = () => {
                           ))}
                       </div>
                     </td>
-                    <td className="py-3.5 px-2.5 text-right whitespace-nowrap sticky right-0 z-10 bg-warm-surface border-l border-warm-border-subtle">
+                    <td className="py-3.5 px-2.5 text-right whitespace-nowrap sticky right-0 z-10 bg-warm-surface border-l-2 border-warm-border-subtle shadow-[-4px_0_8px_-4px_rgba(0,0,0,0.08)]">
                       <div className="flex items-center justify-end gap-1.5">
                         <Link
                           to={`/admin/products/${prod.id}/edit`}
@@ -701,7 +702,7 @@ export const AdminProductsPage: React.FC = () => {
 
       {/* Delete Confirmation Modal */}
       {deleteId !== null && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-warm-surface border-2 border-warm-text rounded-2xl p-6 max-w-md w-full shadow-brutal space-y-4">
             <div className="flex items-center gap-3 text-rose-600">
               <AlertCircle className="w-6 h-6 flex-shrink-0" />
@@ -735,7 +736,7 @@ export const AdminProductsPage: React.FC = () => {
 
       {/* Excel Import Modal */}
       {showImportModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+        <div className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-warm-surface border-2 border-warm-text rounded-2xl max-w-xl w-full shadow-brutal my-8 overflow-hidden flex flex-col">
             {/* Modal Header */}
             <div className="p-5 border-b-2 border-warm-text bg-warm-bg flex items-center justify-between">
