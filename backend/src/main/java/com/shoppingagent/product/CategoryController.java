@@ -11,6 +11,8 @@ import com.shoppingagent.shared.entity.CategoryAttribute;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.cache.Cache;
+import org.springframework.cache.CacheManager;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -36,6 +38,9 @@ public class CategoryController {
     private final AuditLogService auditLogService;
     private final ProductRepository productRepository;
 
+    @Autowired(required = false)
+    private CacheManager cacheManager;
+
     @Autowired
     public CategoryController(
             CategoryRepository categoryRepository,
@@ -60,15 +65,31 @@ public class CategoryController {
 
     @GetMapping
     @Operation(summary = "Lấy danh sách tất cả ngành hàng kèm các thuộc tính lọc GIN")
+    @SuppressWarnings("unchecked")
     public ResponseEntity<List<CategoryDTO>> getCategories(
             @RequestParam(required = false, defaultValue = "false") boolean includeInactive) {
         if (includeInactive && !isAdmin()) {
             throw new AccessDeniedException("Chỉ Quản trị viên mới được phép xem ngành hàng đã ẩn");
         }
+        if (!includeInactive && cacheManager != null) {
+            Cache cache = cacheManager.getCache("categories");
+            if (cache != null) {
+                List<CategoryDTO> cached = cache.get("active", List.class);
+                if (cached != null) {
+                    return ResponseEntity.ok(cached);
+                }
+            }
+        }
         List<CategoryDTO> list = categoryRepository.findAll().stream()
                 .filter(c -> includeInactive || Boolean.TRUE.equals(c.getIsActive()))
                 .map(this::toDTO)
                 .toList();
+        if (!includeInactive && cacheManager != null) {
+            Cache cache = cacheManager.getCache("categories");
+            if (cache != null) {
+                cache.put("active", list);
+            }
+        }
         return ResponseEntity.ok(list);
     }
 

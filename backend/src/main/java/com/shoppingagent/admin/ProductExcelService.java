@@ -587,6 +587,10 @@ public class ProductExcelService {
             if (cacheManager != null) {
                 var c1 = cacheManager.getCache("featuredProducts");
                 if (c1 != null) c1.clear();
+                var cCat = cacheManager.getCache("productCatalog");
+                if (cCat != null) cCat.clear();
+                var cCats = cacheManager.getCache("categories");
+                if (cCats != null) cCats.clear();
                 var c2 = cacheManager.getCache("categoryFacets");
                 if (c2 != null) c2.clear();
                 var c3 = cacheManager.getCache("productDetails");

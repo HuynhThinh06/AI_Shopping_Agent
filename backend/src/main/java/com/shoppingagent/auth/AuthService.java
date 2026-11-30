@@ -85,9 +85,13 @@ public class AuthService {
             }
         }
 
-        User user = userRepository.findByUsername(identifier)
-                .or(() -> userRepository.findByEmail(identifier))
-                .orElse(null);
+        User user = identifier.contains("@")
+                ? userRepository.findByEmail(identifier)
+                        .or(() -> userRepository.findByUsername(identifier))
+                        .orElse(null)
+                : userRepository.findByUsername(identifier)
+                        .or(() -> userRepository.findByEmail(identifier))
+                        .orElse(null);
 
         // Kiểm tra mật khẩu BCrypt trước để tránh lộ trạng thái khóa tài khoản (Account Enumeration)
         boolean passwordMatches = false;

@@ -23,6 +23,8 @@ public class ProductOfferService {
 
     private static final List<String> PRODUCT_CACHES = List.of(
             "featuredProducts",
+            "productCatalog",
+            "categories",
             "categoryFacets",
             "productDetails",
             "queryCriteria",

@@ -25,6 +25,7 @@ public class CacheConfig {
                 buildCache("sessionStatus", 50_000, Duration.ofMinutes(15)),
                 buildCache("queryCriteria", 1_000, Duration.ofMinutes(30)),
                 buildCache("productDetails", 2_000, Duration.ofMinutes(15)),
+                buildCache("productCatalog", 100, Duration.ofMinutes(10)),
                 buildCache("featuredProducts", 50, Duration.ofMinutes(15)),
                 buildCache("categories", 200, Duration.ofMinutes(30)),
                 buildCache("categoryFacets", 200, Duration.ofMinutes(30)),
