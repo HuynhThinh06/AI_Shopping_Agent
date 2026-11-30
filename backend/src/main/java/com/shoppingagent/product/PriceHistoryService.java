@@ -334,6 +334,51 @@ public class PriceHistoryService {
         return result;
     }
 
+    @Transactional
+    public int deactivateDiscontinuedProducts(Map<Long, String> discontinuedReasons) {
+        if (discontinuedReasons == null || discontinuedReasons.isEmpty()) {
+            return 0;
+        }
+        List<Product> candidates = productRepository.findAllById(discontinuedReasons.keySet());
+        List<Product> toSave = new ArrayList<>();
+        List<Map<String, Object>> deactivatedDetails = new ArrayList<>();
+        for (Product product : candidates) {
+            if (!Boolean.FALSE.equals(product.getIsActive())) {
+                product.setIsActive(false);
+                toSave.add(product);
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("id", product.getId());
+                item.put("name", product.getName());
+                item.put("reason", discontinuedReasons.getOrDefault(product.getId(), "Ngừng kinh doanh trên trang nguồn"));
+                deactivatedDetails.add(item);
+            }
+        }
+        if (toSave.isEmpty()) {
+            return 0;
+        }
+
+        productRepository.saveAll(toSave);
+        evictProductCaches();
+
+        if (auditLogService != null) {
+            Map<String, Object> details = new LinkedHashMap<>();
+            details.put("source", "AUTO_SYNC");
+            details.put("deactivatedCount", toSave.size());
+            details.put("products", deactivatedDetails);
+            auditLogService.log(
+                    AuditAction.PRODUCT_BULK_DEACTIVATE,
+                    "PRODUCT",
+                    null,
+                    "Tự động ẩn " + toSave.size() + " sản phẩm ngừng kinh doanh từ trang nguồn",
+                    details
+            );
+        }
+
+        log.info("[PriceHistory] Auto-deactivated {} discontinued products: {}", toSave.size(),
+                toSave.stream().map(Product::getId).toList());
+        return toSave.size();
+    }
+
     private Optional<Product> resolveProduct(PriceSyncItemRequest item) {
         if (item.getProductId() != null) {
             Optional<Product> byId = productRepository.findById(item.getProductId());
