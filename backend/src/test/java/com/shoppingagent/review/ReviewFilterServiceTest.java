@@ -149,4 +149,22 @@ class ReviewFilterServiceTest {
         assertTrue(result.contains("Sản phẩm tốt, đáng tiền mua."));
         assertTrue(result.contains("Thời lượng pin rất ấn tượng, sạc cũng nhanh."));
     }
+
+    @Test
+    @DisplayName("Chặn review chứa mã HTML / XSS injection (<script>, <img onerror=...>, javascript:)")
+    void shouldRejectXssPayloadsInIsValidAndFilter() {
+        assertFalse(filterService.isValid("<script>alert('xss')</script>"));
+        assertFalse(filterService.isValid("Sản phẩm tốt <img src=x onerror=alert(1)> dùng ổn"));
+        assertFalse(filterService.isValid("Click javascript:alert(document.cookie) ngay nha"));
+        assertFalse(filterService.isValid("<svg onload=alert(1)> hello world"));
+
+        List<String> filtered = filterService.filter(List.of(
+                createReview("<script>fetch('http://evil.com')</script>"),
+                createReview("Sản phẩm tốt <img src=x onerror=alert(1)>"),
+                createReview("Hiệu năng mượt mà, thiết kế chắc chắn rất đáng mua.")
+        ));
+
+        assertEquals(1, filtered.size());
+        assertEquals("Hiệu năng mượt mà, thiết kế chắc chắn rất đáng mua.", filtered.get(0));
+    }
 }
