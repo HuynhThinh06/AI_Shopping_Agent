@@ -47,9 +47,12 @@ function formatShortDate(dateStr: string): string {
   return dateStr;
 }
 
-function formatAxisMillion(val: number): string {
+function formatAxisMillion(val: number, highPrecision = false): string {
   if (val >= 1_000_000) {
     const millions = val / 1_000_000;
+    if (highPrecision) {
+      return `${Number(millions.toFixed(2))}tr`;
+    }
     return `${Number.isInteger(millions) ? millions : millions.toFixed(1)}tr`;
   }
   if (val >= 1_000) {
@@ -120,6 +123,22 @@ export const PriceHistoryChart: React.FC<PriceHistoryChartProps> = ({ productId 
     ...pt,
     shortDate: formatShortDate(pt.date),
   }));
+
+  const prices = chartData.map((pt) => pt.price).filter((p) => typeof p === 'number' && !Number.isNaN(p));
+  const minChartPrice = prices.length > 0 ? Math.min(...prices) : 0;
+  const maxChartPrice = prices.length > 0 ? Math.max(...prices) : 0;
+  const priceSpread = maxChartPrice - minChartPrice;
+  const isFlatPrice = prices.length > 0 && priceSpread === 0;
+  const useHighPrecisionAxis = priceSpread > 0 && priceSpread < 1_000_000;
+  const yDomain: [number | string, number | string] = isFlatPrice
+    ? [Math.max(0, Math.floor(minChartPrice * 0.92)), Math.ceil(maxChartPrice * 1.08)]
+    : [
+        Math.max(0, Math.floor(minChartPrice - Math.max(priceSpread * 0.15, 200_000))),
+        Math.ceil(maxChartPrice + Math.max(priceSpread * 0.15, 200_000)),
+      ];
+  const yTicks = isFlatPrice
+    ? [Math.max(0, Math.round(minChartPrice * 0.95)), minChartPrice, Math.round(minChartPrice * 1.05)]
+    : undefined;
 
   const hasDelta = data?.previousPrice != null;
   const priceChange = data?.priceChange || 0;
@@ -241,9 +260,10 @@ export const PriceHistoryChart: React.FC<PriceHistoryChartProps> = ({ productId 
                     tickLine={false}
                   />
                   <YAxis
-                    tickFormatter={formatAxisMillion}
-                    width={54}
-                    domain={['auto', 'auto']}
+                    tickFormatter={(v) => formatAxisMillion(Number(v), useHighPrecisionAxis)}
+                    width={58}
+                    domain={yDomain as any}
+                    ticks={yTicks}
                     tick={{ fontSize: 11, fontWeight: 700, fill: '#6b655e' }}
                     tickLine={false}
                   />

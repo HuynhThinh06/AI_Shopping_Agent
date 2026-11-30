@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { getAuthUser, saveAuthUser } from '../utils/storage';
 import { authApi, type UserSessionDTO } from '../api/authApi';
+import { formatVnDateTime } from '../utils/dateFormat';
 import {
   User,
   Settings,
@@ -423,12 +424,12 @@ export const SettingsPage: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={loadSessions}
               disabled={isLoadingSessions}
-              className="px-3 py-1.5 rounded-xl bg-warm-bg hover:bg-warm-secondary border-2 border-warm-text text-warm-text font-black text-xs shadow-brutal-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              className="px-3 py-1.5 rounded-xl bg-warm-bg hover:bg-warm-secondary border-2 border-warm-text text-warm-text font-black text-xs shadow-brutal-xs flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
               title="Làm mới danh sách phiên"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isLoadingSessions ? 'animate-spin' : ''}`} />
@@ -439,7 +440,7 @@ export const SettingsPage: React.FC = () => {
               <button
                 type="button"
                 onClick={handleRevokeOtherSessions}
-                className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border-2 border-rose-400 font-black text-xs shadow-brutal-xs flex items-center gap-1.5 cursor-pointer"
+                className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border-2 border-rose-400 font-black text-xs shadow-brutal-xs flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5" />
                 <span>Đăng xuất thiết bị khác</span>
@@ -493,7 +494,7 @@ export const SettingsPage: React.FC = () => {
                           IP: {sess.ipAddress}
                         </span>
                         <span>•</span>
-                        <span>Hoạt động: {new Date(sess.lastActiveAt).toLocaleString('vi-VN')}</span>
+                        <span>Hoạt động: {formatVnDateTime(sess.lastActiveAt)}</span>
                       </div>
                     </div>
                   </div>

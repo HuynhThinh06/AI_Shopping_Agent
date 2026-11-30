@@ -12,6 +12,11 @@ import {
   syncFavoritesFromBackend,
   type AuthUser,
 } from '../utils/storage';
+import {
+  formatSpecLabel,
+  formatSpecValue,
+  formatRatingDisplay,
+} from '../utils/specFormatter';
 import { Heart, Trash2, Scale, Star, Sparkles, ShoppingBag, LogIn } from 'lucide-react';
 
 export const FavoritesPage: React.FC = () => {
@@ -219,6 +224,7 @@ export const FavoritesPage: React.FC = () => {
                       onClick={() => handleRemove(p.id)}
                       className="p-1.5 rounded-lg border border-warm-border text-rose-600 hover:bg-rose-50 cursor-pointer transition-colors shadow-brutal-xs"
                       title="Bỏ khỏi yêu thích"
+                      aria-label={`Bỏ ${p.name} khỏi danh sách yêu thích`}
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
@@ -248,15 +254,20 @@ export const FavoritesPage: React.FC = () => {
                     {p.name}
                   </Link>
 
-                  <div className="flex items-center gap-1.5 mt-2 text-xs">
-                    <div className="flex items-center gap-0.5 text-amber-600 font-black">
-                      <Star className="w-3.5 h-3.5 fill-current" />
-                      <span>{p.avgRating ? Number(p.avgRating).toFixed(1) : '5.0'}</span>
-                    </div>
-                    <span className="text-[11px] text-warm-muted font-medium">
-                      ({p.reviewCount} đánh giá)
-                    </span>
-                  </div>
+                  {(() => {
+                    const rDisplay = formatRatingDisplay(p.avgRating, p.reviewCount);
+                    return (
+                      <div className="flex items-center gap-1.5 mt-2 text-xs">
+                        <div className={`flex items-center gap-0.5 font-black ${rDisplay.hasRating ? 'text-amber-600' : 'text-warm-muted'}`}>
+                          <Star className={`w-3.5 h-3.5 ${rDisplay.hasRating ? 'fill-current' : 'text-stone-300'}`} />
+                          <span>{rDisplay.text}</span>
+                        </div>
+                        <span className="text-[11px] text-warm-muted font-medium">
+                          ({p.reviewCount ?? 0} đánh giá)
+                        </span>
+                      </div>
+                    );
+                  })()}
 
                   <div className="mt-3 text-lg font-black text-amber-700">
                     {formatPrice(p.price)}
@@ -269,9 +280,9 @@ export const FavoritesPage: React.FC = () => {
                         .map(([k, v]) => (
                           <span
                             key={k}
-                            className="px-2 py-0.5 bg-warm-bg rounded-md border border-warm-border/20 text-[10px] font-mono text-warm-muted font-bold"
+                            className="px-2 py-0.5 bg-warm-bg rounded-md border border-warm-border/20 text-[10px] text-warm-muted font-bold"
                           >
-                            {k.toUpperCase()}: {typeof v === 'object' ? JSON.stringify(v) : String(v)}
+                            {formatSpecLabel(k)}: {formatSpecValue(k, v, p.categoryCode)}
                           </span>
                         ))}
                     </div>
