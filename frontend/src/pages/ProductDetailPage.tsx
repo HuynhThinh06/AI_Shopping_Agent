@@ -121,66 +121,76 @@ export const ProductDetailPage: React.FC = () => {
     setIsComp(isInCompare(productId));
   };
 
-  const loadData = async () => {
+  const loadRelatedProducts = async (prodData: ProductDetailDTO, isCurrent: () => boolean) => {
+    // Load related products cùng ngành hàng và cùng phân khúc giá (±35%, mở rộng ±60% nếu thiếu) ở nền
+    try {
+      const minBand = Math.max(0, Math.round(prodData.price * 0.65));
+      const maxBand = Math.round(prodData.price * 1.35);
+      const relRes = await apiClient.get<PageResponse<ProductDetailDTO>>('/products', {
+        params: {
+          categoryCode: prodData.categoryCode,
+          minPrice: minBand,
+          maxPrice: maxBand,
+          page: 0,
+          size: 16,
+        },
+      });
+      if (!isCurrent()) return;
+      let candidates = (relRes.data?.content || []).filter((p) => p.id !== productId);
+      if (candidates.length < 3) {
+        const wideRes = await apiClient.get<PageResponse<ProductDetailDTO>>('/products', {
+          params: {
+            categoryCode: prodData.categoryCode,
+            minPrice: Math.max(0, Math.round(prodData.price * 0.40)),
+            maxPrice: Math.round(prodData.price * 1.60),
+            page: 0,
+            size: 16,
+          },
+        });
+        if (!isCurrent()) return;
+        candidates = (wideRes.data?.content || []).filter((p) => p.id !== productId);
+      }
+      if (candidates.length === 0) {
+        const sameCatRes = await apiClient.get<PageResponse<ProductDetailDTO>>('/products', {
+          params: { categoryCode: prodData.categoryCode, page: 0, size: 12 },
+        });
+        if (!isCurrent()) return;
+        candidates = (sameCatRes.data?.content || []).filter((p) => p.id !== productId);
+      }
+      candidates.sort((a, b) => Math.abs(a.price - prodData.price) - Math.abs(b.price - prodData.price));
+      setRelatedProducts(candidates.slice(0, 3));
+    } catch (e) {
+      console.warn('Lỗi tải gợi ý liên quan:', e);
+    }
+  };
+
+  const loadData = async (isCurrent: () => boolean = () => true) => {
     if (!productId) return;
     setLoadingProduct(true);
     setError(null);
+    setRelatedProducts([]);
+
+    // Kích hoạt song song summary & reviews ngay từ đầu (không đợi product xong mới gọi)
+    loadSummary();
+    loadReviews();
+
     try {
       const prodData = await productApi.getProductById(productId);
+      if (!isCurrent()) return;
       setProduct(prodData);
       if (prodData.imageUrls && prodData.imageUrls.length > 0) {
         setActiveImage(prodData.imageUrls[0]);
       } else {
         setActiveImage('');
       }
-
-      // Load related products cùng ngành hàng và cùng phân khúc giá (±35%, mở rộng ±60% nếu thiếu)
-      try {
-        const minBand = Math.max(0, Math.round(prodData.price * 0.65));
-        const maxBand = Math.round(prodData.price * 1.35);
-        const relRes = await apiClient.get<PageResponse<ProductDetailDTO>>('/products', {
-          params: {
-            categoryCode: prodData.categoryCode,
-            minPrice: minBand,
-            maxPrice: maxBand,
-            page: 0,
-            size: 16,
-          },
-        });
-        let candidates = (relRes.data?.content || []).filter((p) => p.id !== productId);
-        if (candidates.length < 3) {
-          const wideRes = await apiClient.get<PageResponse<ProductDetailDTO>>('/products', {
-            params: {
-              categoryCode: prodData.categoryCode,
-              minPrice: Math.max(0, Math.round(prodData.price * 0.40)),
-              maxPrice: Math.round(prodData.price * 1.60),
-              page: 0,
-              size: 16,
-            },
-          });
-          candidates = (wideRes.data?.content || []).filter((p) => p.id !== productId);
-        }
-        if (candidates.length === 0) {
-          const sameCatRes = await apiClient.get<PageResponse<ProductDetailDTO>>('/products', {
-            params: { categoryCode: prodData.categoryCode, page: 0, size: 12 },
-          });
-          candidates = (sameCatRes.data?.content || []).filter((p) => p.id !== productId);
-        }
-        candidates.sort((a, b) => Math.abs(a.price - prodData.price) - Math.abs(b.price - prodData.price));
-        setRelatedProducts(candidates.slice(0, 3));
-      } catch (e) {
-        console.warn('Lỗi tải gợi ý liên quan:', e);
-      }
+      setLoadingProduct(false);
+      void loadRelatedProducts(prodData, isCurrent);
     } catch (err: any) {
+      if (!isCurrent()) return;
       console.error('Error fetching product:', err);
       setError('Không thể tìm thấy thông tin sản phẩm này.');
-    } finally {
       setLoadingProduct(false);
     }
-
-    // Load Summary & Reviews
-    loadSummary();
-    loadReviews();
   };
 
   const loadSummary = async () => {
@@ -217,8 +227,12 @@ export const ProductDetailPage: React.FC = () => {
   };
 
   useEffect(() => {
-    loadData();
+    let active = true;
+    loadData(() => active);
     window.scrollTo({ top: 0, behavior: 'smooth' });
+    return () => {
+      active = false;
+    };
   }, [productId]);
 
   const handleReviewSubmit = async (e: React.FormEvent) => {
@@ -1139,6 +1153,7 @@ export const ProductDetailPage: React.FC = () => {
                       <img
                         src={(item.imageUrls && item.imageUrls[0]) || 'https://images.unsplash.com/photo-1517336714731-489689fd1ca8?w=300'}
                         alt={item.name}
+                        loading="lazy"
                         className="w-full h-full object-contain"
                         onError={(e) => {
                           (e.target as any).src = 'https://images.unsplash.com/photo-1517336714731-489689fd1ca8?w=300';

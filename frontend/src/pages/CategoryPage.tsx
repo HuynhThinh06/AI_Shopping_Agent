@@ -151,7 +151,7 @@ export const CategoryPage: React.FC = () => {
         params: {
           categoryCode: cat,
           page: 0,
-          size: 100,
+          size: 200,
         },
       });
 

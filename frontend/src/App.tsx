@@ -1,35 +1,79 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, Outlet, useLocation } from 'react-router-dom';
 import { AppLayout } from './components/layout/AppLayout';
 import { getAuthUser, getAuthToken } from './utils/storage';
 import { bootstrapAuthSession, wasSessionExpired } from './api/client';
 
-// P0: Core User Flow
+// P0: Trang chủ load tức thì (Eager), các route phụ & Admin dùng Code Splitting (React.lazy)
 import { HomePage } from './pages/HomePage';
-import { SearchResultsPage } from './pages/SearchResultsPage';
-import { ProductDetailPage } from './pages/ProductDetailPage';
 
-// P1: Admin & Experiment Flow
-import { AdminDashboardPage } from './pages/admin/AdminDashboardPage';
-import { AdminBenchmarkPage } from './pages/admin/AdminBenchmarkPage';
-import { AdminLlmLogsPage } from './pages/admin/AdminLlmLogsPage';
-import { AdminWeightsPage } from './pages/admin/AdminWeightsPage';
-import { AdminProductsPage } from './pages/admin/AdminProductsPage';
-import { AdminReviewsPage } from './pages/admin/AdminReviewsPage';
+const SearchResultsPage = lazy(() =>
+  import('./pages/SearchResultsPage').then((m) => ({ default: m.SearchResultsPage }))
+);
+const ProductDetailPage = lazy(() =>
+  import('./pages/ProductDetailPage').then((m) => ({ default: m.ProductDetailPage }))
+);
+const CategoryPage = lazy(() =>
+  import('./pages/CategoryPage').then((m) => ({ default: m.CategoryPage }))
+);
+const ComparePage = lazy(() =>
+  import('./pages/ComparePage').then((m) => ({ default: m.ComparePage }))
+);
+const FavoritesPage = lazy(() =>
+  import('./pages/FavoritesPage').then((m) => ({ default: m.FavoritesPage }))
+);
+const HistoryPage = lazy(() =>
+  import('./pages/HistoryPage').then((m) => ({ default: m.HistoryPage }))
+);
+const MyReviewsPage = lazy(() =>
+  import('./pages/MyReviewsPage').then((m) => ({ default: m.MyReviewsPage }))
+);
+const AuthPage = lazy(() =>
+  import('./pages/AuthPage').then((m) => ({ default: m.AuthPage }))
+);
+const SettingsPage = lazy(() =>
+  import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage }))
+);
+const NotFoundPage = lazy(() =>
+  import('./pages/NotFoundPage').then((m) => ({ default: m.NotFoundPage }))
+);
 
-// P2: Extended User & Admin Features
-import { CategoryPage } from './pages/CategoryPage';
-import { ComparePage } from './pages/ComparePage';
-import { FavoritesPage } from './pages/FavoritesPage';
-import { HistoryPage } from './pages/HistoryPage';
-import { MyReviewsPage } from './pages/MyReviewsPage';
-import { AuthPage } from './pages/AuthPage';
-import { SettingsPage } from './pages/SettingsPage';
-import { AdminCategoriesPage } from './pages/admin/AdminCategoriesPage';
-import { AdminProductEditPage } from './pages/admin/AdminProductEditPage';
-import { AdminUsersPage } from './pages/admin/AdminUsersPage';
-import { AdminAuditLogsPage } from './pages/admin/AdminAuditLogsPage';
-import { NotFoundPage } from './pages/NotFoundPage';
+const AdminDashboardPage = lazy(() =>
+  import('./pages/admin/AdminDashboardPage').then((m) => ({ default: m.AdminDashboardPage }))
+);
+const AdminBenchmarkPage = lazy(() =>
+  import('./pages/admin/AdminBenchmarkPage').then((m) => ({ default: m.AdminBenchmarkPage }))
+);
+const AdminLlmLogsPage = lazy(() =>
+  import('./pages/admin/AdminLlmLogsPage').then((m) => ({ default: m.AdminLlmLogsPage }))
+);
+const AdminWeightsPage = lazy(() =>
+  import('./pages/admin/AdminWeightsPage').then((m) => ({ default: m.AdminWeightsPage }))
+);
+const AdminProductsPage = lazy(() =>
+  import('./pages/admin/AdminProductsPage').then((m) => ({ default: m.AdminProductsPage }))
+);
+const AdminReviewsPage = lazy(() =>
+  import('./pages/admin/AdminReviewsPage').then((m) => ({ default: m.AdminReviewsPage }))
+);
+const AdminCategoriesPage = lazy(() =>
+  import('./pages/admin/AdminCategoriesPage').then((m) => ({ default: m.AdminCategoriesPage }))
+);
+const AdminProductEditPage = lazy(() =>
+  import('./pages/admin/AdminProductEditPage').then((m) => ({ default: m.AdminProductEditPage }))
+);
+const AdminUsersPage = lazy(() =>
+  import('./pages/admin/AdminUsersPage').then((m) => ({ default: m.AdminUsersPage }))
+);
+const AdminAuditLogsPage = lazy(() =>
+  import('./pages/admin/AdminAuditLogsPage').then((m) => ({ default: m.AdminAuditLogsPage }))
+);
+
+const RouteFallback: React.FC = () => (
+  <div className="py-16 flex items-center justify-center text-xs font-bold text-warm-muted">
+    Đang tải trang...
+  </div>
+);
 
 // Hook đảm bảo Access Token trong RAM được khôi phục trước khi Guard quyết định redirect
 function useEnsureAuthReady(): boolean {
@@ -98,25 +142,17 @@ const AdminLayout: React.FC = () => {
 };
 
 export const App: React.FC = () => {
-  const [sessionReady, setSessionReady] = useState<boolean>(() => Boolean(getAuthToken() || !getAuthUser()));
-
+  // Khôi phục Access Token ngầm khi mở lại tab có session cũ, không chặn hiển thị các trang công khai
   useEffect(() => {
-    if (!sessionReady) {
-      bootstrapAuthSession().finally(() => setSessionReady(true));
+    if (!getAuthToken() && getAuthUser()) {
+      bootstrapAuthSession().catch(() => {});
     }
-  }, [sessionReady]);
-
-  if (!sessionReady) {
-    return (
-      <div className="min-h-screen bg-warm-bg flex items-center justify-center text-xs font-bold text-warm-muted">
-        Đang khôi phục phiên đăng nhập an toàn...
-      </div>
-    );
-  }
+  }, []);
 
   return (
     <BrowserRouter>
-      <Routes>
+      <Suspense fallback={<RouteFallback />}>
+        <Routes>
         <Route element={<AppLayout />}>
           {/* P0: Core User Flow */}
           <Route path="/" element={<HomePage />} />
@@ -159,7 +195,8 @@ export const App: React.FC = () => {
           {/* Fallback 404 */}
           <Route path="*" element={<NotFoundPage />} />
         </Route>
-      </Routes>
+        </Routes>
+      </Suspense>
     </BrowserRouter>
   );
 };

@@ -1358,6 +1358,7 @@ export const SearchResultsPage: React.FC = () => {
                             <img
                               src={product.primaryImageUrl}
                               alt={getProductName(product)}
+                              loading="lazy"
                               className="w-full h-full object-contain"
                               onError={(e) => {
                                 (e.target as any).src = 'https://images.unsplash.com/photo-1517336714731-489689fd1ca8?w=300';
