@@ -9,6 +9,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -119,6 +120,39 @@ public class DailyPriceAutoSyncService {
     }
 
     public AutoPriceSyncStatusDTO getStatus() {
+        if (!running.get() && lastFinishedAt == null) {
+            try {
+                Optional<PriceHistoryService.PersistedAutoSyncSummary> persistedOpt =
+                        priceHistoryService.getLastPersistedAutoSyncSummary();
+                if (persistedOpt != null && persistedOpt.isPresent()) {
+                    PriceHistoryService.PersistedAutoSyncSummary summary = persistedOpt.get();
+                    String formattedDate = summary.recordedDate().format(DateTimeFormatter.ofPattern("dd/MM/yyyy"));
+                    return AutoPriceSyncStatusDTO.builder()
+                            .enabled(enabled)
+                            .cronExpression(cronExpression)
+                            .scheduleDescription(formatScheduleDescription(cronExpression, enabled))
+                            .running(false)
+                            .triggerType("DB_SYNCED")
+                            .totalTargets(summary.totalActiveTargets())
+                            .processedCount(summary.syncedProductCount())
+                            .scrapedCount(summary.syncedProductCount())
+                            .updatedCount(summary.syncedProductCount())
+                            .unchangedCount(0)
+                            .skippedAnomalyCount(0)
+                            .failedCount(0)
+                            .lastStartedAt(summary.lastRecordedAt())
+                            .lastFinishedAt(summary.lastRecordedAt())
+                            .lastMessage(String.format(
+                                    "Đã đồng bộ tự động %d/%d SP ngày %s (dữ liệu từ CSDL Neon).",
+                                    summary.syncedProductCount(), summary.totalActiveTargets(), formattedDate))
+                            .recentWarnings(List.of())
+                            .build();
+                }
+            } catch (Exception ex) {
+                log.debug("[DailyPriceAutoSync] Unable to read persisted sync summary: {}", ex.getMessage());
+            }
+        }
+
         return AutoPriceSyncStatusDTO.builder()
                 .enabled(enabled)
                 .cronExpression(cronExpression)

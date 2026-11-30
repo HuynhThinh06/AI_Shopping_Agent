@@ -22,6 +22,13 @@ public class PriceHistoryService {
 
     public static final ZoneId VN_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
 
+    public record PersistedAutoSyncSummary(
+            LocalDate recordedDate,
+            int syncedProductCount,
+            int totalActiveTargets,
+            LocalDateTime lastRecordedAt
+    ) {}
+
     private static final Set<String> ALLOWED_SOURCES = Set.of(
             "AUTO_SYNC", "ADMIN_MANUAL", "EXCEL_IMPORT", "INITIAL"
     );
@@ -212,6 +219,30 @@ public class PriceHistoryService {
                         .priceUpdatedAt(p.getPriceUpdatedAt())
                         .build())
                 .toList();
+    }
+
+    @Transactional(readOnly = true)
+    public Optional<PersistedAutoSyncSummary> getLastPersistedAutoSyncSummary() {
+        Optional<LocalDate> latestDateOpt = priceHistoryRepository.findLatestRecordedDateBySource("AUTO_SYNC");
+        if (latestDateOpt.isEmpty()) {
+            return Optional.empty();
+        }
+        LocalDate latestDate = latestDateOpt.get();
+        List<Object[]> rows = priceHistoryRepository.summarizeBySourceAndDate("AUTO_SYNC", latestDate);
+        if (rows == null || rows.isEmpty()) {
+            return Optional.empty();
+        }
+        Object[] row = rows.get(0);
+        if (row == null || row.length < 2 || row[0] == null) {
+            return Optional.empty();
+        }
+        int syncedCount = ((Number) row[0]).intValue();
+        if (syncedCount <= 0) {
+            return Optional.empty();
+        }
+        LocalDateTime lastRecordedAt = (LocalDateTime) row[1];
+        int totalTargets = Math.max(getPriceSyncTargets().size(), syncedCount);
+        return Optional.of(new PersistedAutoSyncSummary(latestDate, syncedCount, totalTargets, lastRecordedAt));
     }
 
     @Transactional
