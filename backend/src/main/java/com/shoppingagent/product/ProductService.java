@@ -4,6 +4,7 @@ import com.shoppingagent.audit.AuditAction;
 import com.shoppingagent.audit.AuditLogService;
 import com.shoppingagent.product.dto.ProductCreateRequest;
 import com.shoppingagent.product.dto.ProductDetailDTO;
+import com.shoppingagent.product.dto.ProductOfferDTO;
 import com.shoppingagent.shared.entity.Category;
 import com.shoppingagent.shared.entity.Product;
 import com.shoppingagent.shared.entity.ProductImage;
@@ -41,6 +42,9 @@ public class ProductService {
     private final AuditLogService auditLogService;
     private final PriceHistoryService priceHistoryService;
 
+    @Autowired(required = false)
+    private ProductOfferService productOfferService;
+
     @Autowired
     public ProductService(ProductRepository productRepository,
                           CategoryRepository categoryRepository,
@@ -69,7 +73,9 @@ public class ProductService {
         Product p = productRepository.findDetailById(id)
                 .orElseGet(() -> productRepository.findById(id)
                         .orElseThrow(() -> new ProductNotFoundException(id)));
-        return toDetailDTO(p);
+        ProductDetailDTO dto = toDetailDTO(p);
+        attachOffersToDetailDTO(p, dto);
+        return dto;
     }
 
     public ProductDetailDTO getById(Long id, boolean includeInactive) {
@@ -92,9 +98,12 @@ public class ProductService {
                         pi -> pi.getProduct().getId(),
                         Collectors.mapping(ProductImage::getImageUrl, Collectors.toList())
                 ));
+        Map<Long, Integer> offerCountMap = productOfferService != null
+                ? productOfferService.getActiveOfferCountMap(productIds)
+                : Collections.emptyMap();
 
         return products.stream()
-                .map(p -> toDetailDTO(p, imageMap.getOrDefault(p.getId(), Collections.emptyList())))
+                .map(p -> toDetailDTO(p, imageMap.getOrDefault(p.getId(), Collections.emptyList()), offerCountMap.get(p.getId())))
                 .collect(Collectors.toList());
     }
 
@@ -117,9 +126,12 @@ public class ProductService {
                         pi -> pi.getProduct().getId(),
                         Collectors.mapping(ProductImage::getImageUrl, Collectors.toList())
                 ));
+        Map<Long, Integer> offerCountMap = productOfferService != null
+                ? productOfferService.getActiveOfferCountMap(productIds)
+                : Collections.emptyMap();
 
         return products.stream()
-                .map(p -> toDetailDTO(p, imageMap.getOrDefault(p.getId(), Collections.emptyList())))
+                .map(p -> toDetailDTO(p, imageMap.getOrDefault(p.getId(), Collections.emptyList()), offerCountMap.get(p.getId())))
                 .collect(Collectors.toList());
     }
 
@@ -177,8 +189,15 @@ public class ProductService {
                         pi -> pi.getProduct().getId(),
                         Collectors.mapping(ProductImage::getImageUrl, Collectors.toList())
                 ));
+        Map<Long, Integer> offerCountMap = productOfferService != null
+                ? productOfferService.getActiveOfferCountMap(productIds)
+                : Collections.emptyMap();
 
-        return productPage.map(p -> toDetailDTO(p, imageMap.getOrDefault(p.getId(), Collections.emptyList())));
+        return productPage.map(p -> toDetailDTO(
+                p,
+                imageMap.getOrDefault(p.getId(), Collections.emptyList()),
+                offerCountMap.get(p.getId())
+        ));
     }
 
     @Transactional
@@ -257,6 +276,9 @@ public class ProductService {
         product.setImages(productImages);
 
         Product saved = productRepository.save(product);
+        if (productOfferService != null) {
+            productOfferService.ensureInitialOfferFromProduct(saved);
+        }
         if (priceHistoryService != null) {
             priceHistoryService.recordDailySnapshot(saved, "ADMIN_MANUAL", "Tạo mới sản phẩm");
         }
@@ -379,6 +401,9 @@ public class ProductService {
         }
 
         Product saved = productRepository.save(product);
+        if (productOfferService != null) {
+            productOfferService.ensureInitialOfferFromProduct(saved);
+        }
         if (priceChanged && priceHistoryService != null) {
             priceHistoryService.recordDailySnapshot(saved, "ADMIN_MANUAL", "Cập nhật giá trong trang quản trị");
         }
@@ -425,6 +450,11 @@ public class ProductService {
     }
 
     private ProductDetailDTO toDetailDTO(Product p, List<String> imageUrls) {
+        return toDetailDTO(p, imageUrls, null);
+    }
+
+    private ProductDetailDTO toDetailDTO(Product p, List<String> imageUrls, Integer offerCount) {
+        Integer resolvedCount = offerCount != null ? offerCount : (p.getProductUrl() != null && !p.getProductUrl().isBlank() ? 1 : 0);
         return ProductDetailDTO.builder()
                 .id(p.getId())
                 .categoryCode(p.getCategory() != null ? p.getCategory().getCode() : null)
@@ -442,7 +472,39 @@ public class ProductService {
                 .reviewCount(p.getReviewCount())
                 .specs(p.getSpecs())
                 .imageUrls(imageUrls != null ? imageUrls : Collections.emptyList())
+                .offerCount(resolvedCount)
                 .build();
+    }
+
+    private void attachOffersToDetailDTO(Product p, ProductDetailDTO dto) {
+        if (p == null || dto == null) {
+            return;
+        }
+        List<ProductOfferDTO> offers = Collections.emptyList();
+        if (productOfferService != null && p.getId() != null) {
+            offers = productOfferService.getOffersForProduct(p.getId(), false);
+        }
+        if ((offers == null || offers.isEmpty()) && p.getProductUrl() != null && !p.getProductUrl().isBlank()) {
+            RetailPriceFetcherService.RetailerInfo info = RetailPriceFetcherService.detectRetailer(p.getProductUrl());
+            Long normOrig = PriceHistoryService.normalizeOriginalPrice(p.getPrice(), p.getOriginalPrice());
+            offers = List.of(ProductOfferDTO.builder()
+                    .id(-p.getId())
+                    .productId(p.getId())
+                    .retailerCode(info.code())
+                    .retailerName(info.name())
+                    .productUrl(p.getProductUrl())
+                    .retailerSku(p.getSku())
+                    .price(p.getPrice())
+                    .originalPrice(normOrig)
+                    .discountPercent(PriceHistoryService.computeDiscountPercent(p.getPrice(), normOrig))
+                    .inStock(p.getStockQuantity() == null || p.getStockQuantity() > 0)
+                    .isActive(true)
+                    .lastSyncedAt(p.getPriceUpdatedAt())
+                    .bestPrice(true)
+                    .build());
+        }
+        dto.setOffers(offers != null ? offers : Collections.emptyList());
+        dto.setOfferCount(dto.getOffers().size());
     }
 
     private ProductDetailDTO toDetailDTO(Product p) {

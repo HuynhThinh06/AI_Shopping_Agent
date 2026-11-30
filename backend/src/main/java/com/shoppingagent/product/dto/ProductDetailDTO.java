@@ -32,4 +32,6 @@ public class ProductDetailDTO {
     private Integer reviewCount;
     private Map<String, Object> specs;
     private List<String> imageUrls;
+    private Integer offerCount;
+    private List<ProductOfferDTO> offers;
 }
