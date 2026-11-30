@@ -132,6 +132,12 @@ jobs:
               if final_status.get("running"):
                   print("WARNING: Auto-sync is still running on server after 15 minutes polling.")
 
+              warnings = final_status.get("recentWarnings") or []
+              if warnings:
+                  print("Warnings reported by server:")
+                  for w in warnings:
+                      print(f"  - {w}")
+
               summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
               if summary_path:
                   with open(summary_path, "a", encoding="utf-8") as sf:
@@ -143,6 +149,8 @@ jobs:
                       sf.write(f"- **Updated:** {final_status.get('updatedCount')} | **Unchanged:** {final_status.get('unchangedCount')}\n")
                       sf.write(f"- **Skipped Anomaly:** {final_status.get('skippedAnomalyCount')} | **Failed:** {final_status.get('failedCount')}\n")
                       sf.write(f"- **Message:** {final_status.get('lastMessage')}\n")
+                      if warnings:
+                          sf.write(f"- **Warnings:** {'; '.join(str(w) for w in warnings)}\n")
           finally:
               try:
                   http_json("POST", "/auth/logout", body={}, token=token, timeout=10)

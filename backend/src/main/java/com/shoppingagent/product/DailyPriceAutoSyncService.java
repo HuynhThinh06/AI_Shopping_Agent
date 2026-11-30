@@ -31,6 +31,7 @@ public class DailyPriceAutoSyncService {
     private final String cronExpression;
     private final long delayMs;
     private final int maxProductsPerRun;
+    private final int maxConsecutiveNetworkFailures;
 
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
@@ -59,13 +60,25 @@ public class DailyPriceAutoSyncService {
             @Value("${price.sync.enabled:true}") boolean enabled,
             @Value("${price.sync.cron:0 0 6 * * *}") String cronExpression,
             @Value("${price.sync.delay-ms:1200}") long delayMs,
-            @Value("${price.sync.max-products-per-run:200}") int maxProductsPerRun) {
+            @Value("${price.sync.max-products-per-run:200}") int maxProductsPerRun,
+            @Value("${price.sync.max-consecutive-network-failures:10}") int maxConsecutiveNetworkFailures) {
         this.priceHistoryService = priceHistoryService;
         this.retailPriceFetcherService = retailPriceFetcherService;
         this.enabled = enabled;
         this.cronExpression = cronExpression;
         this.delayMs = Math.max(0L, delayMs);
         this.maxProductsPerRun = Math.min(Math.max(maxProductsPerRun, 1), 500);
+        this.maxConsecutiveNetworkFailures = Math.min(Math.max(maxConsecutiveNetworkFailures, 3), 50);
+    }
+
+    public DailyPriceAutoSyncService(
+            PriceHistoryService priceHistoryService,
+            RetailPriceFetcherService retailPriceFetcherService,
+            boolean enabled,
+            String cronExpression,
+            long delayMs,
+            int maxProductsPerRun) {
+        this(priceHistoryService, retailPriceFetcherService, enabled, cronExpression, delayMs, maxProductsPerRun, 10);
     }
 
     @PreDestroy
@@ -154,23 +167,29 @@ public class DailyPriceAutoSyncService {
                     trigger, selected.size(), allTargets.size());
 
             List<PriceSyncItemRequest> scrapedItems = new ArrayList<>();
+            int consecutiveNetworkFailures = 0;
+            boolean abortedEarly = false;
+            String lastErrorReason = "không xác định";
+
             for (int i = 0; i < selected.size(); i++) {
                 PriceSyncTargetDTO target = selected.get(i);
                 this.processedCount = i + 1;
 
                 if (!RetailPriceFetcherService.isAllowedRetailUrl(target.getProductUrl())) {
                     this.failedCount++;
+                    consecutiveNetworkFailures = 0;
                     if (warnings.size() < 10) {
                         warnings.add("SP #" + target.getId() + ": URL nguồn chưa thuộc domain hỗ trợ tự động.");
+                        this.recentWarnings = List.copyOf(warnings);
                     }
                     continue;
                 }
 
-                Optional<RetailPriceFetcherService.FetchedRetailPrice> fetchedOpt =
-                        retailPriceFetcherService.fetchPrice(target.getProductUrl());
+                RetailPriceFetcherService.FetchAttempt attempt =
+                        retailPriceFetcherService.fetchPriceDetailed(target.getProductUrl());
 
-                if (fetchedOpt.isPresent()) {
-                    var fetched = fetchedOpt.get();
+                if (attempt != null && attempt.isSuccess()) {
+                    var fetched = attempt.data();
                     scrapedItems.add(PriceSyncItemRequest.builder()
                             .productId(target.getId())
                             .price(fetched.price())
@@ -178,8 +197,40 @@ public class DailyPriceAutoSyncService {
                             .note(fetched.note())
                             .build());
                     this.scrapedCount++;
+                    consecutiveNetworkFailures = 0;
                 } else {
                     this.failedCount++;
+                    String reason = (attempt != null && attempt.errorReason() != null && !attempt.errorReason().isBlank())
+                            ? attempt.errorReason()
+                            : "Không lấy được giá";
+                    lastErrorReason = reason;
+                    if (warnings.size() < 10) {
+                        warnings.add("SP #" + target.getId() + ": " + reason);
+                        this.recentWarnings = List.copyOf(warnings);
+                    }
+                    if (attempt != null && attempt.networkLevelError()) {
+                        consecutiveNetworkFailures++;
+                    } else {
+                        consecutiveNetworkFailures = 0;
+                    }
+
+                    if (scrapedCount == 0
+                            && consecutiveNetworkFailures >= maxConsecutiveNetworkFailures
+                            && (i + 1) < selected.size()) {
+                        abortedEarly = true;
+                        String cbWarning = String.format(
+                                "Đã dừng sớm sau %d SP liên tiếp lỗi kết nối/bị chặn từ trang nguồn. Nếu chạy trên Render, kiểm tra log hoặc cấu hình biến PRICE_SYNC_PROXY_URL.",
+                                consecutiveNetworkFailures);
+                        if (warnings.size() >= 10) {
+                            warnings.set(warnings.size() - 1, cbWarning);
+                        } else {
+                            warnings.add(cbWarning);
+                        }
+                        this.recentWarnings = List.copyOf(warnings);
+                        log.warn("[DailyPriceAutoSync] Circuit breaker tripped after {} consecutive network failures on target #{}",
+                                consecutiveNetworkFailures, target.getId());
+                        break;
+                    }
                 }
 
                 if (delayMs > 0 && i + 1 < selected.size()) {
@@ -217,10 +268,17 @@ public class DailyPriceAutoSyncService {
             this.skippedAnomalyCount = totalSkipped;
             this.recentWarnings = List.copyOf(warnings);
             this.lastFinishedAt = LocalDateTime.now(PriceHistoryService.VN_ZONE);
-            this.lastMessage = String.format(
-                    "Hoàn tất (%s): quét %d/%d SP — %d cập nhật giá, %d giữ nguyên, %d bất thường, %d không lấy được giá.",
-                    trigger, scrapedCount, totalTargets, totalUpdated, totalUnchanged, totalSkipped, failedCount
-            );
+            if (abortedEarly) {
+                this.lastMessage = String.format(
+                        "Dừng sớm (%s): %d/%d SP liên tiếp gặp lỗi kết nối/bị chặn từ trang nguồn (%s). Kiểm tra log Render hoặc cấu hình PRICE_SYNC_PROXY_URL.",
+                        trigger, failedCount, totalTargets, lastErrorReason
+                );
+            } else {
+                this.lastMessage = String.format(
+                        "Hoàn tất (%s): quét %d/%d SP — %d cập nhật giá, %d giữ nguyên, %d bất thường, %d không lấy được giá.",
+                        trigger, scrapedCount, totalTargets, totalUpdated, totalUnchanged, totalSkipped, failedCount
+                );
+            }
             log.info("[DailyPriceAutoSync] {}", this.lastMessage);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();

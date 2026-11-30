@@ -12,6 +12,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
@@ -138,10 +139,13 @@ class RetailPriceFetcherServiceTest {
         );
 
         when(priceHistoryService.getPriceSyncTargets()).thenReturn(targets);
-        when(mockFetcher.fetchPrice("https://www.thegioididong.com/laptop/laptop-1"))
-                .thenReturn(Optional.of(new RetailPriceFetcherService.FetchedRetailPrice(17_490_000L, 19_990_000L, "Đồng bộ tự động")));
-        when(mockFetcher.fetchPrice("https://www.thegioididong.com/dtdd/missing"))
-                .thenReturn(Optional.empty());
+        when(mockFetcher.fetchPriceDetailed("https://www.thegioididong.com/laptop/laptop-1"))
+                .thenReturn(new RetailPriceFetcherService.FetchAttempt(
+                        new RetailPriceFetcherService.FetchedRetailPrice(17_490_000L, 19_990_000L, "Đồng bộ tự động"),
+                        null,
+                        false));
+        when(mockFetcher.fetchPriceDetailed("https://www.thegioididong.com/dtdd/missing"))
+                .thenReturn(new RetailPriceFetcherService.FetchAttempt(null, "HTTP 404", false));
         when(priceHistoryService.batchSyncPrices(any(BatchPriceSyncRequest.class)))
                 .thenReturn(BatchPriceSyncResultDTO.builder()
                         .totalReceived(1)
@@ -163,6 +167,7 @@ class RetailPriceFetcherServiceTest {
         assertThat(status.getScrapedCount()).isEqualTo(1);
         assertThat(status.getUpdatedCount()).isEqualTo(1);
         assertThat(status.getFailedCount()).isEqualTo(2);
+        assertThat(status.getRecentWarnings()).anyMatch(w -> w.contains("SP #3") && w.contains("HTTP 404"));
 
         ArgumentCaptor<BatchPriceSyncRequest> batchCaptor = ArgumentCaptor.forClass(BatchPriceSyncRequest.class);
         verify(priceHistoryService).batchSyncPrices(batchCaptor.capture());
@@ -170,5 +175,40 @@ class RetailPriceFetcherServiceTest {
         assertThat(batchCaptor.getValue().getItems()).hasSize(1);
         assertThat(batchCaptor.getValue().getItems().get(0).getProductId()).isEqualTo(1L);
         assertThat(batchCaptor.getValue().getItems().get(0).getPrice()).isEqualTo(17_490_000L);
+    }
+
+    @Test
+    @DisplayName("DailyPriceAutoSyncService: kích hoạt circuit breaker khi gặp nhiều lỗi kết nối liên tiếp")
+    void shouldTripCircuitBreakerOnConsecutiveNetworkFailures() {
+        List<PriceSyncTargetDTO> targets = new ArrayList<>();
+        for (long i = 1; i <= 15; i++) {
+            targets.add(PriceSyncTargetDTO.builder()
+                    .id(i)
+                    .name("Laptop " + i)
+                    .price(15_000_000L)
+                    .productUrl("https://www.thegioididong.com/laptop/laptop-" + i)
+                    .build());
+        }
+
+        when(priceHistoryService.getPriceSyncTargets()).thenReturn(targets);
+        when(mockFetcher.fetchPriceDetailed(any()))
+                .thenReturn(new RetailPriceFetcherService.FetchAttempt(
+                        null, "Hết thời gian chờ kết nối (10s)", true));
+
+        DailyPriceAutoSyncService syncService = new DailyPriceAutoSyncService(
+                priceHistoryService, mockFetcher, true, "0 0 6 * * *", 0L, 200, 10
+        );
+
+        AutoPriceSyncStatusDTO status = syncService.executeSync("MANUAL", 200);
+
+        assertThat(status.isRunning()).isFalse();
+        assertThat(status.getTotalTargets()).isEqualTo(15);
+        assertThat(status.getProcessedCount()).isEqualTo(10);
+        assertThat(status.getScrapedCount()).isZero();
+        assertThat(status.getFailedCount()).isEqualTo(10);
+        assertThat(status.getLastMessage()).contains("Dừng sớm");
+        assertThat(status.getRecentWarnings()).isNotEmpty();
+        assertThat(status.getRecentWarnings()).anyMatch(w -> w.contains("PRICE_SYNC_PROXY_URL"));
+        verify(priceHistoryService, never()).batchSyncPrices(any());
     }
 }
