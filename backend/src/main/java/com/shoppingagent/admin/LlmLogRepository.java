@@ -32,4 +32,10 @@ public interface LlmLogRepository extends JpaRepository<LlmRequestLog, Long> {
 
     @Query("SELECT l FROM LlmRequestLog l WHERE LOWER(l.status) = LOWER(:status) ORDER BY l.createdAt DESC")
     Page<LlmRequestLog> findByStatus(@org.springframework.data.repository.query.Param("status") String status, Pageable pageable);
+
+    @Query("SELECT l FROM LlmRequestLog l WHERE LOWER(l.requestType) LIKE LOWER(CONCAT('%', :requestType, '%')) AND LOWER(l.status) = LOWER(:status) ORDER BY l.createdAt DESC")
+    Page<LlmRequestLog> findByRequestTypeAndStatus(
+            @org.springframework.data.repository.query.Param("requestType") String requestType,
+            @org.springframework.data.repository.query.Param("status") String status,
+            Pageable pageable);
 }
