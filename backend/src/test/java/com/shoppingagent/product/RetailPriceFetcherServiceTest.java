@@ -12,6 +12,8 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -210,5 +212,28 @@ class RetailPriceFetcherServiceTest {
         assertThat(status.getRecentWarnings()).isNotEmpty();
         assertThat(status.getRecentWarnings()).anyMatch(w -> w.contains("PRICE_SYNC_PROXY_URL"));
         verify(priceHistoryService, never()).batchSyncPrices(any());
+    }
+
+    @Test
+    @DisplayName("DailyPriceAutoSyncService: fallback đọc trạng thái đồng bộ gần nhất từ CSDL khi RAM vừa khởi động")
+    void shouldFallbackToPersistedDbStatusWhenServerMemoryIsFresh() {
+        LocalDate latestDate = LocalDate.of(2026, 11, 30);
+        LocalDateTime latestTime = LocalDateTime.of(2026, 11, 30, 6, 5, 12);
+        when(priceHistoryService.getLastPersistedAutoSyncSummary())
+                .thenReturn(Optional.of(new PriceHistoryService.PersistedAutoSyncSummary(
+                        latestDate, 171, 171, latestTime)));
+
+        DailyPriceAutoSyncService syncService = new DailyPriceAutoSyncService(
+                priceHistoryService, mockFetcher, true, "0 0 6 * * *", 0L, 200, 10
+        );
+
+        AutoPriceSyncStatusDTO status = syncService.getStatus();
+
+        assertThat(status.isRunning()).isFalse();
+        assertThat(status.getTriggerType()).isEqualTo("DB_SYNCED");
+        assertThat(status.getTotalTargets()).isEqualTo(171);
+        assertThat(status.getScrapedCount()).isEqualTo(171);
+        assertThat(status.getLastFinishedAt()).isEqualTo(latestTime);
+        assertThat(status.getLastMessage()).contains("CSDL Neon").contains("171/171");
     }
 }

@@ -1,9 +1,11 @@
 name: Daily Product Price Sync
 
 on:
-  schedule:
-    # 06:17 AM GMT+7 (23:17 UTC previous day; avoids top-of-hour Actions delay)
-    - cron: '17 23 * * *'
+  # Daily price sync runs from Vietnam local machine via Windows Task Scheduler (scripts/local_daily_price_sync.py)
+  # because thegioididong.com geo-blocks Render's foreign datacenter IP.
+  # Keep workflow_dispatch enabled for manual cloud runs (e.g. if PRICE_SYNC_PROXY_URL is configured).
+  # schedule:
+  #   - cron: '17 23 * * *'
   workflow_dispatch:
     inputs:
       limit:
@@ -151,6 +153,14 @@ jobs:
                       sf.write(f"- **Message:** {final_status.get('lastMessage')}\n")
                       if warnings:
                           sf.write(f"- **Warnings:** {'; '.join(str(w) for w in warnings)}\n")
+
+              if final_status.get("scrapedCount", 0) == 0 and final_status.get("failedCount", 0) > 0:
+                  print(
+                      "ERROR: Auto-sync scraped 0 products (retail source unreachable/blocked from Render). "
+                      "Configure PRICE_SYNC_PROXY_URL on Render or run scripts/local_daily_price_sync.py from Vietnam.",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
           finally:
               try:
                   http_json("POST", "/auth/logout", body={}, token=token, timeout=10)
