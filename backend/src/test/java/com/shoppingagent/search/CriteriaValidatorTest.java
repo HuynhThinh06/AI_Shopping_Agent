@@ -121,4 +121,55 @@ class CriteriaValidatorTest {
                 .doesNotContainKey("battery")
                 .containsEntry("ram", ">=16");
     }
+
+    @Test
+    @DisplayName("Fallback trích xuất trần ngân sách 'dưới 15 triệu' và camera '>=48' cho câu truy vấn điện thoại chụp ảnh đẹp")
+    void shouldFallbackExtractBudgetAndPhoneCameraFromQueryText() {
+        ExtractedCriteria criteria = new ExtractedCriteria();
+        criteria.setCategoryCode("phone");
+        Map<String, String> specs = new HashMap<>();
+        specs.put("battery", ">=5000");
+        criteria.setRequiredSpecs(specs);
+
+        validatorService.validateAndNormalize(criteria, "điện thoại pin trâu chụp ảnh đẹp dưới 15 triệu");
+
+        assertThat(criteria.getBudgetMax()).isEqualTo(15_000_000L);
+        assertThat(criteria.getRequiredSpecs())
+                .containsEntry("battery", ">=5000")
+                .containsEntry("camera", ">=48");
+        assertThat(criteria.getWeightSpec()).isGreaterThan(0.5);
+    }
+
+    @Test
+    @DisplayName("Fallback trích xuất khoảng giá 'từ 15 đến 20 triệu'")
+    void shouldFallbackExtractBudgetRangeFromQueryText() {
+        ExtractedCriteria criteria = new ExtractedCriteria();
+        criteria.setCategoryCode("laptop");
+        criteria.setRequiredSpecs(new HashMap<>());
+
+        validatorService.validateAndNormalize(criteria, "laptop từ 15 đến 20 triệu");
+
+        assertThat(criteria.getBudgetMin()).isEqualTo(15_000_000L);
+        assertThat(criteria.getBudgetMax()).isEqualTo(20_000_000L);
+    }
+
+    @Test
+    @DisplayName("Chuẩn hóa spec camera: xóa đơn vị MP và loại bỏ tính từ cảm quan")
+    void shouldNormalizeCameraSpecAndDiscardQualitativeAdjectives() {
+        ExtractedCriteria criteria = new ExtractedCriteria();
+        Map<String, String> specs = new HashMap<>();
+        specs.put("camera", "50MP");
+        criteria.setRequiredSpecs(specs);
+
+        validatorService.validateAndNormalize(criteria);
+        assertThat(criteria.getRequiredSpecs()).containsEntry("camera", "50");
+
+        ExtractedCriteria invalid = new ExtractedCriteria();
+        Map<String, String> invalidSpecs = new HashMap<>();
+        invalidSpecs.put("camera", "đẹp");
+        invalid.setRequiredSpecs(invalidSpecs);
+
+        validatorService.validateAndNormalize(invalid);
+        assertThat(invalid.getRequiredSpecs()).doesNotContainKey("camera");
+    }
 }

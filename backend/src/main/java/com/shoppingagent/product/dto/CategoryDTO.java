@@ -17,5 +17,6 @@ public class CategoryDTO {
     private String name;
     private String description;
     private Boolean isActive;
+    private Long productCount;
     private List<CategoryAttributeDTO> attributes;
 }

@@ -6,12 +6,27 @@ import org.springframework.stereotype.Service;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 @Slf4j
 @Service
 public class CriteriaValidatorService {
 
     private static final long MAX_BUDGET = 500_000_000L; // 500 triệu VNĐ
+
+    private static final Pattern BUDGET_RANGE_MILLION_PATTERN = Pattern.compile(
+            "(?:từ|khoảng)\\s*(\\d+(?:[.,]\\d+)?)\\s*(?:triệu|tr|củ|chai)?\\s*(?:đến|tới|-|~)\\s*(\\d+(?:[.,]\\d+)?)\\s*(?:triệu|tr|củ|chai)(?=\\s|$|[,.;!?])",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+    );
+    private static final Pattern BUDGET_UPPER_MILLION_PATTERN = Pattern.compile(
+            "(?:dưới|<=|<|tối đa|không quá|tầm|khoảng)\\s*(\\d+(?:[.,]\\d+)?)\\s*(?:triệu|tr|củ|chai)(?=\\s|$|[,.;!?])",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+    );
+    private static final Pattern BUDGET_LOWER_MILLION_PATTERN = Pattern.compile(
+            "(?:trên|>=|>)\\s*(\\d+(?:[.,]\\d+)?)\\s*(?:triệu|tr|củ|chai)(?=\\s|$|[,.;!?])",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+    );
 
     /**
      * Tự động kiểm tra và chuẩn hóa dữ liệu bị lỗi do LLM sinh ra.
@@ -31,7 +46,7 @@ public class CriteriaValidatorService {
 
         normalizeBrand(criteria, queryText);
         normalizeBudgets(criteria, queryText);
-        normalizeSpecs(criteria);
+        normalizeSpecs(criteria, queryText);
         normalizeTarget(criteria);
         normalizeWeights(criteria);
     }
@@ -103,6 +118,54 @@ public class CriteriaValidatorService {
         min = criteria.getBudgetMin();
         max = criteria.getBudgetMax();
 
+        // 2b. Fallback trích xuất ngân sách từ câu truy vấn tiếng Việt nếu LLM bỏ sót
+        if (queryText != null && !queryText.isBlank()) {
+            boolean matchedRange = false;
+            if (min == null && max == null) {
+                Matcher rangeMatcher = BUDGET_RANGE_MILLION_PATTERN.matcher(queryText);
+                if (rangeMatcher.find()) {
+                    Long parsedMin = parseMillionValue(rangeMatcher.group(1));
+                    Long parsedMax = parseMillionValue(rangeMatcher.group(2));
+                    if (parsedMin != null) {
+                        criteria.setBudgetMin(parsedMin);
+                        min = parsedMin;
+                    }
+                    if (parsedMax != null) {
+                        criteria.setBudgetMax(parsedMax);
+                        max = parsedMax;
+                    }
+                    matchedRange = parsedMin != null || parsedMax != null;
+                    if (matchedRange) {
+                        log.info("Fallback extracted budget range [{}, {}] from queryText", min, max);
+                    }
+                }
+            }
+
+            if (!matchedRange && max == null) {
+                Matcher upperMatcher = BUDGET_UPPER_MILLION_PATTERN.matcher(queryText);
+                if (upperMatcher.find()) {
+                    Long parsedMax = parseMillionValue(upperMatcher.group(1));
+                    if (parsedMax != null) {
+                        criteria.setBudgetMax(parsedMax);
+                        max = parsedMax;
+                        log.info("Fallback extracted budgetMax={} from queryText", max);
+                    }
+                }
+            }
+
+            if (!matchedRange && min == null) {
+                Matcher lowerMatcher = BUDGET_LOWER_MILLION_PATTERN.matcher(queryText);
+                if (lowerMatcher.find()) {
+                    Long parsedMin = parseMillionValue(lowerMatcher.group(1));
+                    if (parsedMin != null) {
+                        criteria.setBudgetMin(parsedMin);
+                        min = parsedMin;
+                        log.info("Fallback extracted budgetMin={} from queryText", min);
+                    }
+                }
+            }
+        }
+
         // 3. Khách nói "từ 20 đến 10 triệu", LLM gán nhầm Min/Max -> tự động hoán đổi
         if (min != null && max != null && min > max) {
             criteria.setBudgetMin(max);
@@ -119,14 +182,30 @@ public class CriteriaValidatorService {
         }
     }
 
+    private static Long parseMillionValue(String rawNumber) {
+        if (rawNumber == null || rawNumber.isBlank()) {
+            return null;
+        }
+        try {
+            double val = Double.parseDouble(rawNumber.trim().replace(',', '.'));
+            long vnd = Math.round(val * 1_000_000.0);
+            return vnd > 0 ? vnd : null;
+        } catch (NumberFormatException ex) {
+            return null;
+        }
+    }
+
     private static final java.util.Set<String> NUMERIC_SPEC_KEYS = java.util.Set.of(
-            "ram", "storage", "battery", "weight", "screen_size", "refresh_rate"
+            "ram", "storage", "battery", "weight", "screen_size", "refresh_rate", "camera"
     );
 
     private void normalizeSpecs(ExtractedCriteria criteria) {
+        normalizeSpecs(criteria, null);
+    }
+
+    private void normalizeSpecs(ExtractedCriteria criteria, String queryText) {
         if (criteria.getRequiredSpecs() == null) {
             criteria.setRequiredSpecs(new HashMap<>());
-            return;
         }
 
         Map<String, String> cleanedSpecs = new HashMap<>();
@@ -136,8 +215,8 @@ public class CriteriaValidatorService {
 
             if (key != null && !key.isBlank() && val != null && !val.isBlank()) {
                 String cleanKey = key.trim().toLowerCase();
-                // Xóa các đơn vị bị dính vào do LLM sinh ra, ví dụ: "16GB" -> "16", "120Hz" -> "120"
-                String cleanVal = val.trim().replaceAll("(?i)\\s*(GB|TB|mAh|Wh|inch|Hz|kg)$", "").trim();
+                // Xóa các đơn vị bị dính vào do LLM sinh ra, ví dụ: "16GB" -> "16", "120Hz" -> "120", "50MP" -> "50"
+                String cleanVal = val.trim().replaceAll("(?i)\\s*(GB|TB|mAh|Wh|inch|Hz|kg|MP)$", "").trim();
 
                 // Kiểm tra thuộc tính định lượng số học: nếu không parse được thành số thì loại bỏ để tránh hỏng query SQL
                 if (NUMERIC_SPEC_KEYS.contains(cleanKey)) {
@@ -156,6 +235,30 @@ public class CriteriaValidatorService {
                     if (!cleanVal.equals(val)) {
                         log.info("Normalized spec [{}] from '{}' to '{}'", cleanKey, val, cleanVal);
                     }
+                }
+            }
+        }
+
+        // Fallback trích xuất tiêu chí camera cho điện thoại khi người dùng nhấn mạnh chụp ảnh đẹp
+        if ("phone".equalsIgnoreCase(criteria.getCategoryCode()) && queryText != null && !queryText.isBlank()) {
+            String qLower = queryText.toLowerCase();
+            boolean wantsGoodCamera = qLower.contains("chụp ảnh đẹp")
+                    || qLower.contains("chụp hình đẹp")
+                    || qLower.contains("camera đẹp")
+                    || qLower.contains("camera xịn")
+                    || qLower.contains("chụp ảnh nét")
+                    || qLower.contains("chụp đêm")
+                    || qLower.contains("quay phim đẹp");
+            if (wantsGoodCamera) {
+                if (!cleanedSpecs.containsKey("camera")) {
+                    cleanedSpecs.put("camera", ">=48");
+                    log.info("Fallback added phone camera spec '>=48' from queryText");
+                }
+                boolean emphasizesCheap = qLower.contains("rẻ") || qLower.contains("giá mềm") || qLower.contains("tiết kiệm");
+                if (!emphasizesCheap && (criteria.getWeightSpec() == null || criteria.getWeightSpec() <= 0.45)) {
+                    criteria.setWeightSpec(0.55);
+                    criteria.setWeightPrice(0.25);
+                    criteria.setWeightRating(0.20);
                 }
             }
         }
@@ -232,6 +335,10 @@ public class CriteriaValidatorService {
                 clean = "Asus";
             } else if (clean.equalsIgnoreCase("redmi")) {
                 clean = "Xiaomi";
+            } else if (clean.equalsIgnoreCase("honor")) {
+                clean = "HONOR";
+            } else if (clean.equalsIgnoreCase("vivo")) {
+                clean = "Vivo";
             }
             criteria.setBrand(clean);
             log.info("Normalized brand: '{}'", clean);
