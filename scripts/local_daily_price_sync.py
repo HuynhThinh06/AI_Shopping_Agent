@@ -32,7 +32,17 @@ ALLOWED_DOMAINS = (
     "thegioididong.com",
     "dienmayxanh.com",
     "topzone.vn",
+    "cellphones.com.vn",
+    "fptshop.com.vn",
 )
+
+RETAILER_MAP = {
+    "thegioididong.com": ("TGDD", "Thế Giới Di Động"),
+    "dienmayxanh.com": ("DMX", "Điện Máy XANH"),
+    "topzone.vn": ("TOPZONE", "TopZone"),
+    "cellphones.com.vn": ("CELLPHONES", "CellphoneS"),
+    "fptshop.com.vn": ("FPTSHOP", "FPT Shop"),
+}
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -50,8 +60,12 @@ LEGACY_PRESENT_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 LEGACY_OLD_RE = re.compile(
-    r"class=[\"'][^\"']*(?:box-price-old|old-price)[^\"']*[\"'][^>]*>(.*?)</",
+    r"class=[\"'][^\"']*(?:box-price-old|old-price|product__price--through|line-through)[^\"']*[\"'][^>]*>(.*?)</",
     re.IGNORECASE | re.DOTALL,
+)
+JSON_ORIG_PRICE_RE = re.compile(
+    r'"(?:originalPrice|marketPrice|oldPrice|listPrice|priceOld)"\s*:\s*(\d{6,10})',
+    re.IGNORECASE,
 )
 HTML_COMMENT_OR_TAG_RE = re.compile(r"<!--.*?-->|<[^>]+>", re.DOTALL)
 DISCONTINUED_TAG_RE = re.compile(
@@ -60,6 +74,7 @@ DISCONTINUED_TAG_RE = re.compile(
 )
 DISCONTINUED_JSONLD_RE = re.compile(r'"availability"\s*:\s*"https?://schema\.org/Discontinued"', re.IGNORECASE)
 INSTOCK_JSONLD_RE = re.compile(r'"availability"\s*:\s*"https?://schema\.org/InStock"', re.IGNORECASE)
+OUT_OF_STOCK_JSONLD_RE = re.compile(r'"availability"\s*:\s*"https?://schema\.org/OutOfStock"', re.IGNORECASE)
 
 
 @dataclass
@@ -67,6 +82,17 @@ class FetchedRetailPrice:
     price: int
     original_price: Optional[int]
     note: str
+    in_stock: bool = True
+
+
+def detect_retailer(source_url: Optional[str]) -> tuple[str, str]:
+    if not source_url:
+        return ("OTHER", "Hệ thống bán lẻ")
+    host = extract_host_label(source_url)
+    for domain, pair in RETAILER_MAP.items():
+        if host == domain or host.endswith("." + domain):
+            return pair
+    return ("OTHER", host or "Hệ thống bán lẻ")
 
 
 def setup_logging() -> logging.Logger:
@@ -299,16 +325,28 @@ def extract_price_from_html(html: str, source_url: str) -> Optional[FetchedRetai
         legacy_old = extract_first_valid_price(LEGACY_OLD_RE, html)
         if legacy_old is not None and current_price < legacy_old <= round(current_price * 2.5):
             original_price = legacy_old
+    if original_price is None:
+        for raw_orig in JSON_ORIG_PRICE_RE.findall(html):
+            cand = parse_vnd_digits(raw_orig)
+            if cand is not None and current_price < cand <= round(current_price * 2.5):
+                original_price = cand
+                break
 
+    in_stock = (not OUT_OF_STOCK_JSONLD_RE.search(html)) or bool(INSTOCK_JSONLD_RE.search(html))
     normalized_orig = normalize_original_price(current_price, original_price)
     discount_pct = compute_discount_percent(current_price, normalized_orig)
-    host = extract_host_label(source_url)
+    _, retailer_label = detect_retailer(source_url)
     note = (
-        f"Đồng bộ tự động ({host}, giảm {discount_pct}%)"
+        f"Đồng bộ tự động ({retailer_label}, giảm {discount_pct}%)"
         if discount_pct is not None
-        else f"Đồng bộ tự động ({host})"
+        else f"Đồng bộ tự động ({retailer_label})"
     )
-    return FetchedRetailPrice(price=current_price, original_price=normalized_orig, note=note[:255])
+    return FetchedRetailPrice(
+        price=current_price,
+        original_price=normalized_orig,
+        note=note[:255],
+        in_stock=in_stock,
+    )
 
 
 def is_discontinued_html(html: str) -> bool:
@@ -429,6 +467,151 @@ def main() -> int:
                 if already >= 50:
                     logger.info("Already synced %d products today (%s); skipping.", already, today_vn)
                     return 0
+
+            cur.execute("SELECT to_regclass('public.product_offers') IS NOT NULL")
+            has_offers_table = bool(cur.fetchone()[0])
+
+            offer_targets = []
+            if has_offers_table:
+                cur.execute(
+                    """
+                    SELECT po.id, po.product_id, po.retailer_name, po.price, po.original_price, po.in_stock, po.product_url
+                    FROM product_offers po
+                    JOIN products p ON p.id = po.product_id
+                    WHERE po.is_active = TRUE
+                      AND po.product_url IS NOT NULL
+                      AND TRIM(po.product_url) <> ''
+                    ORDER BY po.last_synced_at ASC NULLS FIRST, po.id ASC
+                    """
+                )
+                offer_targets = [r for r in cur.fetchall() if is_allowed_retail_url(r[6])]
+
+            if offer_targets:
+                if args.limit and args.limit > 0:
+                    offer_targets = offer_targets[: args.limit]
+                logger.info("Starting multi-retailer offer sync for %d active offers (dry_run=%s).", len(offer_targets), args.dry_run)
+
+                scraped = 0
+                updated = 0
+                unchanged = 0
+                discounted = 0
+                skipped_anomaly = 0
+                failed = 0
+                failure_samples: list[str] = []
+                discontinued_offers: list[tuple[int, int, str, str]] = []
+                affected_pids: set[int] = set()
+
+                for idx, (oid, pid, rname, existing_price, existing_orig, existing_stock, url) in enumerate(offer_targets, start=1):
+                    fetched, err, is_disc = fetch_retail_price(url, args.timeout)
+                    if fetched is None:
+                        failed += 1
+                        if is_disc:
+                            discontinued_offers.append((oid, pid, rname, err or "NGƯNG KINH DOANH"))
+                        if len(failure_samples) < 10:
+                            failure_samples.append(f"Offer #{oid} ({rname}): {err}")
+                    else:
+                        scraped += 1
+                        new_price = fetched.price
+                        if not args.allow_large_drop and existing_price and existing_price > 0:
+                            if new_price < round(existing_price * 0.30) or new_price > existing_price * 3:
+                                skipped_anomaly += 1
+                                continue
+                        resolved_orig = (
+                            normalize_original_price(new_price, fetched.original_price)
+                            if fetched.original_price is not None
+                            else normalize_original_price(new_price, existing_orig)
+                        )
+                        if resolved_orig is not None:
+                            discounted += 1
+                        changed = (existing_price != new_price) or (existing_orig != resolved_orig) or (existing_stock != fetched.in_stock)
+                        if changed:
+                            updated += 1
+                        else:
+                            unchanged += 1
+                        affected_pids.add(pid)
+                        if not args.dry_run:
+                            snap_time = datetime.now(VN_TZ).replace(tzinfo=None)
+                            cur.execute(
+                                """
+                                UPDATE product_offers
+                                SET price = %s, original_price = %s, in_stock = %s,
+                                    last_synced_at = %s, last_sync_note = %s, updated_at = %s
+                                WHERE id = %s
+                                """,
+                                (new_price, resolved_orig, fetched.in_stock, snap_time, fetched.note, snap_time, oid),
+                            )
+
+                    if idx % 25 == 0 or idx == len(offer_targets):
+                        if not args.dry_run:
+                            conn.commit()
+                        logger.info("Offers progress %d/%d: scraped=%d updated=%d unchanged=%d failed=%d", idx, len(offer_targets), scraped, updated, unchanged, failed)
+                    if args.delay > 0 and idx < len(offer_targets):
+                        time.sleep(args.delay)
+
+                deactivated_offers = 0
+                if not args.no_auto_deactivate and discontinued_offers:
+                    within_safety = len(offer_targets) < 5 or (len(discontinued_offers) / len(offer_targets)) <= 0.30
+                    if within_safety:
+                        snap_time = datetime.now(VN_TZ).replace(tzinfo=None)
+                        for oid, pid, rname, reason in discontinued_offers:
+                            affected_pids.add(pid)
+                            if not args.dry_run:
+                                cur.execute(
+                                    "UPDATE product_offers SET is_active = FALSE, in_stock = FALSE, last_synced_at = %s, last_sync_note = %s, updated_at = %s WHERE id = %s AND is_active = TRUE",
+                                    (snap_time, reason[:255], snap_time, oid),
+                                )
+                            deactivated_offers += 1
+
+                # Recompute best active price onto canonical products
+                deactivated_products = 0
+                if not args.dry_run and affected_pids:
+                    snap_time = datetime.now(VN_TZ).replace(tzinfo=None)
+                    for pid in sorted(affected_pids):
+                        cur.execute(
+                            """
+                            SELECT price, original_price, product_url, retailer_name, in_stock
+                            FROM product_offers
+                            WHERE product_id = %s AND is_active = TRUE
+                            ORDER BY in_stock DESC, price ASC
+                            LIMIT 1
+                            """,
+                            (pid,),
+                        )
+                        best = cur.fetchone()
+                        if best is None:
+                            cur.execute("UPDATE products SET is_active = FALSE, updated_at = %s WHERE id = %s AND is_active = TRUE", (snap_time, pid))
+                            if cur.rowcount > 0:
+                                deactivated_products += 1
+                        else:
+                            b_price, b_orig, b_url, b_rname, _ = best
+                            b_orig_norm = normalize_original_price(b_price, b_orig)
+                            cur.execute(
+                                """
+                                UPDATE products
+                                SET price = %s, original_price = %s, product_url = %s, price_updated_at = %s, is_active = TRUE
+                                WHERE id = %s
+                                """,
+                                (b_price, b_orig_norm, b_url, snap_time, pid),
+                            )
+                            cur.execute(
+                                """
+                                INSERT INTO product_price_history
+                                    (product_id, recorded_date, price, original_price, source, note, recorded_at)
+                                VALUES (%s, %s, %s, %s, 'AUTO_SYNC', %s, %s)
+                                ON CONFLICT (product_id, recorded_date) DO UPDATE
+                                SET price = EXCLUDED.price, original_price = EXCLUDED.original_price,
+                                    source = EXCLUDED.source, note = EXCLUDED.note, recorded_at = EXCLUDED.recorded_at
+                                """,
+                                (pid, today_vn, b_price, b_orig_norm, f"Giá tốt nhất ({b_rname})"[:255], snap_time),
+                            )
+                    conn.commit()
+
+                elapsed = time.monotonic() - started
+                logger.info(
+                    "Finished offer sync in %.1fs: offers=%d scraped=%d updated=%d unchanged=%d discounted=%d skipped=%d failed=%d disc_offers=%d deact_products=%d",
+                    elapsed, len(offer_targets), scraped, updated, unchanged, discounted, skipped_anomaly, failed, deactivated_offers, deactivated_products,
+                )
+                return 0 if scraped > 0 or not offer_targets else 1
 
             cur.execute(
                 """

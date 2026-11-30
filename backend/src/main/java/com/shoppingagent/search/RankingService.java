@@ -6,6 +6,7 @@ import com.shoppingagent.search.dto.RankedProduct;
 import com.shoppingagent.shared.entity.Product;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -33,6 +34,9 @@ public class RankingService {
 
     private final ProductRepository productRepository;
     private final com.shoppingagent.product.ProductImageRepository productImageRepository;
+
+    @Autowired(required = false)
+    private com.shoppingagent.product.ProductOfferService productOfferService;
 
     // Trọng số mặc định (override bởi DB nếu có)
     private static final double DEFAULT_W_RATING   = 0.20;
@@ -97,6 +101,10 @@ public class RankingService {
             log.warn("[Ranking] Failed to batch load product images: {}", e.getMessage());
         }
 
+        Map<Long, Integer> offerCountMap = productOfferService != null
+                ? productOfferService.getActiveOfferCountMap(productIds)
+                : Collections.emptyMap();
+
         // ── Tính score cho từng sản phẩm ─────────────────────────────────────
         List<RankedProduct> ranked = products.stream()
                 .map(p -> {
@@ -128,6 +136,8 @@ public class RankingService {
                                  + wSpec   * specMatch;
 
                     String primaryImageUrl = imageMap.get(p.getId());
+                    Integer offerCnt = offerCountMap.get(p.getId());
+                    int resolvedOfferCount = offerCnt != null ? offerCnt : (p.getProductUrl() != null && !p.getProductUrl().isBlank() ? 1 : 0);
 
                     return RankedProduct.builder()
                             .productId(p.getId())
@@ -141,6 +151,7 @@ public class RankingService {
                             .reviewCount(p.getReviewCount())
                             .productUrl(p.getProductUrl())
                             .primaryImageUrl(primaryImageUrl)
+                            .offerCount(resolvedOfferCount)
                             .specs(p.getSpecs())
                             .score(Math.round(score * 10000.0) / 10000.0)
                             .specMatchScore(Math.round(specMatch * 10000.0) / 10000.0)

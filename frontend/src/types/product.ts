@@ -1,3 +1,31 @@
+export interface ProductOfferDTO {
+  id: number;
+  productId: number;
+  retailerCode: string;
+  retailerName: string;
+  productUrl: string;
+  retailerSku?: string | null;
+  price: number;
+  originalPrice?: number | null;
+  discountPercent?: number | null;
+  inStock: boolean;
+  isActive: boolean;
+  lastSyncedAt?: string | null;
+  lastSyncNote?: string | null;
+  bestPrice: boolean;
+}
+
+export interface ProductOfferRequest {
+  retailerCode?: string;
+  retailerName?: string;
+  productUrl: string;
+  retailerSku?: string | null;
+  price: number;
+  originalPrice?: number | null;
+  inStock?: boolean;
+  isActive?: boolean;
+}
+
 export interface ProductDetailDTO {
   id: number;
   categoryCode: string;
@@ -15,6 +43,8 @@ export interface ProductDetailDTO {
   reviewCount?: number;
   specs?: Record<string, any>;
   imageUrls?: string[];
+  offerCount?: number;
+  offers?: ProductOfferDTO[];
 }
 
 export interface PriceHistoryPointDTO {

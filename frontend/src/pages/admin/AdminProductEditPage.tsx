@@ -2,10 +2,18 @@ import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { AdminNav } from '../../components/admin/AdminNav';
 import { apiClient } from '../../api/client';
-import { getCategoriesList } from '../../api/adminApi';
+import {
+  getCategoriesList,
+  getProductOffers,
+  createProductOffer,
+  updateProductOffer,
+  deleteProductOffer,
+} from '../../api/adminApi';
 import type { CategoryOption } from '../../types/admin';
-import type { ProductDetailDTO } from '../../types/product';
-import { Package, Save, ArrowLeft, Plus, Trash2, CheckCircle2, Code, Image as ImageIcon, AlertCircle, UploadCloud, X } from 'lucide-react';
+import type { ProductDetailDTO, ProductOfferDTO } from '../../types/product';
+import { formatVnDateTime } from '../../utils/dateFormat';
+import { getSafeExternalUrl } from '../../utils/urlSecurity';
+import { Package, Save, ArrowLeft, Plus, Trash2, CheckCircle2, Code, Image as ImageIcon, AlertCircle, UploadCloud, X, Store, ExternalLink } from 'lucide-react';
 
 const DEFAULT_CATEGORIES: CategoryOption[] = [
   {
@@ -92,6 +100,13 @@ export const AdminProductEditPage: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [success, setSuccess] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [offers, setOffers] = useState<ProductOfferDTO[]>([]);
+  const [offerActionLoading, setOfferActionLoading] = useState(false);
+  const [offerMessage, setOfferMessage] = useState<string | null>(null);
+  const [newOfferUrl, setNewOfferUrl] = useState('');
+  const [newOfferPrice, setNewOfferPrice] = useState('');
+  const [newOfferOriginalPrice, setNewOfferOriginalPrice] = useState('');
+  const [newOfferInStock, setNewOfferInStock] = useState(true);
 
   useEffect(() => {
     getCategoriesList()
@@ -135,6 +150,10 @@ export const AdminProductEditPage: React.FC = () => {
               }))
             );
           }
+          setOffers(p.offers || []);
+          getProductOffers(Number(id))
+            .then((list) => setOffers(list || []))
+            .catch(() => {});
         })
         .catch((err) => {
           console.error('Failed to load product:', err);
@@ -841,6 +860,266 @@ export const AdminProductEditPage: React.FC = () => {
           </button>
         </div>
       </form>
+
+      {isEdit && id && (
+        <section className="brutal-card p-6 bg-warm-surface space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-warm-text/15 pb-3">
+            <div className="flex items-center gap-2">
+              <Store className="w-4 h-4 text-warm-primary-text" />
+              <h2 className="font-black text-warm-text text-sm sm:text-base">
+                Quản Lý Nơi Bán &amp; So Sánh Giá (Offers)
+              </h2>
+            </div>
+            <span className="px-2.5 py-1 rounded-full bg-indigo-100 text-indigo-900 border border-indigo-300 text-xs font-black">
+              {offers.length} nguồn bán
+            </span>
+          </div>
+
+          {offerMessage && (
+            <div className="px-3.5 py-2 rounded-xl border-2 border-warm-text bg-amber-50 text-amber-950 text-xs font-bold">
+              {offerMessage}
+            </div>
+          )}
+
+          {offers.length === 0 ? (
+            <p className="text-xs font-semibold text-warm-muted">
+              Chưa có offer riêng biệt trong bảng nơi bán. Thêm URL nơi bán bên dưới để tự động theo dõi &amp; chọn giá tốt nhất.
+            </p>
+          ) : (
+            <div className="space-y-2.5">
+              {offers.map((offer) => {
+                const safeUrl = getSafeExternalUrl(offer.productUrl);
+                return (
+                  <div
+                    key={offer.id}
+                    className={`p-3.5 rounded-xl border-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                      offer.bestPrice
+                        ? 'border-emerald-500 bg-emerald-50/40'
+                        : 'border-warm-text/20 bg-warm-bg'
+                    }`}
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="px-2 py-0.5 rounded bg-warm-surface border border-warm-text text-[10px] font-black uppercase">
+                          {offer.retailerName}
+                        </span>
+                        {offer.bestPrice && (
+                          <span className="px-2 py-0.5 rounded bg-emerald-500 text-white text-[10px] font-black">
+                            Giá tốt nhất
+                          </span>
+                        )}
+                        <span
+                          className={`px-2 py-0.5 rounded border text-[10px] font-bold ${
+                            offer.inStock
+                              ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                              : 'bg-stone-100 text-stone-600 border-stone-300'
+                          }`}
+                        >
+                          {offer.inStock ? 'Còn hàng' : 'Hết hàng'}
+                        </span>
+                        {!offer.isActive && (
+                          <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-300 text-[10px] font-bold">
+                            Đang tắt
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] font-mono text-warm-muted truncate max-w-md" title={offer.productUrl}>
+                        {offer.productUrl}
+                      </div>
+                      {offer.lastSyncedAt && (
+                        <div className="text-[10px] text-warm-muted">
+                          Đồng bộ: {formatVnDateTime(offer.lastSyncedAt, { shortDateTime: true })}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <div className="text-right mr-1">
+                        <div className="font-mono font-black text-sm text-amber-800">
+                          {new Intl.NumberFormat('vi-VN').format(offer.price)} đ
+                        </div>
+                        {offer.originalPrice && offer.originalPrice > offer.price && (
+                          <div className="font-mono text-[11px] text-warm-muted line-through">
+                            {new Intl.NumberFormat('vi-VN').format(offer.originalPrice)} đ
+                          </div>
+                        )}
+                      </div>
+
+                      {safeUrl && (
+                        <a
+                          href={safeUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="p-1.5 rounded-lg border border-warm-text bg-white hover:bg-warm-secondary text-warm-text"
+                          title="Mở link nơi bán"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={offerActionLoading}
+                        onClick={async () => {
+                          setOfferActionLoading(true);
+                          setOfferMessage(null);
+                          try {
+                            await updateProductOffer(Number(id), offer.id, {
+                              retailerCode: offer.retailerCode,
+                              retailerName: offer.retailerName,
+                              productUrl: offer.productUrl,
+                              retailerSku: offer.retailerSku,
+                              price: offer.price,
+                              originalPrice: offer.originalPrice,
+                              inStock: !offer.inStock,
+                              isActive: offer.isActive,
+                            });
+                            const [freshOffers, freshProdRes] = await Promise.all([
+                              getProductOffers(Number(id)),
+                              apiClient.get<ProductDetailDTO>(`/products/${id}`),
+                            ]);
+                            setOffers(freshOffers);
+                            setPrice(freshProdRes.data.price || 0);
+                            setOriginalPrice(freshProdRes.data.originalPrice ? String(freshProdRes.data.originalPrice) : '');
+                            setProductUrl(freshProdRes.data.productUrl || '');
+                            setIsActive(freshProdRes.data.isActive !== false);
+                            setOfferMessage('Đã cập nhật trạng thái tồn kho nơi bán.');
+                          } catch (err: any) {
+                            setOfferMessage(err?.response?.data?.message || 'Không thể cập nhật offer.');
+                          } finally {
+                            setOfferActionLoading(false);
+                          }
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg border border-warm-text bg-white hover:bg-amber-100 text-[11px] font-bold cursor-pointer"
+                      >
+                        {offer.inStock ? 'Đặt hết hàng' : 'Đặt còn hàng'}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={offerActionLoading}
+                        onClick={async () => {
+                          if (!window.confirm(`Xóa nơi bán "${offer.retailerName}" khỏi sản phẩm này?`)) return;
+                          setOfferActionLoading(true);
+                          setOfferMessage(null);
+                          try {
+                            await deleteProductOffer(Number(id), offer.id);
+                            const [freshOffers, freshProdRes] = await Promise.all([
+                              getProductOffers(Number(id)),
+                              apiClient.get<ProductDetailDTO>(`/products/${id}`),
+                            ]);
+                            setOffers(freshOffers);
+                            setPrice(freshProdRes.data.price || 0);
+                            setOriginalPrice(freshProdRes.data.originalPrice ? String(freshProdRes.data.originalPrice) : '');
+                            setProductUrl(freshProdRes.data.productUrl || '');
+                            setIsActive(freshProdRes.data.isActive !== false);
+                            setOfferMessage('Đã xóa nơi bán và tính lại giá tốt nhất.');
+                          } catch (err: any) {
+                            setOfferMessage(err?.response?.data?.message || 'Không thể xóa offer.');
+                          } finally {
+                            setOfferActionLoading(false);
+                          }
+                        }}
+                        className="p-1.5 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-700 cursor-pointer"
+                        title="Xóa nơi bán"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Add New Retailer Offer Form */}
+          <div className="pt-3 border-t border-warm-text/15 space-y-2.5">
+            <h3 className="text-xs font-extrabold uppercase tracking-wider text-warm-muted">
+              + Thêm nơi bán mới
+            </h3>
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+              <input
+                type="url"
+                value={newOfferUrl}
+                onChange={(e) => setNewOfferUrl(e.target.value)}
+                placeholder="URL nơi bán (https://cellphones.com.vn/... hoặc https://fptshop.com.vn/...)"
+                className="md:col-span-6 px-3 py-2 rounded-xl border-2 border-warm-text bg-warm-bg text-xs font-semibold focus:outline-none"
+              />
+              <input
+                type="number"
+                min="1000"
+                value={newOfferPrice}
+                onChange={(e) => setNewOfferPrice(e.target.value)}
+                placeholder="Giá bán (VNĐ)"
+                className="md:col-span-2 px-3 py-2 rounded-xl border-2 border-warm-text bg-warm-bg font-mono text-xs font-bold focus:outline-none"
+              />
+              <input
+                type="number"
+                min="0"
+                value={newOfferOriginalPrice}
+                onChange={(e) => setNewOfferOriginalPrice(e.target.value)}
+                placeholder="Giá gốc (tuỳ chọn)"
+                className="md:col-span-2 px-3 py-2 rounded-xl border-2 border-warm-text bg-warm-bg font-mono text-xs font-bold focus:outline-none"
+              />
+              <label className="md:col-span-2 flex items-center gap-2 px-3 py-2 rounded-xl border-2 border-warm-text bg-warm-bg text-xs font-bold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={newOfferInStock}
+                  onChange={(e) => setNewOfferInStock(e.target.checked)}
+                  className="w-4 h-4 accent-warm-primary"
+                />
+                <span>Còn hàng</span>
+              </label>
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                disabled={offerActionLoading || !newOfferUrl.trim() || !newOfferPrice}
+                onClick={async () => {
+                  const pNum = Number(newOfferPrice);
+                  if (!newOfferUrl.trim() || !Number.isFinite(pNum) || pNum <= 0) {
+                    setOfferMessage('Vui lòng nhập URL hợp lệ và giá bán > 0.');
+                    return;
+                  }
+                  const origNum = newOfferOriginalPrice.trim() ? Number(newOfferOriginalPrice) : null;
+                  setOfferActionLoading(true);
+                  setOfferMessage(null);
+                  try {
+                    await createProductOffer(Number(id), {
+                      productUrl: newOfferUrl.trim(),
+                      price: pNum,
+                      originalPrice: origNum && origNum > pNum ? origNum : null,
+                      inStock: newOfferInStock,
+                      isActive: true,
+                    });
+                    const [freshOffers, freshProdRes] = await Promise.all([
+                      getProductOffers(Number(id)),
+                      apiClient.get<ProductDetailDTO>(`/products/${id}`),
+                    ]);
+                    setOffers(freshOffers);
+                    setPrice(freshProdRes.data.price || 0);
+                    setOriginalPrice(freshProdRes.data.originalPrice ? String(freshProdRes.data.originalPrice) : '');
+                    setProductUrl(freshProdRes.data.productUrl || '');
+                    setIsActive(freshProdRes.data.isActive !== false);
+                    setNewOfferUrl('');
+                    setNewOfferPrice('');
+                    setNewOfferOriginalPrice('');
+                    setOfferMessage('Đã thêm nơi bán mới và cập nhật giá tốt nhất cho sản phẩm.');
+                  } catch (err: any) {
+                    setOfferMessage(err?.response?.data?.message || 'Không thể thêm nơi bán mới.');
+                  } finally {
+                    setOfferActionLoading(false);
+                  }
+                }}
+                className="px-4 py-2 rounded-xl bg-warm-secondary hover:bg-amber-300 border-2 border-warm-text text-warm-text font-black text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{offerActionLoading ? 'Đang xử lý...' : 'Thêm nơi bán'}</span>
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
     </div>
   );
 };

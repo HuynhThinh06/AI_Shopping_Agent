@@ -724,6 +724,11 @@ export const CategoryPage: React.FC = () => {
                               </span>
                             </>
                           )}
+                          {(p.offerCount ?? 0) > 1 && (
+                            <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 border border-indigo-300 text-[10px] font-black font-sans">
+                              So sánh {p.offerCount} nơi bán
+                            </span>
+                          )}
                         </div>
 
                         {/* Specs Tags */}

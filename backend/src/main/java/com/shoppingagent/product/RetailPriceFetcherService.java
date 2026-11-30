@@ -32,7 +32,13 @@ import java.util.zip.GZIPInputStream;
 @Service
 public class RetailPriceFetcherService {
 
-    public record FetchedRetailPrice(Long price, Long originalPrice, String note) {}
+    public record FetchedRetailPrice(Long price, Long originalPrice, String note, boolean inStock) {
+        public FetchedRetailPrice(Long price, Long originalPrice, String note) {
+            this(price, originalPrice, note, true);
+        }
+    }
+
+    public record RetailerInfo(String code, String name) {}
 
     public record FetchAttempt(
             FetchedRetailPrice data,
@@ -52,7 +58,9 @@ public class RetailPriceFetcherService {
     private static final Set<String> ALLOWED_DOMAINS = Set.of(
             "thegioididong.com",
             "dienmayxanh.com",
-            "topzone.vn"
+            "topzone.vn",
+            "cellphones.com.vn",
+            "fptshop.com.vn"
     );
 
     private static final String USER_AGENT =
@@ -80,8 +88,13 @@ public class RetailPriceFetcherService {
     );
 
     private static final Pattern LEGACY_OLD_PATTERN = Pattern.compile(
-            "class=[\"'][^\"']*(?:box-price-old|old-price)[^\"']*[\"'][^>]*>(.*?)</",
+            "class=[\"'][^\"']*(?:box-price-old|old-price|product__price--through|line-through)[^\"']*[\"'][^>]*>(.*?)</",
             Pattern.CASE_INSENSITIVE | Pattern.DOTALL
+    );
+
+    private static final Pattern JSON_ORIG_PRICE_PATTERN = Pattern.compile(
+            "\\\\?\"(?:originalPrice|marketPrice|oldPrice|listPrice|priceOld)\\\\?\"\\s*:\\s*(\\d{6,10})",
+            Pattern.CASE_INSENSITIVE
     );
 
     private static final Pattern CODE_PARAM_PATTERN = Pattern.compile("[?&]code=([^&#]+)");
@@ -96,6 +109,10 @@ public class RetailPriceFetcherService {
     );
     private static final Pattern INSTOCK_JSONLD_PATTERN = Pattern.compile(
             "\"availability\"\\s*:\\s*\"https?://schema\\.org/InStock\"",
+            Pattern.CASE_INSENSITIVE
+    );
+    private static final Pattern OUT_OF_STOCK_JSONLD_PATTERN = Pattern.compile(
+            "\"availability\"\\s*:\\s*\"https?://schema\\.org/OutOfStock\"",
             Pattern.CASE_INSENSITIVE
     );
 
@@ -166,6 +183,35 @@ public class RetailPriceFetcherService {
         }
 
         return builder.build();
+    }
+
+    public static RetailerInfo detectRetailer(String rawUrl) {
+        if (rawUrl == null || rawUrl.isBlank()) {
+            return new RetailerInfo("OTHER", "Hệ thống bán lẻ");
+        }
+        try {
+            String host = URI.create(rawUrl.trim()).getHost();
+            String lower = host != null ? host.toLowerCase(Locale.ROOT) : "";
+            if (lower.contains("thegioididong.com")) {
+                return new RetailerInfo("TGDD", "Thế Giới Di Động");
+            }
+            if (lower.contains("dienmayxanh.com")) {
+                return new RetailerInfo("DMX", "Điện Máy XANH");
+            }
+            if (lower.contains("topzone.vn")) {
+                return new RetailerInfo("TOPZONE", "TopZone");
+            }
+            if (lower.contains("cellphones.com.vn")) {
+                return new RetailerInfo("CELLPHONES", "CellphoneS");
+            }
+            if (lower.contains("fptshop.com.vn")) {
+                return new RetailerInfo("FPTSHOP", "FPT Shop");
+            }
+            String clean = lower.replaceFirst("^www\\.", "");
+            return new RetailerInfo("OTHER", clean.isBlank() ? "Hệ thống bán lẻ" : clean);
+        } catch (Exception ex) {
+            return new RetailerInfo("OTHER", "Hệ thống bán lẻ");
+        }
     }
 
     public static boolean isAllowedRetailUrl(String rawUrl) {
@@ -298,15 +344,29 @@ public class RetailPriceFetcherService {
                 originalPrice = legacyOld;
             }
         }
+        if (originalPrice == null) {
+            Matcher jm = JSON_ORIG_PRICE_PATTERN.matcher(html);
+            while (jm.find()) {
+                Long candidate = parseVndDigits(jm.group(1));
+                if (candidate != null && candidate > currentPrice && candidate <= Math.round(currentPrice * 2.5)) {
+                    originalPrice = candidate;
+                    break;
+                }
+            }
+        }
+
+        boolean inStock = !OUT_OF_STOCK_JSONLD_PATTERN.matcher(html).find()
+                || INSTOCK_JSONLD_PATTERN.matcher(html).find();
 
         Long normalizedOriginal = PriceHistoryService.normalizeOriginalPrice(currentPrice, originalPrice);
         Integer discountPct = PriceHistoryService.computeDiscountPercent(currentPrice, normalizedOriginal);
-        String host = extractHostLabel(sourceUrl);
+        RetailerInfo retailer = detectRetailer(sourceUrl);
+        String label = "OTHER".equals(retailer.code()) ? extractHostLabel(sourceUrl) : retailer.name();
         String note = discountPct != null
-                ? String.format("Đồng bộ tự động (%s, giảm %d%%)", host, discountPct)
-                : String.format("Đồng bộ tự động (%s)", host);
+                ? String.format("Đồng bộ tự động (%s, giảm %d%%)", label, discountPct)
+                : String.format("Đồng bộ tự động (%s)", label);
 
-        return Optional.of(new FetchedRetailPrice(currentPrice, normalizedOriginal, note));
+        return Optional.of(new FetchedRetailPrice(currentPrice, normalizedOriginal, note, inStock));
     }
 
     private Long extractPriceFromJsonLd(String html, String sourceUrl) {

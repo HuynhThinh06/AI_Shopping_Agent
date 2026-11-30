@@ -4,10 +4,14 @@ import com.shoppingagent.admin.dto.*;
 import com.shoppingagent.audit.AuditLogDTO;
 import com.shoppingagent.audit.AuditLogService;
 import com.shoppingagent.product.DailyPriceAutoSyncService;
+import com.shoppingagent.product.ProductOfferService;
 import com.shoppingagent.product.dto.AutoPriceSyncStatusDTO;
+import com.shoppingagent.product.dto.ProductOfferDTO;
+import com.shoppingagent.product.dto.ProductOfferRequest;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -31,6 +35,9 @@ public class AdminController {
     private final ProductExcelService productExcelService;
     private final AuditLogService auditLogService;
     private final DailyPriceAutoSyncService dailyPriceAutoSyncService;
+
+    @Autowired(required = false)
+    private ProductOfferService productOfferService;
 
     // ── 1. Thống kê hệ thống & Dashboard ────────────────────────────────────
 
@@ -246,6 +253,40 @@ public class AdminController {
     public ResponseEntity<AutoPriceSyncStatusDTO> triggerAutoPriceSync(
             @RequestParam(required = false) Integer limit) {
         return ResponseEntity.ok(dailyPriceAutoSyncService.triggerManualSyncAsync(limit));
+    }
+
+    // ── 7b. Quản lý Nơi bán & So sánh giá Đa sàn (Multi-Retailer Offers) ────
+
+    @GetMapping("/products/{productId}/offers")
+    @Operation(summary = "Lấy danh sách các nơi bán của một sản phẩm (kể cả đã ẩn)")
+    public ResponseEntity<java.util.List<ProductOfferDTO>> getProductOffers(@PathVariable Long productId) {
+        return ResponseEntity.ok(productOfferService.getOffersForProduct(productId, true));
+    }
+
+    @PostMapping("/products/{productId}/offers")
+    @Operation(summary = "Thêm nơi bán mới cho sản phẩm và tự động cập nhật giá tốt nhất")
+    public ResponseEntity<ProductOfferDTO> createProductOffer(
+            @PathVariable Long productId,
+            @RequestBody ProductOfferRequest request) {
+        return ResponseEntity.ok(productOfferService.createOffer(productId, request));
+    }
+
+    @PutMapping("/products/{productId}/offers/{offerId}")
+    @Operation(summary = "Cập nhật thông tin một nơi bán của sản phẩm")
+    public ResponseEntity<ProductOfferDTO> updateProductOffer(
+            @PathVariable Long productId,
+            @PathVariable Long offerId,
+            @RequestBody ProductOfferRequest request) {
+        return ResponseEntity.ok(productOfferService.updateOffer(productId, offerId, request));
+    }
+
+    @DeleteMapping("/products/{productId}/offers/{offerId}")
+    @Operation(summary = "Xóa một nơi bán khỏi sản phẩm và tính lại giá tốt nhất")
+    public ResponseEntity<Void> deleteProductOffer(
+            @PathVariable Long productId,
+            @PathVariable Long offerId) {
+        productOfferService.deleteOffer(productId, offerId);
+        return ResponseEntity.noContent().build();
     }
 
     // ── 8. Nhật ký thao tác Quản trị viên (Audit Logs) ──────────────────────

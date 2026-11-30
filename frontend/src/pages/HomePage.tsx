@@ -310,11 +310,22 @@ export const HomePage: React.FC = () => {
 
                     {/* Price */}
                     <div>
-                      <div className="text-[11px] font-bold text-warm-muted flex items-center gap-1.5">
-                        <span>{p.originalPrice && p.originalPrice > p.price ? 'Giá ưu đãi hôm nay:' : 'Giá bán hiện tại:'}</span>
+                      <div className="text-[11px] font-bold text-warm-muted flex flex-wrap items-center gap-1.5">
+                        <span>
+                          {(p.offerCount ?? 0) > 1
+                            ? `Giá tốt nhất (${p.offerCount} nơi bán):`
+                            : p.originalPrice && p.originalPrice > p.price
+                            ? 'Giá ưu đãi hôm nay:'
+                            : 'Giá bán hiện tại:'}
+                        </span>
                         {p.originalPrice && p.originalPrice > p.price && (
                           <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-300 text-[10px] font-black">
                             -{p.discountPercent || Math.round(((p.originalPrice - p.price) / p.originalPrice) * 100)}%
+                          </span>
+                        )}
+                        {(p.offerCount ?? 0) > 1 && (
+                          <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 border border-indigo-300 text-[10px] font-black">
+                            So sánh {p.offerCount} nơi bán
                           </span>
                         )}
                       </div>

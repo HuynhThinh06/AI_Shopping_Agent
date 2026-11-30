@@ -347,6 +347,25 @@ export const ProductDetailPage: React.FC = () => {
 
   const isPhone = (product.categoryCode || '').toLowerCase().includes('phone');
   const vendorInfo = getVendorProvenance(product);
+  const retailerOffers = (product.offers || []).filter((o) => o.isActive !== false);
+  const activeOfferPrices = retailerOffers.filter((o) => o.inStock && o.price > 0).map((o) => o.price);
+  const minOfferPrice = activeOfferPrices.length > 0 ? Math.min(...activeOfferPrices) : product.price;
+  const maxOfferPrice = activeOfferPrices.length > 0 ? Math.max(...activeOfferPrices) : product.price;
+  const offerSpread = maxOfferPrice - minOfferPrice;
+
+  const getRetailerBadgeStyle = (code?: string) => {
+    const c = (code || '').toUpperCase();
+    if (c === 'TGDD' || c === 'DMX' || c === 'TOPZONE') {
+      return 'bg-amber-100 text-amber-950 border-amber-400';
+    }
+    if (c === 'CELLPHONES') {
+      return 'bg-rose-100 text-rose-900 border-rose-400';
+    }
+    if (c === 'FPTSHOP') {
+      return 'bg-indigo-100 text-indigo-900 border-indigo-400';
+    }
+    return 'bg-warm-surface text-warm-text border-warm-border';
+  };
   const specs = (typeof product.specs === 'object' && product.specs) || {};
 
   // Quick specs calculation
@@ -619,7 +638,9 @@ export const ProductDetailPage: React.FC = () => {
             <div>
               <div className="text-xs text-warm-muted font-bold flex flex-wrap items-center gap-2">
                 <span>
-                  {product.originalPrice && product.originalPrice > product.price
+                  {retailerOffers.length >= 2
+                    ? `Giá tốt nhất từ ${retailerOffers.length} nơi bán:`
+                    : product.originalPrice && product.originalPrice > product.price
                     ? 'Giá khuyến mãi hôm nay:'
                     : 'Giá bán hiện tại:'}
                 </span>
@@ -700,32 +721,138 @@ export const ProductDetailPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Source Provenance Referral Card */}
-          <div className="p-3.5 rounded-xl border-2 border-warm-border bg-warm-subtle flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-            <div>
-              <span className="text-[11px] font-extrabold text-warm-muted uppercase tracking-wider block">
-                Nguồn đối soát &amp; phân phối:
-              </span>
-              <div className="font-black text-warm-text mt-0.5 flex items-center gap-1.5">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                <span>{vendorInfo.name}</span>
+          {/* Multi-Retailer Price Comparison Matrix */}
+          <div className="p-4 rounded-xl border-2 border-warm-border bg-warm-subtle space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <span className="text-[11px] font-extrabold text-warm-muted uppercase tracking-wider block">
+                  So Sánh Giá Tại Các Hệ Thống Bán Lẻ
+                </span>
+                <p className="text-[11px] font-bold text-warm-text mt-0.5">
+                  {retailerOffers.length >= 2
+                    ? offerSpread > 0
+                      ? `Đang đối soát ${retailerOffers.length} nơi bán • Chênh lệch đến ${formatVnd(offerSpread)}`
+                      : `Đang đối soát ${retailerOffers.length} hệ thống bán lẻ chính hãng`
+                    : vendorInfo.name}
+                </p>
               </div>
+              {retailerOffers.length >= 2 && offerSpread > 0 && (
+                <span className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-900 border border-emerald-400 text-[10px] font-black">
+                  Tiết kiệm tối đa {formatVnd(offerSpread)}
+                </span>
+              )}
             </div>
 
-            {(() => {
-              const safeProductUrl = getSafeExternalUrl(product.productUrl);
-              return safeProductUrl ? (
-                <a
-                  href={safeProductUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="brutal-btn px-3 py-1.5 text-xs font-bold shadow-brutal-xs flex items-center justify-center gap-1 self-start sm:self-auto"
-                >
-                  <span>Xem tại {vendorInfo.badge}</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
-              ) : null;
-            })()}
+            {retailerOffers.length > 0 ? (
+              <div className="space-y-2">
+                {retailerOffers.map((offer) => {
+                  const safeUrl = getSafeExternalUrl(offer.productUrl);
+                  const discount =
+                    offer.discountPercent ||
+                    (offer.originalPrice && offer.originalPrice > offer.price
+                      ? Math.round(((offer.originalPrice - offer.price) / offer.originalPrice) * 100)
+                      : null);
+                  return (
+                    <div
+                      key={offer.id || offer.productUrl}
+                      className={`p-3 rounded-xl border-2 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 transition-all ${
+                        offer.bestPrice
+                          ? 'border-emerald-500 ring-1 ring-emerald-200 shadow-brutal-xs'
+                          : 'border-warm-border'
+                      }`}
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`px-2 py-0.5 rounded-md border text-[10px] font-black uppercase ${getRetailerBadgeStyle(
+                              offer.retailerCode
+                            )}`}
+                          >
+                            {offer.retailerName}
+                          </span>
+                          {offer.bestPrice && (
+                            <span className="px-2 py-0.5 rounded-md bg-emerald-500 text-white text-[10px] font-black">
+                              Giá tốt nhất
+                            </span>
+                          )}
+                          <span
+                            className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${
+                              offer.inStock
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                                : 'bg-stone-100 text-stone-600 border-stone-300'
+                            }`}
+                          >
+                            {offer.inStock ? 'Còn hàng' : 'Tạm hết hàng'}
+                          </span>
+                        </div>
+                        {offer.lastSyncedAt && (
+                          <div className="text-[10px] text-warm-muted font-medium">
+                            Đồng bộ: {formatVnDateTime(offer.lastSyncedAt, { shortDateTime: true })}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between sm:justify-end gap-3 shrink-0">
+                        <div className="text-left sm:text-right">
+                          <div className="flex items-baseline gap-1.5 sm:justify-end">
+                            <span
+                              className={`text-sm font-black font-mono ${
+                                offer.bestPrice ? 'text-emerald-700' : 'text-amber-700'
+                              }`}
+                            >
+                              {formatVnd(offer.price)}
+                            </span>
+                            {discount && discount > 0 && (
+                              <span className="px-1 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-300 text-[10px] font-black">
+                                -{discount}%
+                              </span>
+                            )}
+                          </div>
+                          {offer.originalPrice && offer.originalPrice > offer.price && (
+                            <div className="text-[11px] font-bold font-mono text-warm-muted line-through">
+                              {formatVnd(offer.originalPrice)}
+                            </div>
+                          )}
+                        </div>
+
+                        {safeUrl && (
+                          <a
+                            href={safeUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="brutal-btn px-3 py-1.5 text-xs font-bold shadow-brutal-xs inline-flex items-center gap-1 whitespace-nowrap"
+                          >
+                            <span>Đến nơi bán</span>
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
+                <div className="font-black text-warm-text flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                  <span>{vendorInfo.name}</span>
+                </div>
+                {(() => {
+                  const safeProductUrl = getSafeExternalUrl(product.productUrl);
+                  return safeProductUrl ? (
+                    <a
+                      href={safeProductUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="brutal-btn px-3 py-1.5 text-xs font-bold shadow-brutal-xs flex items-center justify-center gap-1 self-start sm:self-auto"
+                    >
+                      <span>Xem tại {vendorInfo.badge}</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  ) : null;
+                })()}
+              </div>
+            )}
           </div>
 
           {/* Category-Aware Quick Specs Highlights Matrix */}

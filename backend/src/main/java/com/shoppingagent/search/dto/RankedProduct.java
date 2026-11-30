@@ -23,6 +23,7 @@ public class RankedProduct {
     private Integer reviewCount;
     private String productUrl;
     private String primaryImageUrl;
+    private Integer offerCount;
     private Map<String, Object> specs;
 
     /** Điểm tổng hợp Weighted Score [0.0 – 1.0] */
