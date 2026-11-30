@@ -92,7 +92,7 @@ class RetailPriceFetcherServiceTest {
         assertThat(defaultRes).isPresent();
         assertThat(defaultRes.get().price()).isEqualTo(20_990_000L);
         assertThat(defaultRes.get().originalPrice()).isEqualTo(21_990_000L);
-        assertThat(defaultRes.get().note()).contains("thegioididong.com");
+        assertThat(defaultRes.get().note()).contains("Thế Giới Di Động");
 
         // Variant matching by ?code=
         var variantRes = fetcher.extractPriceFromHtml(html, "https://www.thegioididong.com/dtdd/iphone-15?code=0131491009999");
@@ -318,5 +318,69 @@ class RetailPriceFetcherServiceTest {
         AutoPriceSyncStatusDTO status = syncService.executeSync("MANUAL", 200);
         verify(priceHistoryService, never()).deactivateDiscontinuedProducts(any());
         assertThat(status.getRecentWarnings()).anyMatch(w -> w.contains("ngưỡng an toàn 30%"));
+    }
+
+    @Test
+    @DisplayName("Đa nơi bán: Whitelist & nhận diện CellphoneS / FPT Shop + phân tích OutOfStock")
+    void shouldSupportCellphoneSAndFptShopRetailers() {
+        assertThat(RetailPriceFetcherService.isAllowedRetailUrl("https://cellphones.com.vn/iphone-16-pro-max.html")).isTrue();
+        assertThat(RetailPriceFetcherService.isAllowedRetailUrl("https://fptshop.com.vn/dien-thoai/iphone-16-pro-max")).isTrue();
+        assertThat(RetailPriceFetcherService.isAllowedRetailUrl("https://evil-cellphones.com.vn/fake")).isFalse();
+
+        assertThat(RetailPriceFetcherService.detectRetailer("https://www.thegioididong.com/dtdd/abc").code()).isEqualTo("TGDD");
+        assertThat(RetailPriceFetcherService.detectRetailer("https://www.dienmayxanh.com/laptop/abc").code()).isEqualTo("DMX");
+        assertThat(RetailPriceFetcherService.detectRetailer("https://www.topzone.vn/iphone/abc").code()).isEqualTo("TOPZONE");
+        assertThat(RetailPriceFetcherService.detectRetailer("https://cellphones.com.vn/iphone-16.html").code()).isEqualTo("CELLPHONES");
+        assertThat(RetailPriceFetcherService.detectRetailer("https://fptshop.com.vn/dien-thoai/iphone-16").code()).isEqualTo("FPTSHOP");
+        assertThat(RetailPriceFetcherService.detectRetailer("https://unknown.example.com/p").code()).isEqualTo("OTHER");
+
+        String cpsOutOfStockHtml = """
+                <html><head>
+                <script type="application/ld+json">
+                {
+                  "@context": "https://schema.org",
+                  "@type": "Product",
+                  "name": "Điện thoại iPhone 16 Pro Max 256GB",
+                  "offers": {
+                    "@type": "Offer",
+                    "price": "29990000",
+                    "availability": "https://schema.org/OutOfStock"
+                  }
+                }
+                </script>
+                </head><body>
+                <p class="product__price--through">34.990.000₫</p>
+                </body></html>
+                """;
+        RetailPriceFetcherService fetcher = new RetailPriceFetcherService(new ObjectMapper(), 15);
+        var cpsRes = fetcher.extractPriceFromHtml(cpsOutOfStockHtml, "https://cellphones.com.vn/iphone-16-pro-max.html");
+        assertThat(cpsRes).isPresent();
+        assertThat(cpsRes.get().price()).isEqualTo(29_990_000L);
+        assertThat(cpsRes.get().originalPrice()).isEqualTo(34_990_000L);
+        assertThat(cpsRes.get().inStock()).isFalse();
+
+        String fptInStockHtml = """
+                <html><head>
+                <script type="application/ld+json">
+                {
+                  "@context": "https://schema.org/",
+                  "@type": "Product",
+                  "name": "Acer Aspire Lite 14",
+                  "offers": {
+                    "@type": "Offer",
+                    "price": 18090000,
+                    "availability": "https://schema.org/InStock"
+                  }
+                }
+                </script>
+                </head><body>
+                <script>self.__next_f.push([1,"\\"originalPrice\\":19990000"])</script>
+                </body></html>
+                """;
+        var fptRes = fetcher.extractPriceFromHtml(fptInStockHtml, "https://fptshop.com.vn/may-tinh-xach-tay/acer-aspire-lite-14");
+        assertThat(fptRes).isPresent();
+        assertThat(fptRes.get().price()).isEqualTo(18_090_000L);
+        assertThat(fptRes.get().originalPrice()).isEqualTo(19_990_000L);
+        assertThat(fptRes.get().inStock()).isTrue();
     }
 }
