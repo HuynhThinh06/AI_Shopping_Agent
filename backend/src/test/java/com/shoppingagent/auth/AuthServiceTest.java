@@ -474,4 +474,50 @@ class AuthServiceTest {
         verify(emailVerificationRepository, times(1)).save(verification);
         verify(emailService, times(1)).sendOtpEmail(eq("otp_user@example.com"), anyString(), anyString());
     }
+
+    @Test
+    @DisplayName("RTR Grace Window (10s): Request refresh đồng thời với token vừa rotate trả lại response cũ, không revoke phiên")
+    void shouldServeRecentlyRotatedTokenWithinGraceWindow() {
+        User user = User.builder()
+                .id(7)
+                .username("concurrent_user")
+                .email("concurrent@example.com")
+                .role("user")
+                .isActive(true)
+                .build();
+
+        UserSession activeSession = UserSession.builder()
+                .id(77L)
+                .user(user)
+                .tokenHash("hash-raw-1")
+                .isRevoked(false)
+                .expiresAt(LocalDateTime.now().plusDays(7))
+                .build();
+
+        when(jwtTokenProvider.hashToken("raw-refresh-1")).thenReturn("hash-raw-1");
+        when(userSessionRepository.findByTokenHash("hash-raw-1")).thenReturn(Optional.of(activeSession));
+        when(jwtTokenProvider.generateToken(user)).thenReturn("rotated-jwt-token");
+        when(jwtTokenProvider.generateRefreshToken()).thenReturn("rotated-refresh-2");
+        when(jwtTokenProvider.hashToken("rotated-refresh-2")).thenReturn("hash-rotated-2");
+        when(jwtTokenProvider.getJwtExpirationMs()).thenReturn(900000L);
+
+        AuthResponse first = authService.refreshToken("raw-refresh-1", null);
+        // Lần gọi thứ 2 gần như đồng thời (trong 10s grace window) vẫn dùng raw-refresh-1
+        AuthResponse concurrentSecond = authService.refreshToken("raw-refresh-1", null);
+
+        assertThat(first.getAccessToken()).isEqualTo("rotated-jwt-token");
+        assertThat(concurrentSecond).isSameAs(first);
+        verify(userSessionRepository, never()).revokeAllByUserId(any());
+        // Session cũ chỉ query findByTokenHash đúng 1 lần (lần 2 hit grace window cache)
+        verify(userSessionRepository, times(1)).findByTokenHash("hash-raw-1");
+    }
+
+    @Test
+    @DisplayName("RefreshToken rỗng hoặc null ném SecurityException (401)")
+    void shouldThrowSecurityExceptionWhenRefreshTokenIsBlank() {
+        assertThatThrownBy(() -> authService.refreshToken("   ", null))
+                .isInstanceOf(SecurityException.class);
+        assertThatThrownBy(() -> authService.refreshToken(null, null))
+                .isInstanceOf(SecurityException.class);
+    }
 }

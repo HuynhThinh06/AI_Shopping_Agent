@@ -44,6 +44,16 @@ public class ClientIpResolver {
         }
 
         if (trustForwardedHeaders && isTrustedProxy(remoteAddr)) {
+            String vercelXff = request.getHeader("X-Vercel-Forwarded-For");
+            if (vercelXff != null && !vercelXff.isBlank()) {
+                for (String part : vercelXff.split(",")) {
+                    String candidate = normalizeIp(part);
+                    if (candidate != null && !isTrustedProxy(candidate)) {
+                        return truncateIp(candidate);
+                    }
+                }
+            }
+
             String xff = request.getHeader("X-Forwarded-For");
             if (xff != null && !xff.isBlank()) {
                 String[] parts = xff.split(",");

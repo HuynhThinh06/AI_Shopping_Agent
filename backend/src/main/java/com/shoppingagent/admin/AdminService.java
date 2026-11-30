@@ -206,7 +206,9 @@ public class AdminService {
         Page<Review> page;
         if ("spam".equalsIgnoreCase(filter)) {
             page = reviewRepository.findByIsSpamTrue(pageable);
-        } else if ("pending".equalsIgnoreCase(filter)) {
+        } else if ("pending".equalsIgnoreCase(filter)
+                || "hidden".equalsIgnoreCase(filter)
+                || "inactive".equalsIgnoreCase(filter)) {
             page = reviewRepository.findByIsActiveFalse(pageable);
         } else {
             page = reviewRepository.findAllByOrderByCreatedAtDesc(pageable);
@@ -230,7 +232,7 @@ public class AdminService {
     }
 
     @Transactional
-    @CacheEvict(value = {"adminSystemStats", "adminDashboardStats"}, allEntries = true)
+    @CacheEvict(value = {"adminSystemStats", "adminDashboardStats", "productDetails", "featuredProducts"}, allEntries = true)
     public AdminReviewDTO toggleReviewSpam(Long reviewId) {
         Review review = reviewRepository.findById(reviewId)
                 .orElseThrow(() -> new IllegalArgumentException("Không tìm thấy review ID: " + reviewId));
@@ -259,7 +261,7 @@ public class AdminService {
     }
 
     @Transactional
-    @CacheEvict(value = {"adminSystemStats", "adminDashboardStats"}, allEntries = true)
+    @CacheEvict(value = {"adminSystemStats", "adminDashboardStats", "productDetails", "featuredProducts"}, allEntries = true)
     public AdminReviewDTO approveReview(Long reviewId) {
         Review review = reviewRepository.findById(reviewId)
                 .orElseThrow(() -> new IllegalArgumentException("Không tìm thấy review ID: " + reviewId));
@@ -285,7 +287,7 @@ public class AdminService {
     }
 
     @Transactional
-    @CacheEvict(value = {"adminSystemStats", "adminDashboardStats"}, allEntries = true)
+    @CacheEvict(value = {"adminSystemStats", "adminDashboardStats", "productDetails", "featuredProducts"}, allEntries = true)
     public void deleteReview(Long reviewId) {
         Review review = reviewRepository.findById(reviewId)
                 .orElseThrow(() -> new IllegalArgumentException("Không tìm thấy review ID: " + reviewId));
@@ -307,7 +309,7 @@ public class AdminService {
     }
 
     @Transactional
-    @CacheEvict(value = {"adminSystemStats", "adminDashboardStats"}, allEntries = true)
+    @CacheEvict(value = {"adminSystemStats", "adminDashboardStats", "productDetails", "featuredProducts"}, allEntries = true)
     public BulkActionResultDTO bulkModerateReviews(BulkActionRequest req) {
         if (req == null || req.getIds() == null || req.getIds().isEmpty()) {
             throw new IllegalArgumentException("Danh sách ID đánh giá không được để trống");
@@ -462,8 +464,10 @@ public class AdminService {
         long activeCount = reviewRepository.countByProductIdAndIsActiveTrue(product.getId());
         Double avg = reviewRepository.calculateAvgRating(product.getId());
         product.setReviewCount((int) activeCount);
-        if (avg != null) {
+        if (activeCount > 0 && avg != null) {
             product.setAvgRating(BigDecimal.valueOf(avg).setScale(2, RoundingMode.HALF_UP));
+        } else {
+            product.setAvgRating(null);
         }
         productRepository.save(product);
     }
@@ -610,11 +614,18 @@ public class AdminService {
 
     @Transactional(readOnly = true)
     public Page<LlmLogResponseDTO> getLlmLogs(Pageable pageable, String requestType, String status) {
+        String cleanType = (requestType != null && !requestType.isBlank() && !"ALL".equalsIgnoreCase(requestType))
+                ? requestType.trim() : null;
+        String cleanStatus = (status != null && !status.isBlank() && !"ALL".equalsIgnoreCase(status))
+                ? status.trim() : null;
+
         Page<LlmRequestLog> page;
-        if (requestType != null && !requestType.isBlank()) {
-            page = llmLogRepository.findByRequestType(requestType, pageable);
-        } else if (status != null && !status.isBlank()) {
-            page = llmLogRepository.findByStatus(status, pageable);
+        if (cleanType != null && cleanStatus != null) {
+            page = llmLogRepository.findByRequestTypeAndStatus(cleanType, cleanStatus, pageable);
+        } else if (cleanType != null) {
+            page = llmLogRepository.findByRequestType(cleanType, pageable);
+        } else if (cleanStatus != null) {
+            page = llmLogRepository.findByStatus(cleanStatus, pageable);
         } else {
             page = llmLogRepository.findAllByOrderByCreatedAtDesc(pageable);
         }
@@ -1084,7 +1095,7 @@ public class AdminService {
             llm AS (
                 SELECT created_at::date AS d,
                        COUNT(*) AS llm_calls,
-                       COUNT(*) FILTER (WHERE LOWER(status) <> 'success') AS llm_failed,
+                       COUNT(*) FILTER (WHERE LOWER(status) = 'failed') AS llm_failed,
                        COALESCE(ROUND(AVG(latency_ms)), 0) AS avg_latency_ms,
                        COALESCE(SUM(tokens_used), 0) AS tokens
                 FROM llm_request_logs

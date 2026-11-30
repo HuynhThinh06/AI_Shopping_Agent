@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { AdminNav } from '../../components/admin/AdminNav';
 import { apiClient } from '../../api/client';
+import { formatVnDateTime } from '../../utils/dateFormat';
 import type { AdminUserDTO } from '../../types/admin';
 import type { PageResponse } from '../../types/review';
 import { Users, Search, Shield, ShieldAlert, CheckCircle2, Lock, Unlock, Trash2, Database, AlertCircle } from 'lucide-react';
@@ -135,15 +136,17 @@ export const AdminUsersPage: React.FC = () => {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleSeedUsers}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-warm-bg hover:bg-warm-secondary text-warm-text font-black text-xs border-2 border-warm-text shadow-brutal-xs transition-all hover:-translate-y-0.5 cursor-pointer whitespace-nowrap"
-          title="Tạo sẵn các tài khoản demo (Admin, Reviewer, User thông thường)"
-        >
-          <Database className="w-4 h-4 text-warm-primary" />
-          <span>Nạp Dữ Liệu Tài Khoản Mẫu</span>
-        </button>
+        {import.meta.env.DEV && (
+          <button
+            type="button"
+            onClick={handleSeedUsers}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-warm-bg hover:bg-warm-secondary text-warm-text font-black text-xs border-2 border-warm-text shadow-brutal-xs transition-all hover:-translate-y-0.5 cursor-pointer whitespace-nowrap"
+            title="Tạo sẵn các tài khoản demo (Admin, Reviewer, User thông thường)"
+          >
+            <Database className="w-4 h-4 text-warm-primary" />
+            <span>Nạp Dữ Liệu Tài Khoản Mẫu</span>
+          </button>
+        )}
       </div>
 
       {/* Feedback banner */}
@@ -198,13 +201,13 @@ export const AdminUsersPage: React.FC = () => {
           <table className="w-full text-left text-xs">
             <thead className="bg-warm-bg border-b-2 border-warm-text text-warm-text font-black uppercase text-[10px] tracking-wider">
               <tr>
-                <th className="py-3 px-3">ID / Tên đăng nhập</th>
-                <th className="py-3 px-3">Tên hiển thị</th>
-                <th className="py-3 px-3">Email</th>
-                <th className="py-3 px-3">Vai trò</th>
-                <th className="py-3 px-3">Trạng thái</th>
-                <th className="py-3 px-3">Thời gian tạo</th>
-                <th className="py-3 px-3 text-right">Hành động quản trị</th>
+                <th className="py-3 px-2.5">ID / Tên đăng nhập</th>
+                <th className="py-3 px-2.5 hidden sm:table-cell">Tên hiển thị</th>
+                <th className="py-3 px-2.5 hidden md:table-cell">Email</th>
+                <th className="py-3 px-2.5">Vai trò</th>
+                <th className="py-3 px-2.5">Trạng thái</th>
+                <th className="py-3 px-2.5 hidden lg:table-cell">Thời gian tạo</th>
+                <th className="py-3 px-2.5 text-right">Hành động quản trị</th>
               </tr>
             </thead>
             <tbody className="divide-y-2 divide-warm-border-subtle font-medium">
@@ -217,7 +220,7 @@ export const AdminUsersPage: React.FC = () => {
               ) : users.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="py-8 text-center text-warm-muted">
-                    Chưa có tài khoản người dùng nào. Bạn có thể bấm nút &quot;Nạp Dữ Liệu Tài Khoản Mẫu&quot; ở trên để tạo sẵn tài khoản!
+                    Chưa có tài khoản người dùng nào phù hợp bộ lọc.
                   </td>
                 </tr>
               ) : (
@@ -227,16 +230,16 @@ export const AdminUsersPage: React.FC = () => {
 
                   return (
                     <tr key={u.id} className="hover:bg-warm-bg/70 transition-colors">
-                      <td className="py-3.5 px-3">
+                      <td className="py-3.5 px-2.5">
                         <div className="font-mono font-bold text-warm-text">
                           #{u.id} <span className="text-warm-primary-text font-black">@{u.username}</span>
                         </div>
                       </td>
-                      <td className="py-3.5 px-3">
+                      <td className="py-3.5 px-2.5 hidden sm:table-cell">
                         <div className="font-bold text-warm-text">{u.displayName || '(Chưa đặt)'}</div>
                       </td>
-                      <td className="py-3.5 px-3 font-mono text-[11px] text-warm-muted">{u.email}</td>
-                      <td className="py-3.5 px-3 whitespace-nowrap">
+                      <td className="py-3.5 px-2.5 font-mono text-[11px] text-warm-muted hidden md:table-cell">{u.email}</td>
+                      <td className="py-3.5 px-2.5 whitespace-nowrap">
                         {isAdmin ? (
                           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black bg-rose-100 border border-rose-300 text-rose-800">
                             <Shield className="w-3 h-3 text-rose-600" />
@@ -248,7 +251,7 @@ export const AdminUsersPage: React.FC = () => {
                           </span>
                         )}
                       </td>
-                      <td className="py-3.5 px-3 whitespace-nowrap">
+                      <td className="py-3.5 px-2.5 whitespace-nowrap">
                         {u.isActive ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
                             <CheckCircle2 className="w-3 h-3 text-emerald-600" />
@@ -261,10 +264,10 @@ export const AdminUsersPage: React.FC = () => {
                           </span>
                         )}
                       </td>
-                      <td className="py-3.5 px-3 font-mono text-[10px] text-warm-muted whitespace-nowrap">
-                        {u.createdAt ? new Date(u.createdAt).toLocaleDateString('vi-VN') : '—'}
+                      <td className="py-3.5 px-2.5 font-mono text-[10px] text-warm-muted whitespace-nowrap hidden lg:table-cell">
+                        {u.createdAt ? formatVnDateTime(u.createdAt, { dateOnly: true }) : '—'}
                       </td>
-                      <td className="py-3.5 px-3 text-right">
+                      <td className="py-3.5 px-2.5 text-right">
                         <div className="flex items-center justify-end gap-1.5">
                           <button
                             type="button"

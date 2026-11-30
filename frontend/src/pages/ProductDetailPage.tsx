@@ -1,9 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, Link, useLocation, useNavigate } from 'react-router-dom';
+import { apiClient } from '../api/client';
 import { productApi } from '../api/productApi';
 import { reviewApi } from '../api/reviewApi';
 import type { ProductDetailDTO } from '../types/product';
-import type { SummaryDTO, ReviewResponseDTO, ReviewCreateRequest } from '../types/review';
+import type { PageResponse, SummaryDTO, ReviewResponseDTO, ReviewCreateRequest } from '../types/review';
+import { formatCategoryLabel, formatRatingDisplay, formatSpecLabel, formatSpecValue } from '../utils/specFormatter';
+import { formatVnDateTime } from '../utils/dateFormat';
 import {
   getAuthUser,
   addUserReview,
@@ -131,17 +134,40 @@ export const ProductDetailPage: React.FC = () => {
         setActiveImage('');
       }
 
-      // Load related products
+      // Load related products cùng ngành hàng và cùng phân khúc giá (±35%, mở rộng ±60% nếu thiếu)
       try {
-        const featured = await productApi.getFeaturedProducts(8);
-        const related = (featured || [])
-          .filter((p) => p.id !== productId && p.categoryCode === prodData.categoryCode)
-          .slice(0, 3);
-        setRelatedProducts(
-          related.length > 0
-            ? related
-            : (featured || []).filter((p) => p.id !== productId).slice(0, 3)
-        );
+        const minBand = Math.max(0, Math.round(prodData.price * 0.65));
+        const maxBand = Math.round(prodData.price * 1.35);
+        const relRes = await apiClient.get<PageResponse<ProductDetailDTO>>('/products', {
+          params: {
+            categoryCode: prodData.categoryCode,
+            minPrice: minBand,
+            maxPrice: maxBand,
+            page: 0,
+            size: 16,
+          },
+        });
+        let candidates = (relRes.data?.content || []).filter((p) => p.id !== productId);
+        if (candidates.length < 3) {
+          const wideRes = await apiClient.get<PageResponse<ProductDetailDTO>>('/products', {
+            params: {
+              categoryCode: prodData.categoryCode,
+              minPrice: Math.max(0, Math.round(prodData.price * 0.40)),
+              maxPrice: Math.round(prodData.price * 1.60),
+              page: 0,
+              size: 16,
+            },
+          });
+          candidates = (wideRes.data?.content || []).filter((p) => p.id !== productId);
+        }
+        if (candidates.length === 0) {
+          const sameCatRes = await apiClient.get<PageResponse<ProductDetailDTO>>('/products', {
+            params: { categoryCode: prodData.categoryCode, page: 0, size: 12 },
+          });
+          candidates = (sameCatRes.data?.content || []).filter((p) => p.id !== productId);
+        }
+        candidates.sort((a, b) => Math.abs(a.price - prodData.price) - Math.abs(b.price - prodData.price));
+        setRelatedProducts(candidates.slice(0, 3));
       } catch (e) {
         console.warn('Lỗi tải gợi ý liên quan:', e);
       }
@@ -277,37 +303,24 @@ export const ProductDetailPage: React.FC = () => {
     };
   };
 
-  // Handle Ask AI submit
-  const handleAskAiSubmit = (qText: string) => {
-    if (!qText.trim() || !product) return;
+  // Handle Ask AI submit via real Gemini endpoint
+  const handleAskAiSubmit = async (qText: string) => {
+    const cleanQ = qText.trim();
+    if (!cleanQ || !product) return;
     setAiThinking(true);
     setAiAnswer(null);
 
-    setTimeout(() => {
-      const qLower = qText.toLowerCase();
-      let ans = '';
-      const specs = (typeof product.specs === 'object' && product.specs) || {};
-
-      if (qLower.includes('game') || qLower.includes('chơi')) {
-        const vga = specs.vga || specs.gpu || '';
-        if (vga.toLowerCase().includes('rtx') || vga.toLowerCase().includes('gtx')) {
-          ans = `Sản phẩm được trang bị card đồ họa ${vga}, đủ sức cân tốt các tựa game Esport (LOL, FO4, Valorant) ở mức khung hình cao và chiến ổn định các game AAA đồ họa nặng ở thiết lập phù hợp.`;
-        } else {
-          ans = `Máy sử dụng GPU tích hợp (${vga || 'đồ họa Onboard'}), tối ưu cho các tác vụ làm việc, học tập, văn phòng và chơi tốt các game nhẹ như LOL, Đấu Trường Chân Lý.`;
-        }
-      } else if (qLower.includes('pin') || qLower.includes('thời lượng')) {
-        const b = specs.battery || 'tiêu chuẩn';
-        ans = `Dung lượng pin thực tế ${b} cho phép đáp ứng khoảng 6 - 8 tiếng với các tác vụ văn phòng cơ bản như lướt web, soạn thảo văn bản và xem video ở độ sáng trung bình.`;
-      } else if (qLower.includes('đồ họa') || qLower.includes('lập trình') || qLower.includes('code')) {
-        const ram = specs.ram || '8';
-        ans = `Với cấu hình vi xử lý ${specs.cpu || 'mạnh mẽ'} và RAM ${ram}GB, máy xử lý mượt mà việc chạy Docker, biên dịch mã nguồn, mở nhiều tab trình duyệt và chỉnh sửa ảnh Photoshop/Canva mượt mà.`;
-      } else {
-        ans = `Dựa trên phân tích thông số kỹ thuật của ${product.name}, sản phẩm hoàn toàn đáp ứng tốt nhu cầu của bạn trong phân khúc giá ${formatVnd(product.price)}. Điểm đánh giá trung bình từ người dùng thực tế đạt ${product.avgRating ? Number(product.avgRating).toFixed(1) : '5.0'}/5 sao.`;
-      }
-
-      setAiAnswer(ans);
+    try {
+      const res = await productApi.askAi(product.id, cleanQ);
+      setAiAnswer(res.answer || 'Chưa nhận được phản hồi từ trợ lý AI.');
+    } catch (err: any) {
+      const msg =
+        err?.response?.data?.message ||
+        'Không thể kết nối Google Gemini lúc này. Vui lòng thử lại sau ít giây.';
+      setAiAnswer(msg);
+    } finally {
       setAiThinking(false);
-    }, 600);
+    }
   };
 
   if (loadingProduct) {
@@ -449,8 +462,8 @@ export const ProductDetailPage: React.FC = () => {
         { key: 'resolution', label: 'Độ phân giải màn hình' },
         { key: 'refresh_rate', label: 'Tần số quét màn hình', format: (v: any) => String(v).includes('Hz') ? v : `${v} Hz` },
         { key: 'panel', label: 'Công nghệ màn hình' },
-        { key: 'rear_camera', label: 'Camera sau' },
-        { key: 'front_camera', label: 'Camera trước' },
+        { key: 'rear_camera', label: 'Camera sau', format: (v: any) => formatSpecValue('rear_camera', v, 'phone') },
+        { key: 'front_camera', label: 'Camera trước', format: (v: any) => formatSpecValue('front_camera', v, 'phone') },
       ],
     },
     {
@@ -464,9 +477,22 @@ export const ProductDetailPage: React.FC = () => {
     },
   ];
 
+  const categoryType = isPhone ? 'phone' : 'laptop';
   const specGroups = isPhone ? phoneGroups : laptopGroups;
   const renderedKeys = new Set<string>();
-  const categoryType = isPhone ? 'phone' : 'laptop';
+  const effectiveReviewCount = product.reviewCount ?? reviews.length ?? 0;
+  const productRatingDisplay = formatRatingDisplay(product.avgRating, effectiveReviewCount);
+  const askAiSuggestions = isPhone
+    ? [
+        'Camera máy này chụp đêm và quay video 4K có ổn không?',
+        'Thời lượng pin và tốc độ sạc dùng hỗn hợp cả ngày thế nào?',
+        'Chipset này chơi game Liên Quân, Genshin Impact có mượt không?',
+      ]
+    : [
+        'Máy này chơi game eSports hay đồ họa nặng ổn không?',
+        'Thời lượng pin thực tế dùng văn phòng được mấy tiếng?',
+        'Cấu hình này lập trình, chạy Docker và chỉnh sửa ảnh mượt không?',
+      ];
   const brandCategoryUrl = product.brand
     ? `/category?type=${categoryType}&brand=${encodeURIComponent(product.brand.trim())}`
     : `/category?type=${categoryType}`;
@@ -558,8 +584,8 @@ export const ProductDetailPage: React.FC = () => {
             <span className="px-3 py-1 rounded-lg border-2 border-warm-border bg-amber-200 text-amber-950 text-xs font-black uppercase tracking-wider shadow-brutal-xs">
               {product.brand ? `${product.brand.toUpperCase()} CHÍNH HÃNG` : 'CHÍNH HÃNG 100%'}
             </span>
-            <span className="px-2.5 py-0.5 rounded-lg border border-warm-border bg-sky-100 text-sky-900 text-xs font-bold uppercase">
-              {product.categoryCode}
+            <span className="px-2.5 py-0.5 rounded-lg border border-warm-border bg-sky-100 text-sky-900 text-xs font-bold">
+              {formatCategoryLabel(product.categoryCode)}
             </span>
             {product.sku && (
               <span className="text-[11px] text-warm-muted font-mono font-bold">
@@ -581,11 +607,11 @@ export const ProductDetailPage: React.FC = () => {
 
           <div className="flex items-center gap-3 text-xs font-bold text-warm-muted">
             <div className="flex items-center gap-1 text-amber-600">
-              <Star className="w-4 h-4 fill-current" />
-              <span>{product.avgRating ? Number(product.avgRating).toFixed(1) : '5.0'}</span>
+              <Star className={`w-4 h-4 ${productRatingDisplay.hasRating ? 'fill-current' : 'text-warm-muted'}`} />
+              <span>{productRatingDisplay.hasRating ? productRatingDisplay.text : 'Chưa có đánh giá'}</span>
             </div>
             <span>•</span>
-            <span>{product.reviewCount || reviews.length || 0} bài đánh giá xác thực từ người dùng</span>
+            <span>{effectiveReviewCount} bài đánh giá xác thực từ người dùng</span>
           </div>
 
           {/* Promotional & List Pricing Block */}
@@ -630,51 +656,45 @@ export const ProductDetailPage: React.FC = () => {
                 )}
                 {product.priceUpdatedAt && (
                   <span className="text-warm-muted">
-                    Cập nhật giá: {new Date(product.priceUpdatedAt).toLocaleString('vi-VN', {
-                      day: '2-digit',
-                      month: '2-digit',
-                      year: 'numeric',
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    })}
+                    Cập nhật giá: {formatVnDateTime(product.priceUpdatedAt)}
                   </span>
                 )}
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={handleFavoriteToggle}
-                className={`px-3 py-2.5 rounded-xl border-2 transition-all flex items-center gap-1.5 text-xs font-black shadow-brutal-xs cursor-pointer ${
+                className={`px-3 py-2.5 rounded-xl border-2 transition-all flex items-center gap-1.5 text-xs font-black shadow-brutal-xs whitespace-nowrap shrink-0 cursor-pointer ${
                   isFav
                     ? 'bg-rose-100 border-rose-600 text-rose-800'
                     : 'bg-warm-surface border-warm-border text-warm-text hover:bg-rose-50'
                 }`}
               >
-                <Heart className={`w-4 h-4 ${isFav ? 'text-rose-600 fill-rose-600' : 'text-warm-muted'}`} />
+                <Heart className={`w-4 h-4 shrink-0 ${isFav ? 'text-rose-600 fill-rose-600' : 'text-warm-muted'}`} />
                 <span>{isFav ? 'Đã lưu' : 'Lưu'}</span>
               </button>
 
               <button
                 type="button"
                 onClick={handleCompareToggle}
-                className={`px-3 py-2.5 rounded-xl border-2 transition-all flex items-center gap-1.5 text-xs font-black shadow-brutal-xs cursor-pointer ${
+                className={`px-3 py-2.5 rounded-xl border-2 transition-all flex items-center gap-1.5 text-xs font-black shadow-brutal-xs whitespace-nowrap shrink-0 cursor-pointer ${
                   isComp
                     ? 'bg-amber-400 border-warm-border text-warm-text'
                     : 'bg-warm-surface border-warm-border text-warm-text hover:bg-warm-secondary'
                 }`}
               >
-                <Scale className="w-4 h-4 text-warm-text" />
+                <Scale className="w-4 h-4 shrink-0 text-warm-text" />
                 <span>{isComp ? '✓ Đang so sánh' : '+ So sánh'}</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setIsAskAiOpen(true)}
-                className="brutal-btn px-4 py-2.5 text-xs font-black shadow-brutal-xs flex items-center gap-1.5 cursor-pointer"
+                className="brutal-btn px-4 py-2.5 text-xs font-black shadow-brutal-xs flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <Sparkles className="w-3.5 h-3.5" />
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
                 <span>Hỏi AI</span>
               </button>
             </div>
@@ -751,7 +771,7 @@ export const ProductDetailPage: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2">
-            {summary && (
+            {summary && (effectiveReviewCount > 0 || Boolean(summary.pros) || Boolean(summary.cons)) && (
               <span
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border-2 border-warm-border text-xs font-black shadow-brutal-xs ${
                   summary.cached
@@ -790,7 +810,7 @@ export const ProductDetailPage: React.FC = () => {
             <Loader2 className="w-5 h-5 animate-spin text-amber-500" />
             <span>Đang tạo tóm tắt AI đa chiều...</span>
           </div>
-        ) : summary ? (
+        ) : summary && effectiveReviewCount > 0 ? (
           <div className="space-y-4">
             <div className="p-4 rounded-xl border border-warm-border bg-amber-50/70 text-xs sm:text-sm font-medium text-amber-950 leading-relaxed">
               {summary.summaryText}
@@ -815,6 +835,10 @@ export const ProductDetailPage: React.FC = () => {
               const prosList = parseProsCons(summary.pros);
               const consList = parseProsCons(summary.cons);
 
+              if (prosList.length === 0 && consList.length === 0) {
+                return null;
+              }
+
               return (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
                   {/* Pros */}
@@ -823,13 +847,13 @@ export const ProductDetailPage: React.FC = () => {
                       <CheckCircle2 className="w-4 h-4 text-emerald-600" />
                       <span>Ưu điểm nổi bật</span>
                     </div>
-                    <ul className="space-y-1 font-semibold text-emerald-950 pl-5 list-disc">
-                      {prosList.length > 0 ? (
-                        prosList.map((pro, i) => <li key={i}>{pro}</li>)
-                      ) : (
-                        <li>Hiệu năng mạnh mẽ và độ bền cao</li>
-                      )}
-                    </ul>
+                    {prosList.length > 0 ? (
+                      <ul className="space-y-1 font-semibold text-emerald-950 pl-5 list-disc">
+                        {prosList.map((pro, i) => <li key={i}>{pro}</li>)}
+                      </ul>
+                    ) : (
+                      <p className="font-medium text-emerald-900">Chưa có đủ ý kiến để tách ưu điểm cụ thể.</p>
+                    )}
                   </div>
 
                   {/* Cons */}
@@ -838,21 +862,21 @@ export const ProductDetailPage: React.FC = () => {
                       <AlertTriangle className="w-4 h-4 text-amber-600" />
                       <span>Điểm cần lưu ý</span>
                     </div>
-                    <ul className="space-y-1 font-semibold text-amber-950 pl-5 list-disc">
-                      {consList.length > 0 ? (
-                        consList.map((con, i) => <li key={i}>{con}</li>)
-                      ) : (
-                        <li>Giá thành tương xứng phân khúc cao cấp</li>
-                      )}
-                    </ul>
+                    {consList.length > 0 ? (
+                      <ul className="space-y-1 font-semibold text-amber-950 pl-5 list-disc">
+                        {consList.map((con, i) => <li key={i}>{con}</li>)}
+                      </ul>
+                    ) : (
+                      <p className="font-medium text-amber-900">Chưa ghi nhận phản hồi tiêu cực nổi bật.</p>
+                    )}
                   </div>
                 </div>
               );
             })()}
           </div>
         ) : (
-          <div className="py-6 text-center text-warm-muted text-xs font-semibold">
-            Chưa có tóm tắt AI cho sản phẩm này. Hãy bấm &quot;Làm mới tóm tắt&quot; để kích hoạt.
+          <div className="p-4 rounded-xl border border-dashed border-warm-border bg-warm-bg text-center text-warm-muted text-xs font-semibold">
+            {summary?.summaryText || 'Chưa có đánh giá nào từ người dùng để AI tổng hợp. Hãy là người đầu tiên chia sẻ trải nghiệm bên dưới!'}
           </div>
         )}
       </section>
@@ -925,12 +949,13 @@ export const ProductDetailPage: React.FC = () => {
                 {Object.keys(specs)
                   .filter((k) => !renderedKeys.has(k.toLowerCase()) && specs[k] !== null && specs[k] !== undefined && specs[k] !== '')
                   .map((k) => {
-                    const label = k.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase());
+                    const label = formatSpecLabel(k);
+                    const formattedVal = formatSpecValue(k, specs[k], product.categoryCode);
                     return (
                       <div key={k} className="flex justify-between py-1.5 border-b border-warm-border/10">
                         <span className="text-warm-muted font-medium">{label}</span>
                         <span className="font-bold text-warm-text text-right max-w-[60%] break-words">
-                          {String(specs[k])}
+                          {formattedVal}
                         </span>
                       </div>
                     );
@@ -959,16 +984,17 @@ export const ProductDetailPage: React.FC = () => {
               const itemSpecs = (typeof item.specs === 'object' && item.specs) || {};
               const sub = [
                 itemSpecs.cpu || itemSpecs.chipset || '',
-                itemSpecs.ram ? itemSpecs.ram + 'GB RAM' : '',
-                itemSpecs.storage ? (String(itemSpecs.storage).includes('GB') ? itemSpecs.storage : itemSpecs.storage + 'GB') : '',
+                itemSpecs.ram ? formatSpecValue('ram', itemSpecs.ram, item.categoryCode) + ' RAM' : '',
+                itemSpecs.storage ? formatSpecValue('storage', itemSpecs.storage, item.categoryCode) : '',
               ].filter(Boolean).join(' • ');
 
               const badges = [
-                { text: 'Top Hiệu Năng', cls: 'bg-amber-100 text-amber-900 border-amber-300' },
-                { text: 'Lựa Chọn Tốt', cls: 'bg-sky-100 text-sky-900 border-sky-300' },
-                { text: 'Giá Cạnh Tranh', cls: 'bg-emerald-100 text-emerald-900 border-emerald-300' },
+                { text: 'Cùng tầm giá', cls: 'bg-amber-100 text-amber-900 border-amber-300' },
+                { text: 'Đáng cân nhắc', cls: 'bg-sky-100 text-sky-900 border-sky-300' },
+                { text: 'Cùng phân khúc', cls: 'bg-emerald-100 text-emerald-900 border-emerald-300' },
               ];
               const badge = badges[idx % badges.length];
+              const relRating = formatRatingDisplay(item.avgRating, item.reviewCount);
 
               return (
                 <div key={item.id} className="brutal-card p-5 bg-warm-surface flex flex-col justify-between">
@@ -978,7 +1004,7 @@ export const ProductDetailPage: React.FC = () => {
                         {badge.text}
                       </span>
                       <span className="text-xs font-black text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
-                        ★ {item.avgRating ? Number(item.avgRating).toFixed(1) : '4.8'}
+                        {relRating.hasRating ? `★ ${relRating.text}` : 'Mới'}
                       </span>
                     </div>
 
@@ -1040,9 +1066,11 @@ export const ProductDetailPage: React.FC = () => {
 
           <div className="flex items-center gap-2">
             <span className="text-2xl font-black text-amber-500">
-              {product.avgRating ? Number(product.avgRating).toFixed(1) : '5.0'}
+              {productRatingDisplay.hasRating ? productRatingDisplay.text : '—'}
             </span>
-            <span className="text-xs font-bold text-warm-muted">/ 5 sao</span>
+            <span className="text-xs font-bold text-warm-muted">
+              {productRatingDisplay.hasRating ? '/ 5 sao' : 'Chưa có đánh giá'}
+            </span>
           </div>
         </div>
 
@@ -1058,6 +1086,7 @@ export const ProductDetailPage: React.FC = () => {
                   <button
                     key={star}
                     type="button"
+                    aria-label={`Chọn ${star} sao`}
                     onClick={() => setRating(star)}
                     className="p-1 text-amber-500 hover:scale-110 transition-transform cursor-pointer"
                   >
@@ -1148,7 +1177,7 @@ export const ProductDetailPage: React.FC = () => {
 
                 {rev.createdAt && (
                   <div className="text-[10px] text-warm-muted">
-                    {new Date(rev.createdAt).toLocaleDateString('vi-VN')}
+                    {formatVnDateTime(rev.createdAt, { dateOnly: true })}
                   </div>
                 )}
               </div>
@@ -1159,7 +1188,7 @@ export const ProductDetailPage: React.FC = () => {
 
       {/* 7. Interactive "Hỏi AI về sản phẩm" Modal */}
       {isAskAiOpen && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="brutal-card p-6 bg-warm-surface w-full max-w-lg space-y-4">
             <div className="flex items-center justify-between pb-3 border-b-2 border-warm-border/10">
               <h3 className="text-base font-extrabold text-warm-text flex items-center gap-2">
@@ -1168,6 +1197,7 @@ export const ProductDetailPage: React.FC = () => {
               </h3>
               <button
                 type="button"
+                aria-label="Đóng hộp thoại Hỏi AI"
                 onClick={() => setIsAskAiOpen(false)}
                 className="text-warm-muted hover:text-warm-text font-black text-sm p-1 cursor-pointer"
               >
@@ -1179,11 +1209,7 @@ export const ProductDetailPage: React.FC = () => {
             <div className="space-y-1.5 text-xs">
               <span className="font-bold text-warm-muted text-[11px] uppercase">Gợi ý câu hỏi nhanh:</span>
               <div className="flex flex-wrap gap-1.5">
-                {[
-                  'Máy này chơi game Genshin Impact hay LOL ổn không?',
-                  'Thời lượng pin thực tế dùng văn phòng được mấy tiếng?',
-                  'Cấu hình này làm đồ họa Photoshop và dựng video mượt không?',
-                ].map((chip, idx) => (
+                {askAiSuggestions.map((chip, idx) => (
                   <button
                     key={idx}
                     type="button"

@@ -1,5 +1,6 @@
 package com.shoppingagent.review;
 
+import com.shoppingagent.product.ProductNotFoundException;
 import com.shoppingagent.product.ProductRepository;
 import com.shoppingagent.review.dto.SummaryDTO;
 import com.shoppingagent.shared.entity.Product;
@@ -123,5 +124,15 @@ class SummarizerServiceTest {
 
         // Kiểm tra đã lưu cache mới vào Postgres
         verify(reviewSummaryRepository).save(any(ReviewSummary.class));
+    }
+
+    @Test
+    @DisplayName("Missing Product: Ném ProductNotFoundException (404) khi sản phẩm không tồn tại")
+    void shouldThrowProductNotFoundWhenProductDoesNotExist() {
+        when(productRepository.findById(999L)).thenReturn(Optional.empty());
+
+        assertThrows(ProductNotFoundException.class, () -> summarizerService.getSummary(999L));
+        verifyNoInteractions(llmClient);
+        verifyNoInteractions(reviewSummaryRepository);
     }
 }

@@ -15,6 +15,7 @@ import com.shoppingagent.review.ReviewRepository;
 import com.shoppingagent.review.ReviewSummaryRepository;
 import com.shoppingagent.search.SearchQueryRepository;
 import com.shoppingagent.shared.entity.Category;
+import com.shoppingagent.shared.entity.LlmRequestLog;
 import com.shoppingagent.shared.entity.Product;
 import com.shoppingagent.shared.entity.RankingWeight;
 import com.shoppingagent.shared.entity.Review;
@@ -357,5 +358,52 @@ class AdminServiceTest {
         assertThat(stats.getScalingGinIndexAvgMs()).isEqualTo(2.820);
         assertThat(stats.getScalingSpeedupRatio()).isGreaterThan(1.0);
         assertThat(stats.getLatencyBreakdown()).hasSize(4);
+    }
+
+    @Test
+    @DisplayName("deleteReview — Đặt avgRating = null khi sản phẩm chỉ còn 0 đánh giá active")
+    void shouldSetAvgRatingToNullWhenZeroActiveReviewsRemain() {
+        Product prod = Product.builder()
+                .id(55L)
+                .name("Test Laptop")
+                .avgRating(BigDecimal.valueOf(5.0))
+                .reviewCount(1)
+                .build();
+        Review rev = Review.builder()
+                .id(99L)
+                .product(prod)
+                .reviewerName("Tester")
+                .isActive(true)
+                .build();
+
+        when(reviewRepository.findById(99L)).thenReturn(Optional.of(rev));
+        when(reviewRepository.save(any(Review.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(reviewRepository.countByProductIdAndIsActiveTrue(55L)).thenReturn(0L);
+        when(reviewRepository.calculateAvgRating(55L)).thenReturn(null);
+
+        adminService.deleteReview(99L);
+
+        assertThat(prod.getReviewCount()).isZero();
+        assertThat(prod.getAvgRating()).isNull();
+        verify(productRepository).save(prod);
+    }
+
+    @Test
+    @DisplayName("getLlmLogs — Kết hợp đồng thời requestType và status qua findByRequestTypeAndStatus")
+    void shouldFilterLlmLogsByBothRequestTypeAndStatus() {
+        PageRequest pageable = PageRequest.of(0, 15);
+        LlmRequestLog logItem = LlmRequestLog.builder()
+                .id(12L)
+                .requestType("extract")
+                .status("failed")
+                .build();
+        when(llmLogRepository.findByRequestTypeAndStatus("extract", "failed", pageable))
+                .thenReturn(new PageImpl<>(List.of(logItem)));
+
+        var page = adminService.getLlmLogs(pageable, "extract", "failed");
+
+        assertThat(page.getContent()).hasSize(1);
+        assertThat(page.getContent().get(0).getStatus()).isEqualTo("failed");
+        verify(llmLogRepository).findByRequestTypeAndStatus("extract", "failed", pageable);
     }
 }

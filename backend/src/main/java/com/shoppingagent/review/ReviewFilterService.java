@@ -37,6 +37,11 @@ public class ReviewFilterService {
             Pattern.CASE_INSENSITIVE
     );
 
+    private static final Pattern XSS_HTML_PATTERN = Pattern.compile(
+            "<\\s*/?\\s*(script|img|svg|iframe|object|embed|style|link)\\b|on(error|load|click|mouseover)\\s*=|javascript:",
+            Pattern.CASE_INSENSITIVE
+    );
+
     /**
      * Từ khoá phản ánh trải nghiệm vận chuyển / shop — KHÔNG liên quan sản phẩm.
      * Nếu review chứa >= 2 từ khoá này → khả năng cao là spam giao hàng, loại bỏ.
@@ -86,9 +91,9 @@ public class ReviewFilterService {
         // Tiêu chí 4: Lặp ký tự bất thường ("aaaaaaa", "!!!!!!")
         if (hasExcessiveRepeat(trimmed)) return false;
 
-        // Tiêu chí 5: Chứa URL hoặc số điện thoại
-        if (URL_OR_PHONE_PATTERN.matcher(trimmed).find()) {
-            log.debug("[ReviewFilter] Lọc spam URL/phone: '{}'",
+        // Tiêu chí 5: Chứa URL, số điện thoại hoặc mã HTML/XSS nguy hiểm
+        if (URL_OR_PHONE_PATTERN.matcher(trimmed).find() || XSS_HTML_PATTERN.matcher(trimmed).find()) {
+            log.debug("[ReviewFilter] Lọc spam URL/phone/XSS: '{}'",
                     trimmed.substring(0, Math.min(60, trimmed.length())));
             return false;
         }

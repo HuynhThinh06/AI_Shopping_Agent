@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { getAuthUser, toggleCompareId, getCompareIds } from '../utils/storage';
+import { getAuthUser, getAuthToken, toggleCompareId, getCompareIds, type AuthUser } from '../utils/storage';
+import { formatCategoryLabel, formatRatingDisplay, formatSpecValue } from '../utils/specFormatter';
 import { productApi } from '../api/productApi';
 import { apiClient } from '../api/client';
 import type { ProductDetailDTO } from '../types/product';
@@ -33,6 +34,7 @@ interface CategoryItem {
   code: string;
   name: string;
   description?: string;
+  productCount?: number;
 }
 
 export const HomePage: React.FC = () => {
@@ -41,20 +43,24 @@ export const HomePage: React.FC = () => {
   const [categories, setCategories] = useState<CategoryItem[]>([]);
   const [loadingFeatured, setLoadingFeatured] = useState<boolean>(true);
   const [compares, setCompares] = useState<number[]>(() => getCompareIds());
+  const [user, setUser] = useState<AuthUser | null>(() => getAuthUser());
   const navigate = useNavigate();
-  const user = getAuthUser();
 
   useEffect(() => {
-    const handleCompareUpdate = () => {
+    const handleStorageUpdate = () => {
       setCompares(getCompareIds());
+      setUser(getAuthUser());
     };
-    window.addEventListener('compare-updated', handleCompareUpdate);
-    window.addEventListener('auth-updated', handleCompareUpdate);
+    window.addEventListener('compare-updated', handleStorageUpdate);
+    window.addEventListener('auth-updated', handleStorageUpdate);
     return () => {
-      window.removeEventListener('compare-updated', handleCompareUpdate);
-      window.removeEventListener('auth-updated', handleCompareUpdate);
+      window.removeEventListener('compare-updated', handleStorageUpdate);
+      window.removeEventListener('auth-updated', handleStorageUpdate);
     };
   }, []);
+
+  const laptopCategoryCount = categories.find((c) => c.code?.toLowerCase() === 'laptop')?.productCount;
+  const phoneCategoryCount = categories.find((c) => c.code?.toLowerCase() === 'phone')?.productCount;
 
   useEffect(() => {
     // 1. Tải danh sách sản phẩm nổi bật qua GET /api/products/featured
@@ -174,7 +180,7 @@ export const HomePage: React.FC = () => {
                 <Laptop className="w-7 h-7 text-amber-900" />
               </div>
               <span className="text-xs font-extrabold px-3 py-1 rounded-full border border-warm-border bg-warm-surface shadow-brutal-xs">
-                Trọng số: Spec 45% • Giá 35%
+                {laptopCategoryCount != null ? `${laptopCategoryCount} sản phẩm đang bán` : 'Phân tích Spec & Giá AI'}
               </span>
             </div>
             <h3 className="font-extrabold text-2xl text-warm-text mt-4">Laptop &amp; Máy tính xách tay</h3>
@@ -196,7 +202,7 @@ export const HomePage: React.FC = () => {
                 <Smartphone className="w-7 h-7 text-sky-900" />
               </div>
               <span className="text-xs font-extrabold px-3 py-1 rounded-full border border-warm-border bg-warm-surface shadow-brutal-xs">
-                Trọng số: Spec 40% • Giá 30%
+                {phoneCategoryCount != null ? `${phoneCategoryCount} sản phẩm đang bán` : 'Pin, Camera & Hiệu năng'}
               </span>
             </div>
             <h3 className="font-extrabold text-2xl text-warm-text mt-4">Điện Thoại Thông Minh</h3>
@@ -246,10 +252,12 @@ export const HomePage: React.FC = () => {
             {featuredProducts.map((p) => {
               const specs = p.specs || {};
               const cpu = specs.cpu || specs.chipset || specs.CPU || '';
-              const ram = specs.ram || specs.RAM ? `${specs.ram || specs.RAM}GB RAM` : '';
-              const storage = specs.storage ? `${specs.storage}GB` : '';
-              const screen = specs.screen_size ? `${specs.screen_size}"` : '';
+              const rawRam = specs.ram || specs.RAM;
+              const ram = rawRam ? `${formatSpecValue('ram', rawRam, p.categoryCode)} RAM` : '';
+              const storage = specs.storage ? formatSpecValue('storage', specs.storage, p.categoryCode) : '';
+              const screen = specs.screen_size ? formatSpecValue('screen_size', specs.screen_size, p.categoryCode) : '';
               const specSummary = [cpu, ram, storage, screen].filter(Boolean).join(' • ');
+              const ratingDisplay = formatRatingDisplay(p.avgRating, p.reviewCount);
 
               return (
                 <div
@@ -263,14 +271,14 @@ export const HomePage: React.FC = () => {
                         <span className="px-2.5 py-0.5 rounded-lg border border-warm-border bg-amber-100 text-amber-950 font-black text-[11px] uppercase">
                           {p.brand}
                         </span>
-                        <span className="px-2 py-0.5 rounded-lg border border-warm-border bg-sky-100 text-sky-950 font-bold text-[10px] uppercase">
-                          {p.categoryCode}
+                        <span className="px-2 py-0.5 rounded-lg border border-warm-border bg-sky-100 text-sky-950 font-bold text-[10px]">
+                          {formatCategoryLabel(p.categoryCode)}
                         </span>
                       </div>
 
                       <div className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 font-black text-xs">
-                        <Star className="w-3.5 h-3.5 fill-current text-amber-500" />
-                        <span>{p.avgRating ? Number(p.avgRating).toFixed(1) : '5.0'}</span>
+                        <Star className={`w-3.5 h-3.5 ${ratingDisplay.hasRating ? 'fill-current text-amber-500' : 'text-warm-muted'}`} />
+                        <span>{ratingDisplay.text}</span>
                       </div>
                     </div>
 
@@ -406,8 +414,8 @@ export const HomePage: React.FC = () => {
           </div>
         </div>
 
-        {/* Admin Quick Shortcuts (Chỉ hiển thị cho Quản trị viên) */}
-        {user && user.role?.toLowerCase().includes('admin') && (
+        {/* Admin Quick Shortcuts (Chỉ hiển thị cho Quản trị viên đã xác thực phiên) */}
+        {user && getAuthToken() && user.role?.toLowerCase().includes('admin') && (
           <div className="mt-6 pt-4 border-t border-warm-border/10 flex flex-wrap items-center justify-center gap-3 text-xs font-bold text-warm-muted">
             <span className="text-[10px] font-black uppercase tracking-wider text-amber-900 bg-amber-200 px-2 py-0.5 rounded-md border border-amber-300">
               Admin Shortcuts:

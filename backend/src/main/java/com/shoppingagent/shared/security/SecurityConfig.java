@@ -127,6 +127,7 @@ public class SecurityConfig {
 
                     // Public search (có rate-limit ở Controller)
                     auth.requestMatchers(HttpMethod.POST, "/search").permitAll();
+                    auth.requestMatchers(HttpMethod.POST, "/products/*/ask-ai").permitAll();
 
                     // Đăng review bắt buộc phải đăng nhập
                     auth.requestMatchers(HttpMethod.POST, "/products/*/reviews").authenticated();

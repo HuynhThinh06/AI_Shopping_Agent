@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, Outlet, useLocation } from 'react-router-dom';
 import { AppLayout } from './components/layout/AppLayout';
 import { getAuthUser, getAuthToken } from './utils/storage';
-import { bootstrapAuthSession } from './api/client';
+import { bootstrapAuthSession, wasSessionExpired } from './api/client';
 
 // P0: Core User Flow
 import { HomePage } from './pages/HomePage';
@@ -31,14 +31,45 @@ import { AdminUsersPage } from './pages/admin/AdminUsersPage';
 import { AdminAuditLogsPage } from './pages/admin/AdminAuditLogsPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 
+// Hook đảm bảo Access Token trong RAM được khôi phục trước khi Guard quyết định redirect
+function useEnsureAuthReady(): boolean {
+  const [ready, setReady] = useState<boolean>(() => Boolean(getAuthToken() || !getAuthUser()));
+
+  useEffect(() => {
+    if (!getAuthToken() && getAuthUser()) {
+      let active = true;
+      bootstrapAuthSession().finally(() => {
+        if (active) setReady(true);
+      });
+      return () => {
+        active = false;
+      };
+    }
+    setReady(true);
+  }, []);
+
+  return ready && Boolean(getAuthToken() || !getAuthUser());
+}
+
 // Guard bảo vệ các trang yêu cầu đăng nhập
 const RequireAuth: React.FC = () => {
   const location = useLocation();
+  const ready = useEnsureAuthReady();
   const user = getAuthUser();
   const token = getAuthToken();
+
+  if (!ready) {
+    return (
+      <div className="py-12 flex items-center justify-center text-xs font-bold text-warm-muted">
+        Đang xác thực phiên đăng nhập...
+      </div>
+    );
+  }
+
   if (!user || !token) {
     const redirect = encodeURIComponent(location.pathname + location.search);
-    return <Navigate to={`/auth?redirect=${redirect}&expired=1`} replace />;
+    const expiredSuffix = wasSessionExpired() ? '&expired=1' : '';
+    return <Navigate to={`/auth?redirect=${redirect}${expiredSuffix}`} replace />;
   }
   return <Outlet />;
 };
@@ -46,11 +77,22 @@ const RequireAuth: React.FC = () => {
 // Guard bảo vệ các trang quản trị
 const AdminLayout: React.FC = () => {
   const location = useLocation();
+  const ready = useEnsureAuthReady();
   const user = getAuthUser();
   const token = getAuthToken();
+
+  if (!ready) {
+    return (
+      <div className="py-12 flex items-center justify-center text-xs font-bold text-warm-muted">
+        Đang xác thực quyền quản trị...
+      </div>
+    );
+  }
+
   if (!user || !token || !user.role?.toLowerCase().includes('admin')) {
     const redirect = encodeURIComponent(location.pathname + location.search);
-    return <Navigate to={`/auth?redirect=${redirect}&expired=1`} replace />;
+    const expiredSuffix = wasSessionExpired() ? '&expired=1' : '';
+    return <Navigate to={`/auth?redirect=${redirect}${expiredSuffix}`} replace />;
   }
   return <Outlet />;
 };

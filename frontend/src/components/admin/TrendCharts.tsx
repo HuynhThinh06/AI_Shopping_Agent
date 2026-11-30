@@ -115,15 +115,15 @@ export const TrendCharts: React.FC = () => {
   return (
     <div className="bg-warm-surface border-2 border-warm-text rounded-2xl p-5 sm:p-6 shadow-brutal mb-6 space-y-5">
       {/* Header & Period Selector */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b-2 border-warm-border-subtle">
-        <div>
-          <div className="flex items-center gap-2">
-            <TrendingUp className="w-5 h-5 text-warm-primary" />
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b-2 border-warm-border-subtle">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <TrendingUp className="w-5 h-5 text-warm-primary shrink-0" />
             <h2 className="text-sm sm:text-base font-black text-warm-text uppercase tracking-wider">
               Biểu Đồ Xu Hướng Hoạt Động Theo Thời Gian
             </h2>
             {data && (
-              <span className="text-[11px] font-mono font-bold text-warm-muted">
+              <span className="text-[11px] font-mono font-bold text-warm-muted whitespace-nowrap">
                 ({data.from} → {data.to})
               </span>
             )}
@@ -133,16 +133,16 @@ export const TrendCharts: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <Calendar className="w-4 h-4 text-warm-muted mr-1" />
+        <div className="flex items-center gap-1.5 flex-nowrap shrink-0 overflow-x-auto">
+          <Calendar className="w-4 h-4 text-warm-muted mr-1 shrink-0" />
           {DAY_OPTIONS.map((d) => (
             <button
               key={d}
               type="button"
               onClick={() => setDays(d)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-black border-2 border-warm-text transition-all cursor-pointer ${
+              className={`px-3 py-1.5 rounded-xl text-xs font-black border-2 border-warm-text transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                 days === d
-                  ? 'bg-warm-primary text-warm-primary-text shadow-brutal-xs -translate-y-0.5'
+                  ? 'bg-warm-primary text-warm-primary-text shadow-brutal-xs'
                   : 'bg-warm-bg hover:bg-warm-secondary text-warm-text'
               }`}
             >
@@ -254,14 +254,19 @@ export const TrendCharts: React.FC = () => {
 
             <div className="h-56 w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <ComposedChart data={chartData} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
+                <ComposedChart data={chartData} margin={{ top: 14, right: 12, left: -12, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#d6cfc2" />
                   <XAxis dataKey="shortDate" tick={{ fontSize: 10, fontWeight: 700 }} />
-                  <YAxis yAxisId="left" tick={{ fontSize: 10, fontWeight: 700 }} />
+                  <YAxis
+                    yAxisId="left"
+                    domain={[0, (dataMax: number) => Math.max(100, Math.ceil((dataMax || 0) * 1.15))]}
+                    tick={{ fontSize: 10, fontWeight: 700 }}
+                  />
                   <YAxis
                     yAxisId="right"
                     orientation="right"
                     allowDecimals={false}
+                    domain={[0, (dataMax: number) => Math.max(2, Math.ceil((dataMax || 0) * 1.25))]}
                     tick={{ fontSize: 10, fontWeight: 700 }}
                   />
                   <Tooltip

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { AdminNav } from '../../components/admin/AdminNav';
-import { runGinBenchmark, getBenchmarkStats, getCategoriesList } from '../../api/adminApi';
+import { runGinBenchmark, getBenchmarkStats, getCategoriesList, getSystemStats } from '../../api/adminApi';
 import type { GinBenchmarkResult, BenchmarkStats, CategoryOption } from '../../types/admin';
 import { Zap, Play, CheckCircle2, Copy, BarChart3, Database, Sparkles, Terminal, AlertCircle } from 'lucide-react';
 
@@ -113,6 +113,7 @@ export const AdminBenchmarkPage: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<GinBenchmarkResult | null>(null);
   const [stats, setStats] = useState<BenchmarkStats>(DEFAULT_BENCHMARK_STATS);
+  const [activeProductCount, setActiveProductCount] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
@@ -125,6 +126,11 @@ export const AdminBenchmarkPage: React.FC = () => {
       .catch(() => {});
     getBenchmarkStats()
       .then((data) => setStats(normalizeBenchmarkStats(data)))
+      .catch(() => {});
+    getSystemStats()
+      .then((sys) => {
+        if (typeof sys.totalProducts === 'number') setActiveProductCount(sys.totalProducts);
+      })
       .catch(() => {});
     handleRunBenchmark();
   }, []);
@@ -205,7 +211,7 @@ export const AdminBenchmarkPage: React.FC = () => {
             </span>
           </div>
           <p className="text-xs sm:text-sm text-warm-muted font-medium mt-1">
-            Đo Execution Time thực tế bằng `EXPLAIN (ANALYZE, BUFFERS, TIMING ON)` trên cùng câu truy vấn PostgreSQL JSONB, kết hợp thống kê 31 truy vấn Ground Truth và benchmark mở rộng 53.400 dòng.
+            Đo Execution Time thực tế bằng EXPLAIN (ANALYZE, BUFFERS, TIMING ON) trên cùng câu truy vấn PostgreSQL JSONB, kết hợp thống kê 31 truy vấn Ground Truth và benchmark mở rộng 53.400 dòng.
           </p>
         </div>
 
@@ -332,13 +338,17 @@ export const AdminBenchmarkPage: React.FC = () => {
               <div className="text-[11px] font-bold text-warm-muted mt-1">
                 {safeNumber(result.speedupRatio, 1) >= 1
                   ? `Nhanh hơn ${safeNumber(result.speedupRatio, 1).toFixed(2)} lần`
-                  : 'Tập 178 SP (~16 trang 8KB): Seq Scan đủ nhanh'}
+                  : `Tập ${activeProductCount ?? 'nhỏ'} SP: Seq Scan đủ nhanh`}
               </div>
             </div>
 
             <div className="bg-warm-surface border-2 border-warm-text rounded-2xl p-5 shadow-brutal">
               <div className="text-xs font-bold text-warm-muted uppercase">Chênh lệch độ trễ</div>
-              <div className="text-3xl font-black font-mono text-emerald-700 mt-1">
+              <div
+                className={`text-3xl font-black font-mono mt-1 ${
+                  safeNumber(result.speedupPercent, 0) > 0 ? 'text-emerald-700' : 'text-amber-700'
+                }`}
+              >
                 {safeNumber(result.speedupPercent, 0) > 0
                   ? `-${safeNumber(result.speedupPercent, 0).toFixed(1)}%`
                   : `${safeNumber(result.speedupPercent, 0).toFixed(1)}%`}
@@ -351,7 +361,7 @@ export const AdminBenchmarkPage: React.FC = () => {
 
           {safeNumber(result.speedupRatio, 1) < 1.1 && (
             <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs font-medium">
-              <strong>Lưu ý về kích thước bảng hiện hành:</strong> Bảng `products` hiện có ~178 sản phẩm đang hoạt động (chỉ chiếm 16 trang 8KB trên PostgreSQL), nên `Seq Scan` hoàn tất trong dưới 1 ms và chi phí khởi tạo Bitmap Index có thể tương đương hoặc nhỉnh hơn đôi chút. Lợi ích vượt trội của `idx_products_specs_gin` thể hiện rõ ở bảng đối chứng quy mô lớn <strong>{stats.scalingRowCount.toLocaleString('vi-VN')}</strong> bản ghi bên dưới (<strong>{stats.scalingSpeedupRatio.toFixed(2)}x</strong>).
+              <strong>Lưu ý về kích thước bảng hiện hành:</strong> Bảng products hiện có {activeProductCount ?? 'ít'} sản phẩm (số trang dữ liệu nhỏ trên PostgreSQL), nên Seq Scan hoàn tất trong dưới 1 ms và chi phí khởi tạo Bitmap Index có thể tương đương hoặc nhỉnh hơn đôi chút. Lợi ích vượt trội của chỉ mục GIN thể hiện rõ ở bảng đối chứng quy mô lớn <strong>{stats.scalingRowCount.toLocaleString('vi-VN')}</strong> bản ghi bên dưới (<strong>{stats.scalingSpeedupRatio.toFixed(2)}x</strong>).
             </div>
           )}
 

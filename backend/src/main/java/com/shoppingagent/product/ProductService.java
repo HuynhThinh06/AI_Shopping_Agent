@@ -159,6 +159,9 @@ public class ProductService {
         );
         String cleanCategory = (categoryCode != null && !categoryCode.isBlank()) ? categoryCode.trim() : "";
         String cleanKeyword = (keyword != null && !keyword.isBlank()) ? keyword.trim() : "";
+        if (cleanKeyword.matches("^#\\d+$")) {
+            cleanKeyword = cleanKeyword.substring(1);
+        }
         Page<Product> productPage = includeInactive
                 ? productRepository.searchProductsWithInactive(cleanCategory, minPrice, maxPrice, cleanKeyword, true, pageable)
                 : productRepository.searchProducts(cleanCategory, minPrice, maxPrice, cleanKeyword, pageable);
