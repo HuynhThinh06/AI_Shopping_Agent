@@ -88,6 +88,7 @@ export const App: React.FC = () => {
           <Route path="/auth" element={<AuthPage />} />
           <Route path="/login" element={<AuthPage />} />
           <Route path="/register" element={<AuthPage />} />
+          <Route path="/forgot-password" element={<AuthPage />} />
 
           {/* Authenticated User Features */}
           <Route element={<RequireAuth />}>

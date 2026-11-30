@@ -350,7 +350,7 @@ export const AdminProductsPage: React.FC = () => {
       {/* Server Built-in Auto Price Sync Status Bar (read-only) */}
       {autoSyncStatus && (
         <div className="bg-warm-surface border-2 border-warm-text rounded-2xl p-4 shadow-brutal mb-6">
-          <div className="space-y-1">
+          <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-black bg-emerald-100 text-emerald-900 border border-emerald-400">
                 <Clock className="w-3 h-3" />
@@ -363,6 +363,21 @@ export const AdminProductsPage: React.FC = () => {
                     Đang chạy ({autoSyncStatus.processedCount}/{autoSyncStatus.totalTargets || '...'})
                   </span>
                 </span>
+              )}
+              {autoSyncStatus.totalTargets > 0 && (
+                <>
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-warm-bg text-warm-text border border-warm-text/30">
+                    Quét: {autoSyncStatus.scrapedCount}/{autoSyncStatus.totalTargets}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-300">
+                    Cập nhật: {autoSyncStatus.updatedCount}
+                  </span>
+                  {autoSyncStatus.failedCount > 0 && (
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-black bg-rose-100 text-rose-800 border border-rose-300">
+                      Lỗi nguồn: {autoSyncStatus.failedCount}
+                    </span>
+                  )}
+                </>
               )}
               {autoSyncStatus.lastFinishedAt && !autoSyncStatus.running && (
                 <span className="text-[11px] font-bold text-warm-muted">
@@ -380,6 +395,24 @@ export const AdminProductsPage: React.FC = () => {
               {autoSyncStatus.lastMessage ||
                 'Hệ thống tự động quét giá từ link nguồn và lưu lịch sử giá mỗi ngày.'}
             </div>
+            {autoSyncStatus.recentWarnings && autoSyncStatus.recentWarnings.length > 0 && (
+              <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-[11px] space-y-1">
+                <div className="font-black flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  <span>Cảnh báo đồng bộ nguồn gần nhất:</span>
+                </div>
+                <ul className="list-disc pl-5 space-y-0.5 font-medium">
+                  {autoSyncStatus.recentWarnings.slice(0, 5).map((warn, idx) => (
+                    <li key={idx}>{warn}</li>
+                  ))}
+                </ul>
+                {autoSyncStatus.recentWarnings.length > 5 && (
+                  <div className="text-[10px] font-bold text-amber-800 pl-1">
+                    ...và {autoSyncStatus.recentWarnings.length - 5} cảnh báo khác.
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -460,7 +493,7 @@ export const AdminProductsPage: React.FC = () => {
           <table className="w-full text-left text-xs">
             <thead className="bg-warm-bg border-b-2 border-warm-text text-warm-text font-black uppercase text-[10px] tracking-wider">
               <tr>
-                <th className="py-3 px-3 w-10">
+                <th className="py-3 px-2.5 w-10">
                   <input
                     type="checkbox"
                     checked={isAllPageSelected}
@@ -469,14 +502,16 @@ export const AdminProductsPage: React.FC = () => {
                     title="Chọn tất cả trong trang hiện tại"
                   />
                 </th>
-                <th className="py-3 px-3">Sản phẩm</th>
-                <th className="py-3 px-3">Ngành hàng</th>
-                <th className="py-3 px-3">Thương hiệu</th>
-                <th className="py-3 px-3">Giá bán</th>
-                <th className="py-3 px-3">Tồn kho / Trạng thái</th>
-                <th className="py-3 px-3">Đánh giá</th>
-                <th className="py-3 px-3">Thông số Specs (JSONB)</th>
-                <th className="py-3 px-3 text-right">Thao tác</th>
+                <th className="py-3 px-2.5">Sản phẩm</th>
+                <th className="py-3 px-2.5">Ngành hàng</th>
+                <th className="py-3 px-2.5">Thương hiệu</th>
+                <th className="py-3 px-2.5">Giá bán</th>
+                <th className="py-3 px-2.5">Tồn kho / Trạng thái</th>
+                <th className="py-3 px-2.5">Đánh giá</th>
+                <th className="py-3 px-2.5 hidden 2xl:table-cell">Thông số Specs (JSONB)</th>
+                <th className="py-3 px-2.5 text-right whitespace-nowrap sticky right-0 z-10 bg-warm-bg border-l border-warm-border-subtle">
+                  Thao tác
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y-2 divide-warm-border-subtle font-medium">
@@ -504,7 +539,7 @@ export const AdminProductsPage: React.FC = () => {
                         isSelected ? 'bg-warm-pastel-amber/30' : ''
                       }`}
                     >
-                      <td className="py-3.5 px-3">
+                      <td className="py-3.5 px-2.5">
                         <input
                           type="checkbox"
                           checked={isSelected}
@@ -512,36 +547,36 @@ export const AdminProductsPage: React.FC = () => {
                           className="w-4 h-4 accent-warm-primary rounded cursor-pointer"
                         />
                       </td>
-                      <td className="py-3.5 px-3">
-                        <div className="flex items-center gap-3">
+                      <td className="py-3.5 px-2.5">
+                        <div className="flex items-center gap-2.5">
                           {prod.imageUrls && prod.imageUrls.length > 0 ? (
                             <img
                               src={prod.imageUrls[0]}
                               alt={prod.name}
-                              className="w-12 h-12 rounded-lg object-contain bg-white border border-warm-text/20 p-1 flex-shrink-0"
+                              className="w-11 h-11 rounded-lg object-contain bg-white border border-warm-text/20 p-1 flex-shrink-0"
                             />
                           ) : (
-                            <div className="w-12 h-12 rounded-lg bg-warm-bg border border-warm-text/20 flex items-center justify-center flex-shrink-0">
-                              <Package className="w-6 h-6 text-warm-muted" />
+                            <div className="w-11 h-11 rounded-lg bg-warm-bg border border-warm-text/20 flex items-center justify-center flex-shrink-0">
+                              <Package className="w-5 h-5 text-warm-muted" />
                             </div>
                           )}
                           <div>
                             <div className="font-mono text-[10px] font-bold text-warm-muted">
                               #{prod.id} {prod.sku && `• ${prod.sku}`}
                             </div>
-                            <div className="font-extrabold text-warm-text text-xs line-clamp-2 max-w-[220px]">
+                            <div className="font-extrabold text-warm-text text-xs line-clamp-2 max-w-[190px]">
                               {prod.name}
                             </div>
                           </div>
                         </div>
                       </td>
-                      <td className="py-3.5 px-3">
+                      <td className="py-3.5 px-2.5">
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-warm-pastel-amber border border-warm-text text-warm-secondary-text">
                           {prod.categoryCode}
                         </span>
                       </td>
-                      <td className="py-3.5 px-3 font-bold">{prod.brand}</td>
-                      <td className="py-3.5 px-3 font-mono font-bold text-warm-primary-text whitespace-nowrap">
+                      <td className="py-3.5 px-2.5 font-bold">{prod.brand}</td>
+                      <td className="py-3.5 px-2.5 font-mono font-bold text-warm-primary-text whitespace-nowrap">
                         <div className="flex flex-col gap-0.5">
                           <div className="flex items-center gap-1.5">
                             <span>{formatPrice(prod.price)}</span>
@@ -563,7 +598,7 @@ export const AdminProductsPage: React.FC = () => {
                           )}
                         </div>
                       </td>
-                      <td className="py-3.5 px-3 whitespace-nowrap">
+                      <td className="py-3.5 px-2.5 whitespace-nowrap">
                         <div className="flex flex-col gap-1">
                           <span className="text-[11px] font-bold text-warm-text">
                             SL: {prod.stockQuantity ?? 10}
@@ -579,31 +614,31 @@ export const AdminProductsPage: React.FC = () => {
                           )}
                         </div>
                       </td>
-                    <td className="py-3.5 px-3 whitespace-nowrap">
+                    <td className="py-3.5 px-2.5 whitespace-nowrap">
                       <div className="flex items-center gap-1 font-bold text-warm-text">
                         <Star className="w-3 h-3 text-amber-500 fill-amber-500" />
                         <span>{prod.avgRating ? prod.avgRating.toFixed(1) : '5.0'}</span>
                         <span className="text-[10px] text-warm-muted">({prod.reviewCount})</span>
                       </div>
                     </td>
-                    <td className="py-3.5 px-3">
-                      <div className="flex flex-wrap gap-1 max-w-[180px]">
+                    <td className="py-3.5 px-2.5 hidden 2xl:table-cell">
+                      <div className="flex flex-wrap gap-1 max-w-[160px]">
                         {prod.specs &&
-                          Object.entries(prod.specs).slice(0, 3).map(([k, v]) => (
+                          Object.entries(prod.specs).slice(0, 2).map(([k, v]) => (
                             <span
                               key={k}
-                              className="px-1.5 py-0.5 bg-warm-bg rounded border border-warm-text/20 text-[10px] font-mono text-warm-muted"
+                              className="px-1.5 py-0.5 bg-warm-bg rounded border border-warm-text/20 text-[10px] font-mono text-warm-muted truncate max-w-[140px]"
                             >
                               {k}: {String(v)}
                             </span>
                           ))}
                       </div>
                     </td>
-                    <td className="py-3.5 px-3 text-right">
+                    <td className="py-3.5 px-2.5 text-right whitespace-nowrap sticky right-0 z-10 bg-warm-surface border-l border-warm-border-subtle">
                       <div className="flex items-center justify-end gap-1.5">
                         <Link
                           to={`/admin/products/${prod.id}/edit`}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-warm-bg hover:bg-warm-secondary border border-warm-text text-warm-text font-bold text-[11px] shadow-brutal-xs"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-warm-bg hover:bg-warm-secondary border border-warm-text text-warm-text font-bold text-[11px] shadow-brutal-xs"
                           title="Sửa thông tin sản phẩm"
                         >
                           <Edit className="w-3 h-3 text-blue-600" />

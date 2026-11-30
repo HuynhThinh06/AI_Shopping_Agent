@@ -1660,10 +1660,10 @@ export const SearchResultsPage: React.FC = () => {
                       setQueryInput(item.query);
                       setSearchParams({ q: item.query });
                     }}
-                    className="p-3 rounded-xl border-2 border-warm-border bg-warm-bg hover:bg-warm-secondary hover:-translate-y-0.5 text-warm-text shadow-brutal-xs transition-all text-left flex items-center justify-between group cursor-pointer"
+                    className="w-full min-w-0 overflow-hidden p-3 rounded-xl border-2 border-warm-border bg-warm-bg hover:bg-warm-secondary hover:-translate-y-0.5 text-warm-text shadow-brutal-xs transition-all text-left flex items-center justify-between group cursor-pointer"
                   >
-                    <div className="flex flex-col">
-                      <span className="text-xs font-extrabold group-hover:text-warm-primary transition-colors">
+                    <div className="flex flex-col min-w-0 flex-1">
+                      <span className="text-xs font-extrabold group-hover:text-warm-primary transition-colors truncate">
                         {item.title}
                       </span>
                       <span className="text-[11px] text-warm-muted truncate mt-0.5">
