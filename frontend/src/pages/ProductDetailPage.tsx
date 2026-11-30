@@ -21,6 +21,7 @@ import {
   ExternalLink,
   Cpu,
   CheckCircle2,
+  AlertCircle,
   AlertTriangle,
   RefreshCw,
   MessageSquare,
@@ -563,6 +564,13 @@ export const ProductDetailPage: React.FC = () => {
             )}
           </div>
 
+          {product.isActive === false && (
+            <div className="p-3 rounded-xl bg-amber-50 border-2 border-amber-400 text-amber-900 text-xs font-bold flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 text-amber-600" />
+              <span>Sản phẩm này hiện đang ở trạng thái Ngừng bán (chỉ Quản trị viên mới xem được).</span>
+            </div>
+          )}
+
           <h1 className="text-xl sm:text-2xl lg:text-3xl font-black text-warm-text tracking-tight">
             {product.name}
           </h1>
@@ -585,9 +593,15 @@ export const ProductDetailPage: React.FC = () => {
                     ? 'Giá khuyến mãi hôm nay:'
                     : 'Giá bán hiện tại:'}
                 </span>
-                <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-black border border-emerald-300">
-                  {product.stockQuantity && product.stockQuantity > 0 ? 'Còn hàng' : 'Sẵn sàng giao'}
-                </span>
+                {product.isActive === false ? (
+                  <span className="px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 text-[10px] font-black border border-rose-300">
+                    Ngừng bán
+                  </span>
+                ) : (
+                  <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-black border border-emerald-300">
+                    {product.stockQuantity && product.stockQuantity > 0 ? 'Còn hàng' : 'Sẵn sàng giao'}
+                  </span>
+                )}
                 {product.originalPrice && product.originalPrice > product.price && (
                   <span className="px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 text-[10px] font-black border border-rose-300">
                     -{product.discountPercent || Math.round(((product.originalPrice - product.price) / product.originalPrice) * 100)}%

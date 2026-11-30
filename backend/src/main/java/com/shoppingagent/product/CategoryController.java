@@ -10,7 +10,7 @@ import com.shoppingagent.shared.entity.Category;
 import com.shoppingagent.shared.entity.CategoryAttribute;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -27,7 +27,6 @@ import java.util.Optional;
 
 @RestController
 @RequestMapping("/categories")
-@RequiredArgsConstructor
 @Tag(name = "Categories", description = "Quản lý danh mục ngành hàng và thuộc tính lọc GIN")
 public class CategoryController {
 
@@ -35,6 +34,29 @@ public class CategoryController {
     private final CategoryAttributeRepository categoryAttributeRepository;
     private final CategoryFacetService categoryFacetService;
     private final AuditLogService auditLogService;
+    private final ProductRepository productRepository;
+
+    @Autowired
+    public CategoryController(
+            CategoryRepository categoryRepository,
+            CategoryAttributeRepository categoryAttributeRepository,
+            CategoryFacetService categoryFacetService,
+            AuditLogService auditLogService,
+            @Autowired(required = false) ProductRepository productRepository) {
+        this.categoryRepository = categoryRepository;
+        this.categoryAttributeRepository = categoryAttributeRepository;
+        this.categoryFacetService = categoryFacetService;
+        this.auditLogService = auditLogService;
+        this.productRepository = productRepository;
+    }
+
+    public CategoryController(
+            CategoryRepository categoryRepository,
+            CategoryAttributeRepository categoryAttributeRepository,
+            CategoryFacetService categoryFacetService,
+            AuditLogService auditLogService) {
+        this(categoryRepository, categoryAttributeRepository, categoryFacetService, auditLogService, null);
+    }
 
     @GetMapping
     @Operation(summary = "Lấy danh sách tất cả ngành hàng kèm các thuộc tính lọc GIN")
@@ -342,12 +364,17 @@ public class CategoryController {
                     .toList();
         }
 
+        Long activeCount = (productRepository != null && c.getCode() != null)
+                ? productRepository.countByCategoryCode(c.getCode())
+                : null;
+
         return CategoryDTO.builder()
                 .id(c.getId())
                 .code(c.getCode())
                 .name(c.getName())
                 .description(c.getDescription())
                 .isActive(c.getIsActive())
+                .productCount(activeCount)
                 .attributes(attrDtos)
                 .build();
     }

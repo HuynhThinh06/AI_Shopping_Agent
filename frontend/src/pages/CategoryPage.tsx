@@ -40,6 +40,7 @@ export const CategoryPage: React.FC = () => {
     return queryCache.getPersistent<ProductDetailDTO[]>(`category_products_${activeType}`) || [];
   });
   const [facetGroups, setFacetGroups] = useState<CategoryFacetDTO[]>([]);
+  const [categoryCounts, setCategoryCounts] = useState<Record<string, number>>({});
   const [loadError, setLoadError] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(() => {
     return !queryCache.has(`category_products_${activeType}`);
@@ -65,6 +66,29 @@ export const CategoryPage: React.FC = () => {
       window.removeEventListener('compare-updated', handleStorageUpdate);
       window.removeEventListener('favorites-updated', handleStorageUpdate);
       window.removeEventListener('auth-updated', handleStorageUpdate);
+    };
+  }, []);
+
+  // Load real category product counts once for switcher tabs
+  useEffect(() => {
+    let isMounted = true;
+    categoryApi
+      .getCategories()
+      .then((cats) => {
+        if (!isMounted || !Array.isArray(cats)) return;
+        const map: Record<string, number> = {};
+        cats.forEach((c) => {
+          if (c.code && typeof c.productCount === 'number') {
+            map[c.code.toLowerCase()] = c.productCount;
+          }
+        });
+        setCategoryCounts(map);
+      })
+      .catch(() => {
+        // Silent fallback: tab will omit count when API count is unavailable
+      });
+    return () => {
+      isMounted = false;
     };
   }, []);
 
@@ -129,20 +153,40 @@ export const CategoryPage: React.FC = () => {
     loadProducts(activeType);
   }, [activeType]);
 
-  // Dynamic Brand Extraction: Compute real counts from database products
+  // Dynamic Brand Extraction: Case-insensitive grouping to avoid duplicate brand casing
   const dynamicBrands = useMemo(() => {
-    const counts: Record<string, number> = {};
+    const groups: Record<string, { variants: Record<string, number>; total: number }> = {};
     allCategoryProducts.forEach((p) => {
       if (p.brand) {
-        const b = p.brand.trim();
-        counts[b] = (counts[b] || 0) + 1;
+        const clean = p.brand.trim();
+        if (!clean) return;
+        const key = clean.toLowerCase();
+        if (!groups[key]) {
+          groups[key] = { variants: {}, total: 0 };
+        }
+        groups[key].variants[clean] = (groups[key].variants[clean] || 0) + 1;
+        groups[key].total += 1;
       }
     });
 
-    return Object.entries(counts)
-      .map(([brand, count]) => ({ brand, count }))
+    return Object.values(groups)
+      .map((g) => {
+        const canonical = Object.entries(g.variants).sort(
+          (a, b) => b[1] - a[1] || a[0].localeCompare(b[0])
+        )[0][0];
+        return { brand: canonical, count: g.total };
+      })
       .sort((a, b) => b.count - a.count || a.brand.localeCompare(b.brand));
   }, [allCategoryProducts]);
+
+  const laptopCount =
+    activeType === 'laptop' && allCategoryProducts.length > 0
+      ? allCategoryProducts.length
+      : categoryCounts['laptop'];
+  const phoneCount =
+    activeType === 'phone' && allCategoryProducts.length > 0
+      ? allCategoryProducts.length
+      : categoryCounts['phone'];
 
   // Dynamic Price Options from backend facets or category-aware defaults
   const dynamicPriceOptions = useMemo(() => {
@@ -311,7 +355,7 @@ export const CategoryPage: React.FC = () => {
             }`}
           >
             <Laptop className="w-4 h-4" />
-            <span>Laptop ({allCategoryProducts.length > 0 && activeType === 'laptop' ? allCategoryProducts.length : '88'})</span>
+            <span>Laptop{laptopCount != null ? ` (${laptopCount})` : ''}</span>
           </button>
           <button
             type="button"
@@ -326,7 +370,7 @@ export const CategoryPage: React.FC = () => {
             }`}
           >
             <Smartphone className="w-4 h-4" />
-            <span>Điện thoại ({allCategoryProducts.length > 0 && activeType === 'phone' ? allCategoryProducts.length : '84'})</span>
+            <span>Điện thoại{phoneCount != null ? ` (${phoneCount})` : ''}</span>
           </button>
         </div>
       </div>

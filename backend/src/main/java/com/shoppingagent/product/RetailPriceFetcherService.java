@@ -9,10 +9,15 @@ import org.springframework.stereotype.Service;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.Authenticator;
+import java.net.InetSocketAddress;
+import java.net.PasswordAuthentication;
+import java.net.ProxySelector;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.*;
@@ -28,6 +33,12 @@ import java.util.zip.GZIPInputStream;
 public class RetailPriceFetcherService {
 
     public record FetchedRetailPrice(Long price, Long originalPrice, String note) {}
+
+    public record FetchAttempt(FetchedRetailPrice data, String errorReason, boolean networkLevelError) {
+        public boolean isSuccess() {
+            return data != null;
+        }
+    }
 
     private static final Set<String> ALLOWED_DOMAINS = Set.of(
             "thegioididong.com",
@@ -74,17 +85,66 @@ public class RetailPriceFetcherService {
     @Autowired
     public RetailPriceFetcherService(
             @Autowired(required = false) ObjectMapper objectMapper,
-            @Value("${price.sync.timeout-seconds:15}") int timeoutSeconds) {
+            @Value("${price.sync.timeout-seconds:10}") int timeoutSeconds,
+            @Value("${price.sync.proxy-url:}") String proxyUrl) {
         this.objectMapper = objectMapper != null ? objectMapper : new ObjectMapper();
         this.timeoutSeconds = Math.min(Math.max(timeoutSeconds, 5), 60);
-        this.httpClient = HttpClient.newBuilder()
-                .followRedirects(HttpClient.Redirect.NORMAL)
-                .connectTimeout(Duration.ofSeconds(Math.min(10, this.timeoutSeconds)))
-                .build();
+        this.httpClient = buildHttpClient(this.timeoutSeconds, proxyUrl);
+    }
+
+    public RetailPriceFetcherService(ObjectMapper objectMapper, int timeoutSeconds) {
+        this(objectMapper, timeoutSeconds, "");
     }
 
     public RetailPriceFetcherService() {
-        this(new ObjectMapper(), 15);
+        this(new ObjectMapper(), 10, "");
+    }
+
+    private HttpClient buildHttpClient(int timeoutSec, String proxyUrl) {
+        HttpClient.Builder builder = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
+                .followRedirects(HttpClient.Redirect.NORMAL)
+                .connectTimeout(Duration.ofSeconds(Math.min(6, timeoutSec)));
+
+        if (proxyUrl != null && !proxyUrl.isBlank()) {
+            try {
+                URI proxyUri = URI.create(proxyUrl.trim());
+                String scheme = proxyUri.getScheme();
+                String host = proxyUri.getHost();
+                if (scheme != null
+                        && ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
+                        && host != null && !host.isBlank()) {
+                    int port = proxyUri.getPort();
+                    if (port <= 0) {
+                        port = "https".equalsIgnoreCase(scheme) ? 443 : 80;
+                    }
+                    builder.proxy(ProxySelector.of(new InetSocketAddress(host, port)));
+
+                    String userInfo = proxyUri.getUserInfo();
+                    if (userInfo != null && !userInfo.isBlank()) {
+                        int sep = userInfo.indexOf(':');
+                        String proxyUser = sep >= 0 ? userInfo.substring(0, sep) : userInfo;
+                        char[] proxyPass = (sep >= 0 ? userInfo.substring(sep + 1) : "").toCharArray();
+                        builder.authenticator(new Authenticator() {
+                            @Override
+                            protected PasswordAuthentication getPasswordAuthentication() {
+                                if (getRequestorType() == RequestorType.PROXY) {
+                                    return new PasswordAuthentication(proxyUser, proxyPass);
+                                }
+                                return null;
+                            }
+                        });
+                    }
+                    log.info("[RetailPriceFetcher] Configured HTTP proxy host={}:{}", host, port);
+                } else {
+                    log.warn("[RetailPriceFetcher] Ignoring invalid PRICE_SYNC_PROXY_URL (expected http/https URI with valid host)");
+                }
+            } catch (Exception ex) {
+                log.warn("[RetailPriceFetcher] Ignoring malformed PRICE_SYNC_PROXY_URL: {}", ex.getMessage());
+            }
+        }
+
+        return builder.build();
     }
 
     public static boolean isAllowedRetailUrl(String rawUrl) {
@@ -114,8 +174,12 @@ public class RetailPriceFetcherService {
     }
 
     public Optional<FetchedRetailPrice> fetchPrice(String productUrl) {
+        return Optional.ofNullable(fetchPriceDetailed(productUrl).data());
+    }
+
+    public FetchAttempt fetchPriceDetailed(String productUrl) {
         if (!isAllowedRetailUrl(productUrl)) {
-            return Optional.empty();
+            return new FetchAttempt(null, "URL nguồn chưa thuộc domain hỗ trợ tự động", false);
         }
         try {
             URI uri = URI.create(productUrl.trim());
@@ -123,30 +187,48 @@ public class RetailPriceFetcherService {
                     .GET()
                     .timeout(Duration.ofSeconds(timeoutSeconds))
                     .header("User-Agent", USER_AGENT)
-                    .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-                    .header("Accept-Language", "vi-VN,vi;q=0.9,en;q=0.8")
+                    .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
+                    .header("Accept-Language", "vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7")
                     .header("Accept-Encoding", "gzip")
+                    .header("Cache-Control", "no-cache")
+                    .header("Upgrade-Insecure-Requests", "1")
+                    .header("Sec-Fetch-Dest", "document")
+                    .header("Sec-Fetch-Mode", "navigate")
+                    .header("Sec-Fetch-Site", "none")
+                    .header("Sec-Fetch-User", "?1")
+                    .header("Sec-CH-UA", "\"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\"")
+                    .header("Sec-CH-UA-Mobile", "?0")
+                    .header("Sec-CH-UA-Platform", "\"Windows\"")
                     .build();
 
             HttpResponse<InputStream> response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
             int status = response.statusCode();
             if (status < 200 || status >= 300) {
-                log.debug("[RetailPriceFetcher] Non-2xx status={} for url={}", status, productUrl);
+                log.warn("[RetailPriceFetcher] Non-2xx status={} for url={}", status, productUrl);
                 try (InputStream ignored = response.body()) {
                     // close stream cleanly
                 }
-                return Optional.empty();
+                boolean netErr = (status == 403 || status == 429 || status >= 500);
+                return new FetchAttempt(null, "HTTP " + status, netErr);
             }
 
             String encoding = response.headers().firstValue("Content-Encoding").orElse("");
             String html = readBody(response.body(), encoding);
-            return extractPriceFromHtml(html, productUrl);
+            Optional<FetchedRetailPrice> parsed = extractPriceFromHtml(html, productUrl);
+            if (parsed.isEmpty()) {
+                log.warn("[RetailPriceFetcher] Unable to parse price from HTML for url={}", productUrl);
+                return new FetchAttempt(null, "Không đọc được giá từ HTML trang nguồn", false);
+            }
+            return new FetchAttempt(parsed.get(), null, false);
+        } catch (HttpTimeoutException ex) {
+            log.warn("[RetailPriceFetcher] Timeout ({}s) for url={}", timeoutSeconds, productUrl);
+            return new FetchAttempt(null, "Hết thời gian chờ kết nối (" + timeoutSeconds + "s)", true);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
-            return Optional.empty();
+            return new FetchAttempt(null, "Tiến trình bị gián đoạn", false);
         } catch (Exception ex) {
-            log.debug("[RetailPriceFetcher] Failed to fetch url={}: {}", productUrl, ex.getMessage());
-            return Optional.empty();
+            log.warn("[RetailPriceFetcher] Failed to fetch url={}: {}", productUrl, ex.getMessage());
+            return new FetchAttempt(null, "Lỗi kết nối: " + ex.getClass().getSimpleName(), true);
         }
     }
 

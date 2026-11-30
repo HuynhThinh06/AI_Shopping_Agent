@@ -201,6 +201,7 @@ public class PriceHistoryService {
     @Transactional(readOnly = true)
     public List<PriceSyncTargetDTO> getPriceSyncTargets() {
         return productRepository.findActiveWithProductUrl().stream()
+                .filter(p -> RetailPriceFetcherService.isAllowedRetailUrl(p.getProductUrl()))
                 .map(p -> PriceSyncTargetDTO.builder()
                         .id(p.getId())
                         .sku(p.getSku())
