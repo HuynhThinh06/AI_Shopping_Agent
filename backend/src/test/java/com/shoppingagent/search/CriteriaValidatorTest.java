@@ -172,4 +172,16 @@ class CriteriaValidatorTest {
         validatorService.validateAndNormalize(invalid);
         assertThat(invalid.getRequiredSpecs()).doesNotContainKey("camera");
     }
+
+    @Test
+    @DisplayName("Tự động nhận diện nhiều thương hiệu song song (vd: Samsung hay Xiaomi -> Samsung,Xiaomi)")
+    void shouldDetectMultipleBrandsInSingleQuery() {
+        ExtractedCriteria criteria = new ExtractedCriteria();
+        criteria.setCategoryCode("phone");
+        criteria.setBrand("Samsung");
+
+        validatorService.validateAndNormalize(criteria, "Nên mua điện thoại Samsung hay Xiaomi pin trâu tầm 10 triệu?");
+
+        assertThat(criteria.getBrand()).isEqualTo("Samsung,Xiaomi");
+    }
 }

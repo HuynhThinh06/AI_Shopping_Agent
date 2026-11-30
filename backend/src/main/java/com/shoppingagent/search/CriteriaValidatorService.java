@@ -288,60 +288,99 @@ public class CriteriaValidatorService {
     private void normalizeBrand(ExtractedCriteria criteria, String queryText) {
         String b = criteria.getBrand();
         String q = queryText != null ? queryText.toLowerCase() : "";
+        String catCode = criteria.getCategoryCode();
+
+        // 0. Phát hiện nhiều thương hiệu trong cùng câu hỏi (vd: "điện thoại Samsung hay Xiaomi pin trâu")
+        java.util.LinkedHashSet<String> detectedBrands = new java.util.LinkedHashSet<>();
+        if (q.contains("macbook") || q.contains("mac book") || q.contains("mac m")
+                || (q.contains("apple") && "laptop".equalsIgnoreCase(catCode))) {
+            detectedBrands.add("MacBook");
+        }
+        if (q.contains("iphone") || (q.contains("apple") && "phone".equalsIgnoreCase(catCode))) {
+            detectedBrands.add("iPhone");
+        }
+        if (q.contains("asus") || q.contains("vivobook") || q.contains("zenbook") || q.contains("rog")) {
+            detectedBrands.add("Asus");
+        }
+        if (q.contains("dell") || q.contains("xps") || q.contains("inspiron") || q.contains("vostro")) {
+            detectedBrands.add("Dell");
+        }
+        if (Pattern.compile("(?<![\\p{L}0-9])(hp|pavilion|envy|spectre|victus)(?![\\p{L}0-9])").matcher(q).find()) {
+            detectedBrands.add("HP");
+        }
+        if (q.contains("lenovo") || q.contains("thinkpad") || q.contains("ideapad") || q.contains("legion") || q.contains("loq")) {
+            detectedBrands.add("Lenovo");
+        }
+        if (q.contains("acer") || q.contains("aspire") || q.contains("predator") || q.contains("nitro")) {
+            detectedBrands.add("Acer");
+        }
+        if (Pattern.compile("(?<![\\p{L}0-9])msi(?![\\p{L}0-9])").matcher(q).find()) {
+            detectedBrands.add("MSI");
+        }
+        if (q.contains("samsung") || q.contains("galaxy")) {
+            detectedBrands.add("Samsung");
+        }
+        if (q.contains("xiaomi") || q.contains("redmi") || q.contains("poco")) {
+            detectedBrands.add("Xiaomi");
+        }
+        if (q.contains("oppo")) {
+            detectedBrands.add("OPPO");
+        }
+        if (q.contains("vivo")) {
+            detectedBrands.add("Vivo");
+        }
+        if (q.contains("realme")) {
+            detectedBrands.add("realme");
+        }
+        if (q.contains("honor")) {
+            detectedBrands.add("HONOR");
+        }
+
+        if (detectedBrands.size() >= 2) {
+            String joined = String.join(",", detectedBrands);
+            criteria.setBrand(joined);
+            log.info("Detected multiple brands from queryText: '{}'", joined);
+            return;
+        }
 
         // 1. Fallback trích xuất thương hiệu từ queryText nếu LLM chưa trích xuất được
-        if (b == null || b.isBlank()) {
-            if (q.contains("macbook") || q.contains("apple") || q.contains("mac book") || q.contains("mac m")) {
-                b = "laptop".equalsIgnoreCase(criteria.getCategoryCode()) ? "MacBook" : "Apple";
-            } else if (q.contains("iphone")) {
-                b = "iPhone";
-            } else if (q.contains("asus") || q.contains("vivobook") || q.contains("zenbook") || q.contains("rog")) {
-                b = "Asus";
-            } else if (q.contains("dell") || q.contains("xps") || q.contains("inspiron") || q.contains("vostro")) {
-                b = "Dell";
-            } else if (q.contains("hp") || q.contains("pavilion") || q.contains("envy") || q.contains("spectre")) {
-                b = "HP";
-            } else if (q.contains("lenovo") || q.contains("thinkpad") || q.contains("ideapad") || q.contains("legion")) {
-                b = "Lenovo";
-            } else if (q.contains("acer") || q.contains("aspire") || q.contains("predator") || q.contains("nitro")) {
-                b = "Acer";
-            } else if (q.contains("msi")) {
-                b = "MSI";
-            } else if (q.contains("samsung") || q.contains("galaxy")) {
-                b = "Samsung";
-            } else if (q.contains("xiaomi") || q.contains("redmi")) {
-                b = "Xiaomi";
-            } else if (q.contains("oppo")) {
-                b = "OPPO";
-            } else if (q.contains("vivo")) {
-                b = "Vivo";
-            } else if (q.contains("realme")) {
-                b = "realme";
-            }
+        if ((b == null || b.isBlank()) && detectedBrands.size() == 1) {
+            b = detectedBrands.iterator().next();
         }
 
         // 2. Chuẩn hóa tên thương hiệu đồng bộ với DB
         if (b != null && !b.isBlank()) {
-            String clean = b.trim();
-            if (clean.equalsIgnoreCase("apple") || clean.equalsIgnoreCase("mac") || clean.equalsIgnoreCase("macbook")) {
-                if ("laptop".equalsIgnoreCase(criteria.getCategoryCode())) {
-                    clean = "MacBook";
-                } else if ("phone".equalsIgnoreCase(criteria.getCategoryCode())) {
-                    clean = "iPhone";
+            String[] parts = b.split(",");
+            java.util.List<String> normalized = new java.util.ArrayList<>();
+            for (String part : parts) {
+                String clean = part.trim();
+                if (clean.isEmpty()) continue;
+                if (clean.equalsIgnoreCase("apple") || clean.equalsIgnoreCase("mac") || clean.equalsIgnoreCase("macbook")) {
+                    if ("laptop".equalsIgnoreCase(catCode)) {
+                        clean = "MacBook";
+                    } else if ("phone".equalsIgnoreCase(catCode)) {
+                        clean = "iPhone";
+                    }
+                } else if (clean.equalsIgnoreCase("thinkpad") || clean.equalsIgnoreCase("ideapad") || clean.equalsIgnoreCase("legion")) {
+                    clean = "Lenovo";
+                } else if (clean.equalsIgnoreCase("vivobook") || clean.equalsIgnoreCase("zenbook") || clean.equalsIgnoreCase("rog")) {
+                    clean = "Asus";
+                } else if (clean.equalsIgnoreCase("redmi")) {
+                    clean = "Xiaomi";
+                } else if (clean.equalsIgnoreCase("honor")) {
+                    clean = "HONOR";
+                } else if (clean.equalsIgnoreCase("vivo")) {
+                    clean = "Vivo";
                 }
-            } else if (clean.equalsIgnoreCase("thinkpad") || clean.equalsIgnoreCase("ideapad") || clean.equalsIgnoreCase("legion")) {
-                clean = "Lenovo";
-            } else if (clean.equalsIgnoreCase("vivobook") || clean.equalsIgnoreCase("zenbook") || clean.equalsIgnoreCase("rog")) {
-                clean = "Asus";
-            } else if (clean.equalsIgnoreCase("redmi")) {
-                clean = "Xiaomi";
-            } else if (clean.equalsIgnoreCase("honor")) {
-                clean = "HONOR";
-            } else if (clean.equalsIgnoreCase("vivo")) {
-                clean = "Vivo";
+                if (!normalized.contains(clean)) {
+                    normalized.add(clean);
+                }
             }
-            criteria.setBrand(clean);
-            log.info("Normalized brand: '{}'", clean);
+            if (!normalized.isEmpty()) {
+                String finalBrand = String.join(",", normalized);
+                criteria.setBrand(finalBrand);
+                log.info("Normalized brand: '{}'", finalBrand);
+            }
         }
     }
 

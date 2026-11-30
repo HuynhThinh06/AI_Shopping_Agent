@@ -32,4 +32,17 @@ public interface LlmClient {
      * @return SummaryDTO chứa summaryText, pros, cons
      */
     SummaryDTO summarizeReviews(String productName, List<String> reviewContents);
+
+    /**
+     * Gọi LLM để giải đáp câu hỏi chuyên sâu về một sản phẩm cụ thể dựa trên thông số kỹ thuật thực tế.
+     */
+    default String answerProductQuestion(String productName,
+                                         String categoryCode,
+                                         Long price,
+                                         String specsSummary,
+                                         Double avgRating,
+                                         Integer reviewCount,
+                                         String question) {
+        return null;
+    }
 }

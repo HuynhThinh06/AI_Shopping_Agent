@@ -67,8 +67,9 @@ public class SearchService {
 
         // ── Bước 3: Lấy sản phẩm ứng viên từ DB ──────────────────────────────
         List<Product> candidates;
-        if (criteria.getRequiredSpecs() != null && !criteria.getRequiredSpecs().isEmpty()) {
-            // Có specs → dùng native SQL với GIN index để lọc tại DB level (kết hợp brand nếu có)
+        boolean hasMultiBrand = criteria.getBrand() != null && criteria.getBrand().contains(",");
+        if ((criteria.getRequiredSpecs() != null && !criteria.getRequiredSpecs().isEmpty()) || hasMultiBrand) {
+            // Có specs hoặc lọc nhiều thương hiệu → dùng native SQL với GIN index & multi-brand OR tại DB level
             candidates = productSpecRepository.findCandidatesWithSpecs(
                     categoryCode,
                     criteria.getBrand(),
@@ -77,19 +78,16 @@ public class SearchService {
                     criteria.getRequiredSpecs()
             );
             log.debug("[Search] Found {} candidates (GIN-filtered by specs: {}, brand: {})",
-                    candidates.size(), criteria.getRequiredSpecs().keySet(), criteria.getBrand());
+                    candidates.size(), criteria.getRequiredSpecs() != null ? criteria.getRequiredSpecs().keySet() : "[]", criteria.getBrand());
 
             // Fallback Relaxation: Nếu lọc cứng đồng thời cả specs lẫn budget ra 0 kết quả (Over-constrained query),
             // nới lỏng điều kiện lọc specs tại tầng DB và nới ngân sách tối đa 40% để tìm sản phẩm tiệm cận nhất.
             if (candidates.isEmpty()) {
                 log.info("[Search] 0 candidates with strict specs filter. Falling back to relaxed budget candidates for brand: {}...", criteria.getBrand());
                 Long relaxedMax = criteria.getBudgetMax() != null ? (long) (criteria.getBudgetMax() * 1.40) : null;
-                candidates = productRepository.findCandidates(
-                        categoryCode,
-                        criteria.getBrand(),
-                        criteria.getBudgetMin(),
-                        relaxedMax
-                );
+                candidates = hasMultiBrand
+                        ? productSpecRepository.findCandidatesWithSpecs(categoryCode, criteria.getBrand(), criteria.getBudgetMin(), relaxedMax, java.util.Collections.emptyMap())
+                        : productRepository.findCandidates(categoryCode, criteria.getBrand(), criteria.getBudgetMin(), relaxedMax);
             }
         } else {
             // Không có specs → query cơ bản (chỉ lọc category + brand + price)
@@ -106,7 +104,9 @@ public class SearchService {
         if (candidates.isEmpty()) {
             log.info("[Search] Still 0 candidates. Falling back for brand: {} or category: {}", criteria.getBrand(), categoryCode);
             if (criteria.getBrand() != null && !criteria.getBrand().isBlank()) {
-                candidates = productRepository.findCandidates(categoryCode, criteria.getBrand(), null, null);
+                candidates = hasMultiBrand
+                        ? productSpecRepository.findCandidatesWithSpecs(categoryCode, criteria.getBrand(), null, null, java.util.Collections.emptyMap())
+                        : productRepository.findCandidates(categoryCode, criteria.getBrand(), null, null);
             }
             if (candidates.isEmpty()) {
                 candidates = productRepository.findCandidates(categoryCode, null, null, null);
