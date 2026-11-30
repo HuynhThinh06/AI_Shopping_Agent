@@ -16,4 +16,14 @@ export const productApi = {
     });
     return response.data;
   },
+  askAi: async (
+    id: number,
+    question: string
+  ): Promise<{ answer: string; source: string; model: string }> => {
+    const response = await apiClient.post<{ answer: string; source: string; model: string }>(
+      `/products/${id}/ask-ai`,
+      { question }
+    );
+    return response.data;
+  },
 };

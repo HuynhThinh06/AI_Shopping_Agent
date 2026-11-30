@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { saveAuthUser, saveAuthToken } from '../utils/storage';
+import { saveAuthUser, saveAuthToken, getAuthUser, getAuthToken } from '../utils/storage';
+import { clearSessionExpiredFlag } from '../api/client';
 import { getSafeRedirectPath } from '../utils/urlSecurity';
 import { authApi } from '../api/authApi';
 import {
@@ -79,18 +80,40 @@ export const AuthPage: React.FC = () => {
   const safeRedirect = getSafeRedirectPath(searchParams.get('redirect'), '');
   const isExpired = searchParams.get('expired') === '1';
 
-  // Clear errors when switching modes
+  // Nếu người dùng đã đăng nhập hợp lệ thì điều hướng thẳng thay vì hiển thị form Auth
+  useEffect(() => {
+    const existingUser = getAuthUser();
+    const existingToken = getAuthToken();
+    if (existingUser && existingToken) {
+      const isAdminAccount = Boolean(existingUser.role && existingUser.role.toLowerCase().includes('admin'));
+      const target = safeRedirect || (isAdminAccount ? '/admin/dashboard' : '/');
+      navigate(target, { replace: true });
+    }
+  }, [safeRedirect, navigate]);
+
+  // Clear errors & transient password inputs when switching modes
   const handleSwitchMode = (newMode: 'login' | 'register' | 'forgot') => {
     setMode(newMode);
     setErrors({});
     setErrorMsg(null);
     setErrorCode(null);
+    setPassword('');
+    setConfirmPassword('');
+    setShowPassword(false);
+    setShowConfirmPassword(false);
+    setNewPassword('');
+    setConfirmNewPassword('');
+    setShowNewPassword(false);
+    setShowConfirmNewPassword(false);
     setIsOtpStep(false);
     setOtpSuccessMessage(null);
     setForgotStep('email');
     setForgotSuccessMsg(null);
     if (newMode !== 'login') {
       setLoginSuccessBanner(null);
+    }
+    if (location.pathname.toLowerCase().includes('forgot-password') && newMode !== 'forgot') {
+      navigate(newMode === 'register' ? '/auth?mode=register' : '/auth', { replace: true });
     }
   };
 
@@ -186,6 +209,7 @@ export const AuthPage: React.FC = () => {
       });
 
       saveAuthToken(res.accessToken || res.token);
+      clearSessionExpiredFlag();
       const displayName = res.user.displayName || name || email.split('@')[0];
       const initials = displayName
         ? displayName.split(' ').map((n) => n[0]).join('').slice(0, 2).toUpperCase()
@@ -237,6 +261,7 @@ export const AuthPage: React.FC = () => {
       });
 
       saveAuthToken(res.accessToken || res.token);
+      clearSessionExpiredFlag();
       const displayName = res.user.displayName || fallbackName || loginEmail.split('@')[0];
       const initials = displayName
         ? displayName.split(' ').map((n) => n[0]).join('').slice(0, 2).toUpperCase()
@@ -536,12 +561,17 @@ export const AuthPage: React.FC = () => {
         )}
 
         {/* Session Expired / Auth Required Notice */}
-        {isExpired && (
+        {isExpired ? (
           <div className="p-3.5 rounded-2xl bg-amber-50 border-2 border-amber-500 text-amber-950 text-xs font-bold flex items-center gap-2.5 shadow-brutal-xs">
             <AlertCircle className="w-5 h-5 shrink-0 text-amber-600" />
             <span>Phiên làm việc đã hết hạn hoặc chưa được xác thực. Vui lòng đăng nhập lại để tiếp tục thao tác!</span>
           </div>
-        )}
+        ) : safeRedirect ? (
+          <div className="p-3.5 rounded-2xl bg-sky-50 border-2 border-sky-400 text-sky-950 text-xs font-bold flex items-center gap-2.5 shadow-brutal-xs">
+            <AlertCircle className="w-5 h-5 shrink-0 text-sky-600" />
+            <span>Vui lòng đăng nhập tài khoản để sử dụng tính năng này.</span>
+          </div>
+        ) : null}
 
         {/* Reset password success notice */}
         {mode === 'login' && loginSuccessBanner && (
@@ -1003,7 +1033,11 @@ export const AuthPage: React.FC = () => {
                   setPassword(e.target.value);
                   if (errors.password) setErrors((prev) => ({ ...prev, password: undefined }));
                 }}
-                placeholder="Nhập mật khẩu (tối thiểu 6 ký tự)"
+                placeholder={
+                  mode === 'register'
+                    ? 'Tối thiểu 8 ký tự (gồm chữ hoa, chữ thường, số)'
+                    : 'Nhập mật khẩu của bạn'
+                }
                 className={`w-full pl-9 pr-10 py-2 rounded-xl border-2 text-xs font-bold focus:outline-none transition-colors ${
                   errors.password
                     ? 'border-rose-500 bg-rose-50/50 text-rose-900 focus:ring-1 focus:ring-rose-500'
