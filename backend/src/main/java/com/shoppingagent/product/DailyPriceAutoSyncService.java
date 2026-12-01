@@ -244,8 +244,10 @@ public class DailyPriceAutoSyncService {
                     continue;
                 }
 
-                RetailPriceFetcherService.FetchAttempt attempt =
-                        retailPriceFetcherService.fetchPriceDetailed(target.getProductUrl());
+                String retailerCode = RetailPriceFetcherService.detectRetailer(target.getProductUrl()).code();
+                RetailPriceFetcherService.FetchAttempt attempt = "FPTSHOP".equals(retailerCode)
+                        ? retailPriceFetcherService.fetchPriceDetailed(target.getProductUrl(), target.getName())
+                        : retailPriceFetcherService.fetchPriceDetailed(target.getProductUrl());
 
                 if (attempt != null && attempt.isSuccess()) {
                     var fetched = attempt.data();
@@ -412,8 +414,15 @@ public class DailyPriceAutoSyncService {
                     continue;
                 }
 
-                RetailPriceFetcherService.FetchAttempt attempt =
-                        retailPriceFetcherService.fetchPriceDetailed(offer.getProductUrl());
+                String retailerCode = RetailPriceFetcherService.detectRetailer(offer.getProductUrl()).code();
+                RetailPriceFetcherService.FetchAttempt attempt;
+                if ("FPTSHOP".equals(retailerCode) && offer.getProduct() != null) {
+                    String variantHint = RetailPriceFetcherService.buildVariantHint(
+                            offer.getProduct().getName(), offer.getProduct().getSpecs());
+                    attempt = retailPriceFetcherService.fetchPriceDetailed(offer.getProductUrl(), variantHint);
+                } else {
+                    attempt = retailPriceFetcherService.fetchPriceDetailed(offer.getProductUrl());
+                }
 
                 if (attempt != null && attempt.isSuccess()) {
                     var fetched = attempt.data();

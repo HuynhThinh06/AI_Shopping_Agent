@@ -10,6 +10,7 @@ import logging
 import re
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -64,9 +65,19 @@ LEGACY_OLD_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 JSON_ORIG_PRICE_RE = re.compile(
-    r'"(?:originalPrice|marketPrice|oldPrice|listPrice|priceOld)"\s*:\s*(\d{6,10})',
+    r'\\?"(?:originalPrice|marketPrice|oldPrice|listPrice|priceOld)\\?"\s*:\s*(\d{6,10})',
     re.IGNORECASE,
 )
+PAIR_RAM_ROM_RE = re.compile(r"\b(\d{1,2})\s*(?:gb)?\s*/\s*(\d{2,4})\s*(gb|tb)\b")
+STORAGE_UNIT_RE = re.compile(r"\b(\d+(?:\.\d+)?)\s*(tb|gb)\b")
+RAM_GB_RE = re.compile(r"\b(\d{1,2})\s*gb\b")
+VARIANTS_ARRAY_START_RE = re.compile(r'"variants"\s*:\s*\[')
+FPT_RSC_PRICE_BLOCK_RE = re.compile(
+    r'"price"\s*:\s*(\d{6,10})\s*,\s*"loyaltyPoint"\s*:\s*\d+\s*,\s*"finalPrice"\s*:\s*(\d{6,10})\s*,\s*"discount"\s*:\s*(\d+)'
+)
+FPT_SPEC_PROPS = {"rom", "ram", "storage", "capacity", "version", "ramrom"}
+FPT_STORAGE_PROPS = {"rom", "storage", "capacity"}
+NEXT_F_CHUNK_PREFIX = 'self.__next_f.push([1,"'
 HTML_COMMENT_OR_TAG_RE = re.compile(r"<!--.*?-->|<[^>]+>", re.DOTALL)
 DISCONTINUED_TAG_RE = re.compile(
     r">\s*(?:SẢN\s+PHẨM\s+)?(?:NGƯNG|NGỪNG|DỪNG|TẠM\s+NGƯNG|TẠM\s+NGỪNG)\s+KINH\s+DOANH\s*<",
@@ -308,18 +319,294 @@ def extract_original_price_from_del(html: str, current_price: int) -> Optional[i
     return None
 
 
-def extract_price_from_html(html: str, source_url: str) -> Optional[FetchedRetailPrice]:
-    if not html or not html.strip():
+def fold_ascii(text: Optional[str]) -> str:
+    if not text:
+        return ""
+    s = unicodedata.normalize("NFKD", text)
+    s = "".join(ch for ch in s if not unicodedata.combining(ch))
+    return s.replace("đ", "d").replace("Đ", "D").lower().strip()
+
+
+def format_spec_capacity_token(raw: Any, allow_tb: bool) -> Optional[str]:
+    if raw is None:
+        return None
+    if isinstance(raw, (int, float)):
+        val = round(float(raw))
+        if val <= 0:
+            return None
+        if allow_tb and val >= 1024 and val % 1024 == 0:
+            return f"{val // 1024}TB"
+        return f"{val}GB"
+    text = str(raw).strip()
+    if not text:
+        return None
+    low = text.lower()
+    if "gb" in low or "tb" in low:
+        return text
+    if text.isdigit():
+        val = int(text)
+        if val <= 0:
+            return None
+        if allow_tb and val >= 1024 and val % 1024 == 0:
+            return f"{val // 1024}TB"
+        return f"{val}GB"
+    return text
+
+
+def build_variant_hint(product_name: Optional[str], specs: Optional[dict[str, Any]]) -> str:
+    parts: list[str] = []
+    if product_name and product_name.strip():
+        parts.append(product_name.strip())
+    if isinstance(specs, dict):
+        ram_part = format_spec_capacity_token(specs.get("ram"), False)
+        if ram_part:
+            parts.append(ram_part)
+        storage_part = format_spec_capacity_token(specs.get("storage"), True)
+        if storage_part:
+            parts.append(storage_part)
+    return " ".join(parts).strip()
+
+
+def extract_storage_gb(text: Optional[str]) -> Optional[int]:
+    if not text or not str(text).strip():
+        return None
+    low = fold_ascii(str(text))
+    m_pair = PAIR_RAM_ROM_RE.search(low)
+    if m_pair:
+        val = int(m_pair.group(2))
+        return val * 1024 if m_pair.group(3) == "tb" else val
+    best = -1
+    for num_str, unit in STORAGE_UNIT_RE.findall(low):
+        num = float(num_str)
+        gb = round(num * 1024.0) if unit == "tb" else round(num)
+        if gb >= 64 and gb > best:
+            best = gb
+    return best if best > 0 else None
+
+
+def extract_ram_gb(text: Optional[str], known_rom_gb: Optional[int] = None) -> Optional[int]:
+    if not text or not str(text).strip():
+        return None
+    low = fold_ascii(str(text))
+    m_pair = PAIR_RAM_ROM_RE.search(low)
+    if m_pair:
+        r = int(m_pair.group(1))
+        if 2 <= r <= 128:
+            return r
+    inferred_storage = known_rom_gb if known_rom_gb is not None else extract_storage_gb(low)
+    for num_str in RAM_GB_RE.findall(low):
+        r = int(num_str)
+        if r < 2 or r > 64:
+            continue
+        if inferred_storage is not None:
+            if r < inferred_storage and (r <= 32 or r in (48, 64)):
+                return r
+        elif r <= 32:
+            return r
+    return None
+
+
+def extract_sku_param(source_url: Optional[str]) -> Optional[str]:
+    if not source_url:
+        return None
+    try:
+        vals = parse_qs(urlparse(source_url).query).get("sku")
+        return vals[0] if vals else None
+    except Exception:
         return None
 
-    current_price = extract_price_from_jsonld(html, source_url)
-    if current_price is None:
-        current_price = extract_first_valid_price(PRESENT_SPAN_RE, html)
-    if current_price is None:
-        current_price = extract_first_valid_price(LEGACY_PRESENT_RE, html)
-    if current_price is None or current_price < 1000:
-        return None
 
+def decode_next_f_chunks(html: str) -> str:
+    if not html or NEXT_F_CHUNK_PREFIX not in html:
+        return ""
+    out: list[str] = []
+    n = len(html)
+    cursor = 0
+    plen = len(NEXT_F_CHUNK_PREFIX)
+    while cursor < n:
+        pos = html.find(NEXT_F_CHUNK_PREFIX, cursor)
+        if pos < 0:
+            break
+        str_start = pos + plen
+        i = str_start
+        closed = False
+        while i < n:
+            ch = html[i]
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                closed = True
+                break
+            i += 1
+        if not closed:
+            break
+        raw_escaped = html[str_start:i]
+        try:
+            decoded = json.loads('"' + raw_escaped + '"')
+            if isinstance(decoded, str) and decoded:
+                out.append(decoded)
+        except Exception:
+            pass
+        cursor = i + 1
+    return "\n".join(out)
+
+
+def extract_json_array_at(text: str, start_idx: int) -> Optional[str]:
+    if start_idx < 0 or start_idx >= len(text) or text[start_idx] != "[":
+        return None
+    depth = 0
+    in_str = False
+    esc = False
+    limit = min(len(text), start_idx + 800_000)
+    for i in range(start_idx, limit):
+        ch = text[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        else:
+            if ch == '"':
+                in_str = True
+            elif ch == "[":
+                depth += 1
+            elif ch == "]":
+                depth -= 1
+                if depth == 0:
+                    return text[start_idx : i + 1]
+    return None
+
+
+def _parse_group_storage_gb(display_value: Any, raw_value: Any) -> Optional[int]:
+    from_disp = extract_storage_gb(str(display_value or ""))
+    if from_disp is not None:
+        return from_disp
+    raw_str = str(raw_value or "").strip()
+    if raw_str.isdigit():
+        val = int(raw_str)
+        return val if val >= 32 else None
+    return extract_storage_gb(raw_str)
+
+
+def parse_fpt_spec_variants(html: str) -> list[dict[str, Any]]:
+    rsc = decode_next_f_chunks(html)
+    if not rsc:
+        return []
+    for m in VARIANTS_ARRAY_START_RE.finditer(rsc):
+        arr_json = extract_json_array_at(rsc, m.end() - 1)
+        if not arr_json or '"propertyName"' not in arr_json:
+            continue
+        try:
+            groups = json.loads(arr_json)
+        except Exception:
+            continue
+        if not isinstance(groups, list) or not groups:
+            continue
+        by_code: dict[str, dict[str, Any]] = {}
+        for grp in groups:
+            if not isinstance(grp, dict):
+                continue
+            prop = str(grp.get("propertyName") or "").strip()
+            disp_name = str(grp.get("displayName") or "").strip()
+            prop_lower = prop.lower()
+            disp_lower = fold_ascii(disp_name)
+            is_spec = (
+                prop_lower in FPT_SPEC_PROPS
+                or "dung luong" in disp_lower
+                or "bo nho" in disp_lower
+                or "phien ban" in disp_lower
+            )
+            if not is_spec:
+                continue
+            is_storage = (
+                prop_lower in FPT_STORAGE_PROPS
+                or "dung luong" in disp_lower
+                or "bo nho" in disp_lower
+            )
+            for val_obj in grp.get("values") or []:
+                if not isinstance(val_obj, dict):
+                    continue
+                group_rom_gb = (
+                    _parse_group_storage_gb(val_obj.get("displayValue"), val_obj.get("value"))
+                    if is_storage
+                    else None
+                )
+                for item in val_obj.get("items") or []:
+                    if not isinstance(item, dict):
+                        continue
+                    code = str(item.get("code") or "").strip()
+                    if not code or code in by_code:
+                        continue
+                    item_disp = str(item.get("displayName") or "").strip()
+                    item_name = str(item.get("name") or "").strip()
+                    combined = f"{item_disp} {item_name}"
+                    rom_gb = group_rom_gb if group_rom_gb is not None else extract_storage_gb(combined)
+                    ram_gb = extract_ram_gb(combined, rom_gb)
+                    price = parse_vnd_digits(item.get("price"))
+                    inv_raw = item.get("inventory")
+                    try:
+                        inventory = int(inv_raw) if inv_raw is not None else 1
+                    except Exception:
+                        inventory = 1
+                    by_code[code] = {
+                        "code": code,
+                        "display_name": item_disp,
+                        "name": item_name,
+                        "slug": str(item.get("slug") or "").strip(),
+                        "price": price,
+                        "inventory": inventory,
+                        "is_default_sku": bool(item.get("isDefaultSku")),
+                        "rom_gb": rom_gb,
+                        "ram_gb": ram_gb,
+                    }
+        if by_code:
+            return list(by_code.values())
+    return []
+
+
+def _extract_rendered_jsonld_sku(html: str) -> Optional[str]:
+    for raw_json in LD_JSON_RE.findall(html):
+        raw_clean = (raw_json or "").strip()
+        if not raw_clean:
+            continue
+        try:
+            parsed = json.loads(raw_clean)
+        except Exception:
+            continue
+        queue = list(parsed) if isinstance(parsed, list) else [parsed]
+        while queue:
+            node = queue.pop(0)
+            if not isinstance(node, dict):
+                continue
+            if str(node.get("@type") or "").lower() == "product" and node.get("sku"):
+                return str(node.get("sku")).strip()
+            graph = node.get("@graph")
+            if isinstance(graph, list):
+                queue.extend(graph)
+            elif isinstance(graph, dict):
+                queue.append(graph)
+    return None
+
+
+def _find_fpt_rsc_original_price(rsc: str, current_price: int) -> tuple[bool, Optional[int]]:
+    if not rsc:
+        return False, None
+    for list_raw, final_raw, disc_raw in FPT_RSC_PRICE_BLOCK_RE.findall(rsc):
+        list_price = parse_vnd_digits(list_raw)
+        final_price = parse_vnd_digits(final_raw)
+        discount = int(disc_raw)
+        if final_price == current_price:
+            if discount > 0 and list_price is not None and current_price < list_price <= round(current_price * 2.5):
+                return True, list_price
+            if discount == 0:
+                return True, None
+    return False, None
+
+
+def _extract_original_price_from_html(html: str, current_price: int) -> Optional[int]:
     original_price = extract_original_price_from_del(html, current_price)
     if original_price is None:
         legacy_old = extract_first_valid_price(LEGACY_OLD_RE, html)
@@ -331,11 +618,174 @@ def extract_price_from_html(html: str, source_url: str) -> Optional[FetchedRetai
             if cand is not None and current_price < cand <= round(current_price * 2.5):
                 original_price = cand
                 break
+    return original_price
+
+
+def resolve_fpt_variant(
+    html: str, source_url: str, expected_variant_text: Optional[str] = None
+) -> dict[str, Any]:
+    """Resolve exact FPT Shop variant from embedded RSC variants.
+    Returns dict with keys: status ('NOT_APPLICABLE'|'MATCHED'|'MISMATCH'),
+    fetched (FetchedRetailPrice|None), item (dict|None).
+    """
+    target_sku = extract_sku_param(source_url)
+    target_storage_gb = extract_storage_gb(expected_variant_text)
+    target_ram_gb = extract_ram_gb(expected_variant_text, target_storage_gb)
+
+    if target_storage_gb is None and target_ram_gb is None and target_sku is None:
+        return {"status": "NOT_APPLICABLE", "fetched": None, "item": None}
+
+    spec_items = parse_fpt_spec_variants(html)
+    if not spec_items:
+        return {"status": "NOT_APPLICABLE", "fetched": None, "item": None}
+
+    if target_storage_gb is not None or target_ram_gb is not None:
+        any_rom_declared = any(it["rom_gb"] is not None for it in spec_items)
+        filtered = []
+        for it in spec_items:
+            if target_storage_gb is not None and it["rom_gb"] is not None and it["rom_gb"] != target_storage_gb:
+                continue
+            if target_ram_gb is not None and it["ram_gb"] is not None and it["ram_gb"] != target_ram_gb:
+                continue
+            filtered.append(it)
+        if target_storage_gb is not None and any_rom_declared and not filtered:
+            return {"status": "MISMATCH", "fetched": None, "item": None}
+        candidates = filtered
+    else:
+        candidates = spec_items
+
+    if not candidates:
+        return {"status": "NOT_APPLICABLE", "fetched": None, "item": None}
+
+    matched: Optional[dict[str, Any]] = None
+    if target_storage_gb is None and target_ram_gb is None and target_sku is not None:
+        exact = next((it for it in spec_items if it["code"].lower() == target_sku.lower()), None)
+        if exact:
+            if exact["inventory"] > 0 and exact["price"] and exact["price"] >= 1000:
+                matched = exact
+            else:
+                siblings = [
+                    it
+                    for it in spec_items
+                    if it["inventory"] > 0
+                    and it["price"]
+                    and it["price"] >= 1000
+                    and it["rom_gb"] == exact["rom_gb"]
+                    and it["ram_gb"] == exact["ram_gb"]
+                ]
+                if siblings:
+                    matched = min(
+                        siblings,
+                        key=lambda it: (it["price"], not it["is_default_sku"], -it["inventory"]),
+                    )
+                elif exact["price"] and exact["price"] >= 1000:
+                    matched = exact
+
+    if matched is None and target_sku is not None:
+        matched = next(
+            (
+                it
+                for it in candidates
+                if it["code"].lower() == target_sku.lower()
+                and it["inventory"] > 0
+                and it["price"]
+                and it["price"] >= 1000
+            ),
+            None,
+        )
+
+    if matched is None:
+        in_stock_cands = [it for it in candidates if it["inventory"] > 0 and it["price"] and it["price"] >= 1000]
+        if in_stock_cands:
+            matched = min(
+                in_stock_cands,
+                key=lambda it: (
+                    it["price"],
+                    not (target_sku and it["code"].lower() == target_sku.lower()),
+                    not it["is_default_sku"],
+                    -it["inventory"],
+                ),
+            )
+        else:
+            priced_cands = [it for it in candidates if it["price"] and it["price"] >= 1000]
+            if priced_cands:
+                matched = min(
+                    priced_cands,
+                    key=lambda it: (
+                        not (target_sku and it["code"].lower() == target_sku.lower()),
+                        it["price"],
+                        not it["is_default_sku"],
+                    ),
+                )
+
+    if not matched or not matched["price"] or matched["price"] < 1000:
+        return {"status": "NOT_APPLICABLE", "fetched": None, "item": None}
+
+    current_price = int(matched["price"])
+    in_stock = matched["inventory"] > 0
+
+    rendered_sku = _extract_rendered_jsonld_sku(html)
+    if not rendered_sku:
+        rendered_sku = next((it["code"] for it in spec_items if it["is_default_sku"]), None)
+    rendered_rom_gb = next(
+        (it["rom_gb"] for it in spec_items if rendered_sku and it["code"].lower() == rendered_sku.lower()),
+        None,
+    )
+    same_variant = (rendered_sku is not None and matched["code"].lower() == rendered_sku.lower()) or (
+        matched["rom_gb"] is not None and rendered_rom_gb is not None and matched["rom_gb"] == rendered_rom_gb
+    )
+
+    original_price = None
+    if same_variant and in_stock:
+        rsc_explicit, rsc_orig = _find_fpt_rsc_original_price(decode_next_f_chunks(html), current_price)
+        if rsc_explicit:
+            original_price = rsc_orig
+        else:
+            original_price = _extract_original_price_from_html(html, current_price)
+    normalized_orig = normalize_original_price(current_price, original_price)
+    discount_pct = compute_discount_percent(current_price, normalized_orig)
+    _, retailer_label = detect_retailer(source_url)
+    note = (
+        f"Đồng bộ tự động ({retailer_label}, giảm {discount_pct}%)"
+        if discount_pct is not None
+        else f"Đồng bộ tự động ({retailer_label})"
+    )
+    fetched = FetchedRetailPrice(
+        price=current_price,
+        original_price=normalized_orig,
+        note=note[:255],
+        in_stock=in_stock,
+    )
+    return {"status": "MATCHED", "fetched": fetched, "item": matched}
+
+
+def extract_price_from_html(
+    html: str, source_url: str, expected_variant_text: Optional[str] = None
+) -> Optional[FetchedRetailPrice]:
+    if not html or not html.strip():
+        return None
+
+    retailer_code, retailer_label = detect_retailer(source_url)
+    if retailer_code == "FPTSHOP":
+        resolution = resolve_fpt_variant(html, source_url, expected_variant_text)
+        if resolution["status"] == "MISMATCH":
+            return None
+        if resolution["status"] == "MATCHED" and resolution["fetched"] is not None:
+            return resolution["fetched"]
+
+    current_price = extract_price_from_jsonld(html, source_url)
+    if current_price is None:
+        current_price = extract_first_valid_price(PRESENT_SPAN_RE, html)
+    if current_price is None:
+        current_price = extract_first_valid_price(LEGACY_PRESENT_RE, html)
+    if current_price is None or current_price < 1000:
+        return None
+
+    original_price = _extract_original_price_from_html(html, current_price)
 
     in_stock = (not OUT_OF_STOCK_JSONLD_RE.search(html)) or bool(INSTOCK_JSONLD_RE.search(html))
     normalized_orig = normalize_original_price(current_price, original_price)
     discount_pct = compute_discount_percent(current_price, normalized_orig)
-    _, retailer_label = detect_retailer(source_url)
     note = (
         f"Đồng bộ tự động ({retailer_label}, giảm {discount_pct}%)"
         if discount_pct is not None
@@ -358,7 +808,7 @@ def is_discontinued_html(html: str) -> bool:
 
 
 def fetch_retail_price(
-    url: str, timeout_sec: float
+    url: str, timeout_sec: float, expected_variant_text: Optional[str] = None
 ) -> tuple[Optional[FetchedRetailPrice], Optional[str], bool]:
     if not is_allowed_retail_url(url):
         return None, "URL nguồn chưa thuộc domain hỗ trợ", False
@@ -405,7 +855,14 @@ def fetch_retail_price(
     if is_discontinued_html(html):
         return None, "NGƯNG KINH DOANH trên trang nguồn", True
 
-    fetched = extract_price_from_html(html, url)
+    if detect_retailer(url)[0] == "FPTSHOP":
+        res = resolve_fpt_variant(html, url, expected_variant_text)
+        if res["status"] == "MISMATCH":
+            return None, "FPT Shop không có phiên bản RAM/ROM khớp với sản phẩm", False
+        if res["status"] == "MATCHED" and res["fetched"] is not None:
+            return res["fetched"], None, False
+
+    fetched = extract_price_from_html(html, url, expected_variant_text)
     if fetched is None:
         return None, "Không đọc được giá từ HTML trang nguồn", False
     return fetched, None, False
@@ -475,10 +932,11 @@ def main() -> int:
             if has_offers_table:
                 cur.execute(
                     """
-                    SELECT po.id, po.product_id, po.retailer_name, po.price, po.original_price, po.in_stock, po.product_url
+                    SELECT po.id, po.product_id, po.retailer_name, po.price, po.original_price, po.in_stock, po.product_url, p.name, p.specs
                     FROM product_offers po
                     JOIN products p ON p.id = po.product_id
                     WHERE po.is_active = TRUE
+                      AND p.is_active = TRUE
                       AND po.product_url IS NOT NULL
                       AND TRIM(po.product_url) <> ''
                     ORDER BY po.last_synced_at ASC NULLS FIRST, po.id ASC
@@ -501,8 +959,9 @@ def main() -> int:
                 discontinued_offers: list[tuple[int, int, str, str]] = []
                 affected_pids: set[int] = set()
 
-                for idx, (oid, pid, rname, existing_price, existing_orig, existing_stock, url) in enumerate(offer_targets, start=1):
-                    fetched, err, is_disc = fetch_retail_price(url, args.timeout)
+                for idx, (oid, pid, rname, existing_price, existing_orig, existing_stock, url, pname, pspecs) in enumerate(offer_targets, start=1):
+                    variant_hint = build_variant_hint(pname, pspecs) if detect_retailer(url)[0] == "FPTSHOP" else None
+                    fetched, err, is_disc = fetch_retail_price(url, args.timeout, variant_hint)
                     if fetched is None:
                         failed += 1
                         if is_disc:
@@ -642,7 +1101,7 @@ def main() -> int:
 
         with conn.cursor() as cur:
             for idx, (pid, pname, existing_price, existing_original, url) in enumerate(targets, start=1):
-                fetched, err, is_discontinued = fetch_retail_price(url, args.timeout)
+                fetched, err, is_discontinued = fetch_retail_price(url, args.timeout, pname)
                 if fetched is None:
                     failed += 1
                     if is_discontinued:

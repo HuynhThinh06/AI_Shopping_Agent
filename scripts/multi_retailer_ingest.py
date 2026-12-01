@@ -31,6 +31,19 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 import psycopg2
 from psycopg2.extras import Json
 
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+
+from local_daily_price_sync import (  # noqa: E402
+    _extract_rendered_jsonld_sku,
+    _find_fpt_rsc_original_price,
+    decode_next_f_chunks,
+    extract_ram_gb as fpt_extract_ram_gb,
+    extract_storage_gb as fpt_extract_storage_gb,
+    parse_fpt_spec_variants,
+)
+
 VN_TZ = timezone(timedelta(hours=7))
 
 HEADERS = {
@@ -531,6 +544,8 @@ def score_match(
         return (False, 0, "diff_gpu")
 
     if sig_a.category == "phone":
+        if (sig_a.storage_gb is None) != (sig_b.storage_gb is None):
+            return (False, 0, "missing_phone_storage")
         if sig_a.tier_tokens != sig_b.tier_tokens:
             return (False, 0, "diff_phone_tier")
         # Require same Apple/Samsung/Xiaomi model number+letter tokens (e.g. 16e vs 16, 14t vs 14, note 14 vs note 15)
@@ -837,37 +852,14 @@ def fetch_fpt_urls(category: str) -> List[str]:
     return re.findall(r"<loc>(https://fptshop\.com\.vn/[^<]+)</loc>", xml_text)
 
 
-def hydrate_fpt_pdp(url: str, category: str) -> Optional[CandidateProduct]:
+def hydrate_fpt_pdp_variants(url: str, category: str) -> List[Tuple[CandidateProduct, bool]]:
     try:
         page_html = http_get(url)
     except Exception:
-        return None
+        return []
     jld = parse_json_ld_product(page_html)
     if not jld:
-        return None
-    offers = jld.get("offers")
-    offer = offers[0] if isinstance(offers, list) and offers else (offers if isinstance(offers, dict) else {})
-    avail = str(offer.get("availability") or "")
-    in_stock = "OutOfStock" not in avail
-    try:
-        price = int(float(offer.get("price") or 0))
-    except Exception:
-        price = 0
-    if price < 1_000_000:
-        return None
-
-    # Try extracting line-through / marketPrice original price on FPT page
-    orig: Optional[int] = None
-    for pat in (
-        r'"(?:originalPrice|marketPrice|priceOrigin|oldPrice)"\s*:\s*(\d{6,11})',
-        r'line-through[^>]*>\s*([0-9.,]{6,15})\s*(?:₫|đ)',
-    ):
-        m_orig = re.search(pat, page_html)
-        if m_orig:
-            val = int(re.sub(r"[^\d]", "", m_orig.group(1)) or 0)
-            if price < val <= price * 2:
-                orig = val
-                break
+        return []
 
     raw_attrs: Dict[str, str] = {}
     for k, v in re.findall(r'"(?:name|displayName)"\s*:\s*"([^"]{2,50})"\s*,\s*"value"\s*:\s*"([^"]{1,100})"', page_html):
@@ -879,6 +871,7 @@ def hydrate_fpt_pdp(url: str, category: str) -> Optional[CandidateProduct]:
     img = jld.get("image")
     if isinstance(img, list):
         img = img[0] if img else None
+    image_url = img if isinstance(img, str) and img.startswith("https://") else None
     agg = jld.get("aggregateRating") or {}
     try:
         avg_rating = float(agg["ratingValue"]) if agg.get("ratingValue") else None
@@ -889,9 +882,158 @@ def hydrate_fpt_pdp(url: str, category: str) -> Optional[CandidateProduct]:
     except Exception:
         review_count = 0
 
-    name = str(jld.get("name") or "").strip()
-    if not name:
-        return None
+    base_name = str(jld.get("name") or "").strip()
+    if not base_name:
+        return []
+
+    spec_items = parse_fpt_spec_variants(page_html)
+    if spec_items:
+        grouped: Dict[Tuple[Optional[int], Optional[int]], List[Dict[str, Any]]] = {}
+        for it in spec_items:
+            p_val = it.get("price") or 0
+            if p_val < 1_000_000:
+                continue
+            key = (it.get("ram_gb"), it.get("rom_gb"))
+            grouped.setdefault(key, []).append(it)
+
+        if grouped:
+            rendered_sku = _extract_rendered_jsonld_sku(page_html) or next(
+                (it["code"] for it in spec_items if it.get("is_default_sku")), None
+            )
+            rendered_rom_gb = next(
+                (it.get("rom_gb") for it in spec_items if rendered_sku and it["code"].lower() == rendered_sku.lower()),
+                None,
+            )
+
+            default_key: Optional[Tuple[Optional[int], Optional[int]]] = None
+            for it in spec_items:
+                if it.get("is_default_sku") and it.get("inventory", 0) > 0 and (it.get("ram_gb"), it.get("rom_gb")) in grouped:
+                    default_key = (it.get("ram_gb"), it.get("rom_gb"))
+                    break
+            if default_key is None:
+                in_stock_keys = [
+                    k for k, items in grouped.items() if any(it.get("inventory", 0) > 0 for it in items)
+                ]
+                if in_stock_keys:
+                    default_key = min(
+                        in_stock_keys,
+                        key=lambda k: min(it["price"] for it in grouped[k] if it.get("inventory", 0) > 0),
+                    )
+                else:
+                    default_key = next(iter(grouped.keys()))
+
+            candidates: List[Tuple[CandidateProduct, bool]] = []
+            for key, items in grouped.items():
+                v_ram, v_rom = key
+                in_stock_items = [it for it in items if it.get("inventory", 0) > 0]
+                pool = in_stock_items if in_stock_items else items
+                best = min(
+                    pool,
+                    key=lambda it: (
+                        it["price"],
+                        not bool(it.get("is_default_sku")),
+                        -it.get("inventory", 0),
+                    ),
+                )
+                cand_price = int(best["price"])
+                cand_in_stock = best.get("inventory", 0) > 0
+
+                slug = (best.get("slug") or "").lstrip("/")
+                if slug.startswith("http://") or slug.startswith("https://"):
+                    pinned_url = slug
+                elif slug:
+                    pinned_url = f"https://fptshop.com.vn/{slug}"
+                else:
+                    pinned_url = url
+                if "sku=" not in pinned_url and best.get("code"):
+                    sep = "&" if "?" in pinned_url else "?"
+                    pinned_url = f"{pinned_url}{sep}sku={best['code']}"
+
+                cand_name = (best.get("display_name") or "").strip() or base_name
+                if category == "phone" and v_rom and not normalize_storage_gb(cand_name):
+                    suffix = f"{v_rom // 1024}TB" if v_rom >= 1024 and v_rom % 1024 == 0 else f"{v_rom}GB"
+                    cand_name = f"{cand_name} {suffix}"
+
+                specs = map_raw_specs_to_standard(category, raw_attrs, cand_name)
+                if v_rom:
+                    specs["storage"] = int(v_rom)
+                elif specs.get("storage") is None:
+                    inferred_st = fpt_extract_storage_gb(cand_name)
+                    if inferred_st:
+                        specs["storage"] = inferred_st
+                if v_ram:
+                    specs["ram"] = int(v_ram)
+                elif specs.get("ram") is None:
+                    inferred_ram = fpt_extract_ram_gb(cand_name, specs.get("storage"))
+                    if inferred_ram:
+                        specs["ram"] = inferred_ram
+
+                same_rendered = (rendered_sku and best["code"].lower() == rendered_sku.lower()) or (
+                    v_rom is not None and rendered_rom_gb is not None and v_rom == rendered_rom_gb
+                )
+                orig: Optional[int] = None
+                if same_rendered and cand_in_stock:
+                    rsc_explicit, rsc_orig = _find_fpt_rsc_original_price(decode_next_f_chunks(page_html), cand_price)
+                    if rsc_explicit:
+                        orig = rsc_orig
+                    else:
+                        for pat in (
+                            r'\\?"(?:originalPrice|marketPrice|priceOrigin|oldPrice)\\?"\s*:\s*(\d{6,11})',
+                            r'line-through[^>]*>\s*([0-9.,]{6,15})\s*(?:₫|đ)',
+                        ):
+                            m_orig = re.search(pat, page_html)
+                            if m_orig:
+                                val = int(re.sub(r"[^\d]", "", m_orig.group(1)) or 0)
+                                if cand_price < val <= cand_price * 2:
+                                    orig = val
+                                    break
+
+                cand = CandidateProduct(
+                    retailer_code="FPTSHOP",
+                    retailer_name="FPT Shop",
+                    category_code=category,
+                    name=cand_name,
+                    brand_raw=brand_raw,
+                    url=pinned_url,
+                    retailer_sku=f"FPT-{best['code']}"[:100],
+                    price=cand_price,
+                    original_price=orig,
+                    in_stock=cand_in_stock,
+                    image_url=image_url,
+                    avg_rating=avg_rating,
+                    review_count=review_count,
+                    specs=specs,
+                    raw_attributes=raw_attrs,
+                )
+                candidates.append((cand, key == default_key))
+
+            if candidates:
+                return candidates
+
+    offers = jld.get("offers")
+    offer = offers[0] if isinstance(offers, list) and offers else (offers if isinstance(offers, dict) else {})
+    avail = str(offer.get("availability") or "")
+    in_stock = "OutOfStock" not in avail
+    try:
+        price = int(float(offer.get("price") or 0))
+    except Exception:
+        price = 0
+    if price < 1_000_000:
+        return []
+
+    orig = None
+    for pat in (
+        r'\\?"(?:originalPrice|marketPrice|priceOrigin|oldPrice)\\?"\s*:\s*(\d{6,11})',
+        r'line-through[^>]*>\s*([0-9.,]{6,15})\s*(?:₫|đ)',
+    ):
+        m_orig = re.search(pat, page_html)
+        if m_orig:
+            val = int(re.sub(r"[^\d]", "", m_orig.group(1)) or 0)
+            if price < val <= price * 2:
+                orig = val
+                break
+
+    name = base_name
     sku = str(jld.get("sku") or url.rstrip("/").split("/")[-1])
     specs = map_raw_specs_to_standard(category, raw_attrs, name)
 
@@ -901,7 +1043,7 @@ def hydrate_fpt_pdp(url: str, category: str) -> Optional[CandidateProduct]:
         suffix = f"{st // 1024}TB" if st >= 1024 and st % 1024 == 0 else f"{st}GB"
         name = f"{name} {suffix}"
 
-    return CandidateProduct(
+    cand = CandidateProduct(
         retailer_code="FPTSHOP",
         retailer_name="FPT Shop",
         category_code=category,
@@ -912,12 +1054,23 @@ def hydrate_fpt_pdp(url: str, category: str) -> Optional[CandidateProduct]:
         price=price,
         original_price=orig,
         in_stock=in_stock,
-        image_url=img if isinstance(img, str) and img.startswith("https://") else None,
+        image_url=image_url,
         avg_rating=avg_rating,
         review_count=review_count,
         specs=specs,
         raw_attributes=raw_attrs,
     )
+    return [(cand, True)]
+
+
+def hydrate_fpt_pdp(url: str, category: str) -> Optional[CandidateProduct]:
+    variants = hydrate_fpt_pdp_variants(url, category)
+    if not variants:
+        return None
+    for cand, is_default in variants:
+        if is_default:
+            return cand
+    return variants[0][0]
 
 
 def ensure_product_offers_schema_and_backfill(cur, dry_run: bool) -> int:
@@ -1116,9 +1269,10 @@ def run_ingestion(args: argparse.Namespace) -> None:
         cur.execute("SELECT product_url FROM product_offers WHERE product_url IS NOT NULL AND TRIM(product_url) <> ''")
         for (offer_url,) in cur.fetchall():
             seen_urls.add(offer_url.strip())
-    print(f"[Seen URLs] Tracking {len(seen_urls)} existing product + offer URLs for idempotency.")
+    seen_base_urls: Set[str] = {u.split("?", 1)[0].rstrip("/") for u in seen_urls}
+    print(f"[Seen URLs] Tracking {len(seen_urls)} existing product + offer URLs ({len(seen_base_urls)} base slugs) for idempotency.")
 
-    def consider_candidate(category: str, cand: CandidateProduct) -> None:
+    def consider_candidate(category: str, cand: CandidateProduct, allow_new: bool = True) -> None:
         if cand.url in seen_urls or is_accessory_name(cand.name):
             return
         cand_sig = build_signature(category, cand.name, cand.brand_raw, cand.specs)
@@ -1136,7 +1290,7 @@ def run_ingestion(args: argparse.Namespace) -> None:
             # Prefer higher score, then exact closest price to existing DB price
             if prev is None or (sc, -abs(cand.price - pprice)) > (prev[5], -abs(prev[3].price - pprice)):
                 best_per_product_retailer[key] = (pid, pname, pprice, cand, reason, sc)
-        elif cand.in_stock and cand.price >= 1_500_000 and cand.image_url and len(cand.specs) >= 3:
+        elif allow_new and cand.in_stock and cand.price >= 1_500_000 and cand.image_url and len(cand.specs) >= 3:
             new_pool[category].append(cand)
 
     for category in ("phone", "laptop"):
@@ -1179,13 +1333,14 @@ def run_ingestion(args: argparse.Namespace) -> None:
         for url in fpt_target_urls:
             if hydrated_fpt_count >= args.max_pdp_per_source:
                 break
-            if url in seen_urls:
+            norm_url = url.strip().rstrip("/")
+            if url in seen_urls or norm_url in seen_base_urls:
                 continue
-            cand = hydrate_fpt_pdp(url, category)
+            variants = hydrate_fpt_pdp_variants(url, category)
             hydrated_fpt_count += 1
             time.sleep(args.delay)
-            if cand:
-                consider_candidate(category, cand)
+            for cand, is_default in variants:
+                consider_candidate(category, cand, allow_new=is_default)
 
     matched_offers = [(pid, pname, pprice, cand, reason) for (pid, pname, pprice, cand, reason, _) in best_per_product_retailer.values()]
 
