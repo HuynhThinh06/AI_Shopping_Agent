@@ -229,28 +229,56 @@ class MatchSignature:
 
 def load_env(env_path: str) -> Dict[str, str]:
     env: Dict[str, str] = {}
-    if not os.path.exists(env_path):
-        return env
-    with open(env_path, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            k, v = line.split("=", 1)
-            env[k.strip()] = v.strip().strip('"').strip("'")
+    if env_path and os.path.exists(env_path):
+        with open(env_path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                env[k.strip()] = v.strip().strip('"').strip("'")
+    for k in ("DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD"):
+        if os.environ.get(k):
+            env[k] = os.environ[k].strip()
     return env
 
 
 def open_db_connection(env: Dict[str, str]):
     return psycopg2.connect(
         host=env["DB_HOST"],
-        port=int(env.get("DB_PORT", 5432)),
+        port=int(env.get("DB_PORT") or 5432),
         dbname=env["DB_NAME"],
         user=env["DB_USER"],
         password=env["DB_PASSWORD"],
         sslmode="require",
         connect_timeout=15,
     )
+
+
+ACCESSORY_KEYWORDS = (
+    "op lung",
+    "dan man hinh",
+    "kinh cuong luc",
+    "cap sac",
+    "cu sac",
+    "sac du phong",
+    "tai nghe",
+    "chuot ",
+    "ban phim",
+    "balo",
+    "ba lo",
+    "tui chong soc",
+    "gia do",
+    "the nho",
+    "loa ",
+    "sim ",
+    "mieng dan",
+)
+
+
+def is_accessory_name(name: str) -> bool:
+    folded = f" {fold_ascii(name)} "
+    return any(kw in folded for kw in ACCESSORY_KEYWORDS)
 
 
 def detect_retailer(url: str) -> Tuple[str, str]:
@@ -1065,6 +1093,7 @@ def run_ingestion(args: argparse.Namespace) -> None:
         SELECT p.id, c.code, p.name, p.brand, p.price, p.specs, p.product_url
         FROM products p
         JOIN categories c ON p.category_id = c.id
+        WHERE p.product_url IS NOT NULL AND TRIM(p.product_url) <> ''
         ORDER BY p.id
         """
     )
@@ -1082,8 +1111,16 @@ def run_ingestion(args: argparse.Namespace) -> None:
     best_per_product_retailer: Dict[Tuple[int, str], Tuple[int, str, int, CandidateProduct, str, int]] = {}
     new_pool: Dict[str, List[CandidateProduct]] = {"phone": [], "laptop": []}
     seen_urls: Set[str] = {r[6].strip() for r in db_rows if r[6]}
+    cur.execute("SELECT to_regclass('public.product_offers')")
+    if cur.fetchone()[0] is not None:
+        cur.execute("SELECT product_url FROM product_offers WHERE product_url IS NOT NULL AND TRIM(product_url) <> ''")
+        for (offer_url,) in cur.fetchall():
+            seen_urls.add(offer_url.strip())
+    print(f"[Seen URLs] Tracking {len(seen_urls)} existing product + offer URLs for idempotency.")
 
     def consider_candidate(category: str, cand: CandidateProduct) -> None:
+        if cand.url in seen_urls or is_accessory_name(cand.name):
+            return
         cand_sig = build_signature(category, cand.name, cand.brand_raw, cand.specs)
         best_match = None
         best_score = -1
@@ -1099,7 +1136,7 @@ def run_ingestion(args: argparse.Namespace) -> None:
             # Prefer higher score, then exact closest price to existing DB price
             if prev is None or (sc, -abs(cand.price - pprice)) > (prev[5], -abs(prev[3].price - pprice)):
                 best_per_product_retailer[key] = (pid, pname, pprice, cand, reason, sc)
-        elif cand.in_stock and cand.image_url and len(cand.specs) >= 3:
+        elif cand.in_stock and cand.price >= 1_500_000 and cand.image_url and len(cand.specs) >= 3:
             new_pool[category].append(cand)
 
     for category in ("phone", "laptop"):
@@ -1140,8 +1177,10 @@ def run_ingestion(args: argparse.Namespace) -> None:
 
         hydrated_fpt_count = 0
         for url in fpt_target_urls:
-            if url in seen_urls or hydrated_fpt_count >= args.max_pdp_per_source:
+            if hydrated_fpt_count >= args.max_pdp_per_source:
                 break
+            if url in seen_urls:
+                continue
             cand = hydrate_fpt_pdp(url, category)
             hydrated_fpt_count += 1
             time.sleep(args.delay)
@@ -1190,6 +1229,17 @@ def run_ingestion(args: argparse.Namespace) -> None:
         cur.close()
         conn.close()
         print("\n[DRY-RUN COMPLETE] Zero database mutations were committed.")
+        write_github_step_summary(
+            dry_run=True,
+            matched_offers=matched_offers,
+            clustered_new=clustered_new,
+            upserted_matches=0,
+            inserted_products=0,
+            inserted_new_offers=0,
+            active_products=None,
+            multi_offer_products=None,
+            offers_by_retailer=[],
+        )
         return
 
     # Persist matched offers
@@ -1346,6 +1396,61 @@ def run_ingestion(args: argparse.Namespace) -> None:
     print(f"Total active products in DB: {active_products}")
     print(f"Products with >=2 active retailer offers: {multi_offer_products}")
     print(f"Offers breakdown by retailer: {offers_by_retailer}")
+    write_github_step_summary(
+        dry_run=False,
+        matched_offers=matched_offers,
+        clustered_new=clustered_new,
+        upserted_matches=upserted_matches,
+        inserted_products=inserted_products,
+        inserted_new_offers=inserted_new_offers,
+        active_products=active_products,
+        multi_offer_products=multi_offer_products,
+        offers_by_retailer=offers_by_retailer,
+    )
+
+
+def write_github_step_summary(
+    *,
+    dry_run: bool,
+    matched_offers: List[Tuple[int, str, int, CandidateProduct, str]],
+    clustered_new: Dict[str, List[List[CandidateProduct]]],
+    upserted_matches: int,
+    inserted_products: int,
+    inserted_new_offers: int,
+    active_products: Optional[int],
+    multi_offer_products: Optional[int],
+    offers_by_retailer: List[Tuple[str, int]],
+) -> None:
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not summary_path:
+        return
+    try:
+        mode = "DRY-RUN" if dry_run else "LIVE"
+        with open(summary_path, "a", encoding="utf-8") as sf:
+            sf.write(f"### Weekly Catalog Discovery & Ingest ({mode})\n\n")
+            if dry_run:
+                sf.write(f"- **Would match existing products:** {len(matched_offers)} offers\n")
+                sf.write(
+                    f"- **Would insert new products:** "
+                    f"{sum(len(v) for v in clustered_new.values())} canonical products\n\n"
+                )
+            else:
+                sf.write(f"- **Upserted matched offers:** {upserted_matches}\n")
+                sf.write(f"- **Inserted new products:** {inserted_products} ({inserted_new_offers} offers)\n")
+                sf.write(f"- **Total active products:** {active_products}\n")
+                sf.write(f"- **Products with >= 2 retailers:** {multi_offer_products}\n")
+                sf.write(f"- **Offers by retailer:** {offers_by_retailer}\n\n")
+
+            for cat in ("phone", "laptop"):
+                groups = clustered_new.get(cat) or []
+                if groups:
+                    sf.write(f"#### New {cat} ({len(groups)})\n")
+                    for grp in groups:
+                        desc = " + ".join(f"**{g.retailer_code}**: {g.name} ({g.price:,} đ)" for g in grp)
+                        sf.write(f"- {desc}\n")
+                    sf.write("\n")
+    except Exception as exc:
+        print(f"[Warn] Unable to write GITHUB_STEP_SUMMARY: {exc}")
 
 
 def parse_args() -> argparse.Namespace:
