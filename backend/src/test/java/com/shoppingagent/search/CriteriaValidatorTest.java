@@ -184,4 +184,28 @@ class CriteriaValidatorTest {
 
         assertThat(criteria.getBrand()).isEqualTo("Samsung,Xiaomi");
     }
+
+    @Test
+    @DisplayName("Fallback nhận diện đầy đủ các thương hiệu đang bán mới (Motorola, Nubia, Nokia, SingPC)")
+    void shouldDetectNewlyAddedCatalogBrands() {
+        ExtractedCriteria moto = new ExtractedCriteria();
+        moto.setCategoryCode("phone");
+        validatorService.validateAndNormalize(moto, "tìm điện thoại motorola pin trâu");
+        assertThat(moto.getBrand()).isEqualTo("Motorola");
+
+        ExtractedCriteria nubia = new ExtractedCriteria();
+        nubia.setCategoryCode("phone");
+        validatorService.validateAndNormalize(nubia, "Nubia V80 giá tốt");
+        assertThat(nubia.getBrand()).isEqualTo("Nubia");
+
+        ExtractedCriteria nokia = new ExtractedCriteria();
+        nokia.setCategoryCode("phone");
+        validatorService.validateAndNormalize(nokia, "nokia bền bỉ");
+        assertThat(nokia.getBrand()).isEqualTo("Nokia");
+
+        ExtractedCriteria singpc = new ExtractedCriteria();
+        singpc.setCategoryCode("laptop");
+        validatorService.validateAndNormalize(singpc, "laptop singpc giá rẻ");
+        assertThat(singpc.getBrand()).isEqualTo("SingPC");
+    }
 }

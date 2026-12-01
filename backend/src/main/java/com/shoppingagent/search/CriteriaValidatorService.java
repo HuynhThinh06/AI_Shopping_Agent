@@ -299,13 +299,14 @@ public class CriteriaValidatorService {
         if (q.contains("iphone") || (q.contains("apple") && "phone".equalsIgnoreCase(catCode))) {
             detectedBrands.add("iPhone");
         }
-        if (q.contains("asus") || q.contains("vivobook") || q.contains("zenbook") || q.contains("rog")) {
+        if (q.contains("asus") || q.contains("vivobook") || q.contains("zenbook") || q.contains("rog")
+                || Pattern.compile("(?<![\\p{L}0-9])tuf(?![\\p{L}0-9])").matcher(q).find()) {
             detectedBrands.add("Asus");
         }
         if (q.contains("dell") || q.contains("xps") || q.contains("inspiron") || q.contains("vostro")) {
             detectedBrands.add("Dell");
         }
-        if (Pattern.compile("(?<![\\p{L}0-9])(hp|pavilion|envy|spectre|victus)(?![\\p{L}0-9])").matcher(q).find()) {
+        if (Pattern.compile("(?<![\\p{L}0-9])(hp|pavilion|envy|spectre|victus|omnibook|probook|elitebook)(?![\\p{L}0-9])").matcher(q).find()) {
             detectedBrands.add("HP");
         }
         if (q.contains("lenovo") || q.contains("thinkpad") || q.contains("ideapad") || q.contains("legion") || q.contains("loq")) {
@@ -334,6 +335,28 @@ public class CriteriaValidatorService {
         }
         if (q.contains("honor")) {
             detectedBrands.add("HONOR");
+        }
+        if (q.contains("motorola") || Pattern.compile("(?<![\\p{L}0-9])moto(?![\\p{L}0-9])").matcher(q).find()) {
+            detectedBrands.add("Motorola");
+        }
+        if (q.contains("nokia")) {
+            detectedBrands.add("Nokia");
+        }
+        if (q.contains("tecno")) {
+            detectedBrands.add("Tecno");
+        }
+        if (q.contains("nubia")) {
+            detectedBrands.add("Nubia");
+        }
+        if (q.contains("nothing phone")
+                || ("phone".equalsIgnoreCase(catCode) && Pattern.compile("(?<![\\p{L}0-9])nothing(?![\\p{L}0-9])").matcher(q).find())) {
+            detectedBrands.add("Nothing");
+        }
+        if (q.contains("masstel")) {
+            detectedBrands.add("Masstel");
+        }
+        if (q.contains("singpc")) {
+            detectedBrands.add("SingPC");
         }
 
         if (detectedBrands.size() >= 2) {
@@ -371,6 +394,24 @@ public class CriteriaValidatorService {
                     clean = "HONOR";
                 } else if (clean.equalsIgnoreCase("vivo")) {
                     clean = "Vivo";
+                } else if (clean.equalsIgnoreCase("oppo")) {
+                    clean = "OPPO";
+                } else if (clean.equalsIgnoreCase("realme")) {
+                    clean = "realme";
+                } else if (clean.equalsIgnoreCase("motorola") || clean.equalsIgnoreCase("moto")) {
+                    clean = "Motorola";
+                } else if (clean.equalsIgnoreCase("nokia")) {
+                    clean = "Nokia";
+                } else if (clean.equalsIgnoreCase("tecno")) {
+                    clean = "Tecno";
+                } else if (clean.equalsIgnoreCase("nubia")) {
+                    clean = "Nubia";
+                } else if (clean.equalsIgnoreCase("nothing")) {
+                    clean = "Nothing";
+                } else if (clean.equalsIgnoreCase("masstel")) {
+                    clean = "Masstel";
+                } else if (clean.equalsIgnoreCase("singpc")) {
+                    clean = "SingPC";
                 }
                 if (!normalized.contains(clean)) {
                     normalized.add(clean);
