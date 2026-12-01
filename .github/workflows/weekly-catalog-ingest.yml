@@ -1,0 +1,102 @@
+name: Weekly New Product Discovery & Ingest
+
+on:
+  schedule:
+    # Chạy định kỳ mỗi tuần 1 lần vào 02:00 sáng Chủ nhật giờ Việt Nam (19:00 UTC Thứ 7)
+    - cron: '0 19 * * 6'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Chỉ chạy thử nghiệm (--dry-run), không ghi vào DB'
+        required: false
+        default: false
+        type: boolean
+      max_new_per_cat:
+        description: 'Số lượng sản phẩm mới tối đa thêm mới cho mỗi ngành hàng (phone / laptop)'
+        required: false
+        default: '6'
+        type: string
+
+concurrency:
+  group: weekly-catalog-ingest
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  discover-and-ingest:
+    name: Discover & Ingest New Products (CellphoneS + FPT Shop)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install PostgreSQL client driver
+        run: pip install --no-cache-dir psycopg2-binary
+
+      - name: Run Multi-Retailer Discovery & Ingestion
+        env:
+          DB_HOST: ${{ secrets.DB_HOST }}
+          DB_PORT: ${{ secrets.DB_PORT || '5432' }}
+          DB_NAME: ${{ secrets.DB_NAME }}
+          DB_USER: ${{ secrets.DB_USER }}
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+          MAX_NEW_PER_CAT: ${{ github.event.inputs.max_new_per_cat || '6' }}
+        run: |
+          if [ -z "$DB_HOST" ] || [ -z "$DB_NAME" ] || [ -z "$DB_USER" ] || [ -z "$DB_PASSWORD" ]; then
+            echo "Skipping weekly catalog ingest: DB_HOST, DB_NAME, DB_USER, or DB_PASSWORD secret is not configured."
+            if [ -n "$GITHUB_STEP_SUMMARY" ]; then
+              {
+                echo "### Weekly Catalog Discovery & Ingest — Skipped"
+                echo ""
+                echo "Vui lòng cấu hình đủ 4 GitHub Repository Secrets sau tại **Settings → Secrets and variables → Actions**:"
+                echo "- \`DB_HOST\`"
+                echo "- \`DB_NAME\`"
+                echo "- \`DB_USER\`"
+                echo "- \`DB_PASSWORD\`"
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit 0
+          fi
+
+          EXTRA_ARGS=""
+          if [ "$DRY_RUN" = "true" ]; then
+            EXTRA_ARGS="--dry-run"
+          fi
+
+          MAX_NEW="${MAX_NEW_PER_CAT:-6}"
+          python -u scripts/multi_retailer_ingest.py \
+            --limit-cps 120 \
+            --limit-fpt 150 \
+            --max-pdp-per-source 60 \
+            --max-new-per-cat "$MAX_NEW" \
+            --delay 0.25 \
+            $EXTRA_ARGS
+
+      - name: Sync Multi-Retailer Reviews (CellphoneS + FPT Shop)
+        env:
+          DB_HOST: ${{ secrets.DB_HOST }}
+          DB_PORT: ${{ secrets.DB_PORT || '5432' }}
+          DB_NAME: ${{ secrets.DB_NAME }}
+          DB_USER: ${{ secrets.DB_USER }}
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+        run: |
+          if [ -z "$DB_HOST" ] || [ -z "$DB_NAME" ] || [ -z "$DB_USER" ] || [ -z "$DB_PASSWORD" ]; then
+            echo "Skipping review sync: database secrets are not configured."
+            exit 0
+          fi
+
+          EXTRA_ARGS=""
+          if [ "$DRY_RUN" = "true" ]; then
+            EXTRA_ARGS="--dry-run"
+          fi
+
+          python -u scripts/sync_retailer_reviews.py --delay 0.25 $EXTRA_ARGS
