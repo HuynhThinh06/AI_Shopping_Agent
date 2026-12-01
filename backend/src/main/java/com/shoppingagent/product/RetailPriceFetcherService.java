@@ -19,6 +19,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.text.Normalizer;
 import java.time.Duration;
 import java.util.*;
 import java.util.regex.Matcher;
@@ -98,6 +99,17 @@ public class RetailPriceFetcherService {
     );
 
     private static final Pattern CODE_PARAM_PATTERN = Pattern.compile("[?&]code=([^&#]+)");
+    private static final Pattern SKU_PARAM_PATTERN = Pattern.compile("[?&]sku=([^&#]+)");
+    private static final Pattern PAIR_RAM_ROM_PATTERN = Pattern.compile("\\b(\\d{1,2})\\s*(?:gb)?\\s*/\\s*(\\d{2,4})\\s*(gb|tb)\\b");
+    private static final Pattern STORAGE_UNIT_PATTERN = Pattern.compile("\\b(\\d+(?:\\.\\d+)?)\\s*(tb|gb)\\b");
+    private static final Pattern RAM_GB_PATTERN = Pattern.compile("\\b(\\d{1,2})\\s*gb\\b");
+    private static final Pattern VARIANTS_ARRAY_START_PATTERN = Pattern.compile("\"variants\"\\s*:\\s*\\[");
+    private static final Pattern FPT_RSC_PRICE_BLOCK_PATTERN = Pattern.compile(
+            "\"price\"\\s*:\\s*(\\d{6,10})\\s*,\\s*\"loyaltyPoint\"\\s*:\\s*\\d+\\s*,\\s*\"finalPrice\"\\s*:\\s*(\\d{6,10})\\s*,\\s*\"discount\"\\s*:\\s*(\\d+)"
+    );
+    private static final Set<String> FPT_SPEC_PROPS = Set.of("rom", "ram", "storage", "capacity", "version", "ramrom");
+    private static final Set<String> FPT_STORAGE_PROPS = Set.of("rom", "storage", "capacity");
+    private static final String NEXT_F_CHUNK_PREFIX = "self.__next_f.push([1,\"";
     private static final Pattern HTML_COMMENT_OR_TAG = Pattern.compile("<!--.*?-->|<[^>]+>", Pattern.DOTALL);
     private static final Pattern DISCONTINUED_TAG_PATTERN = Pattern.compile(
             ">\\s*(?:SẢN\\s+PHẨM\\s+)?(?:NGƯNG|NGỪNG|DỪNG|TẠM\\s+NGƯNG|TẠM\\s+NGỪNG)\\s+KINH\\s+DOANH\\s*<",
@@ -256,6 +268,10 @@ public class RetailPriceFetcherService {
     }
 
     public FetchAttempt fetchPriceDetailed(String productUrl) {
+        return fetchPriceDetailed(productUrl, null);
+    }
+
+    public FetchAttempt fetchPriceDetailed(String productUrl, String expectedVariantText) {
         if (!isAllowedRetailUrl(productUrl)) {
             return new FetchAttempt(null, "URL nguồn chưa thuộc domain hỗ trợ tự động", false);
         }
@@ -303,7 +319,17 @@ public class RetailPriceFetcherService {
                 log.info("[RetailPriceFetcher] Detected discontinued product on retail page url={}", productUrl);
                 return new FetchAttempt(null, "Ngừng kinh doanh trên trang nguồn", false, true);
             }
-            Optional<FetchedRetailPrice> parsed = extractPriceFromHtml(html, productUrl);
+            if ("FPTSHOP".equals(detectRetailer(productUrl).code())) {
+                FptVariantResolution resolution = resolveFptVariantFromHtml(html, productUrl, expectedVariantText);
+                if (resolution.status() == FptVariantStatus.MISMATCH) {
+                    log.warn("[RetailPriceFetcher] FPT variant mismatch for url={}, hint={}", productUrl, expectedVariantText);
+                    return new FetchAttempt(null, "FPT Shop không có phiên bản RAM/ROM khớp với sản phẩm", false, false);
+                }
+                if (resolution.status() == FptVariantStatus.MATCHED && resolution.price() != null) {
+                    return new FetchAttempt(resolution.price(), null, false);
+                }
+            }
+            Optional<FetchedRetailPrice> parsed = extractPriceFromHtml(html, productUrl, expectedVariantText);
             if (parsed.isEmpty()) {
                 log.warn("[RetailPriceFetcher] Unable to parse price from HTML for url={}", productUrl);
                 return new FetchAttempt(null, "Không đọc được giá từ HTML trang nguồn", false);
@@ -322,8 +348,22 @@ public class RetailPriceFetcherService {
     }
 
     public Optional<FetchedRetailPrice> extractPriceFromHtml(String html, String sourceUrl) {
+        return extractPriceFromHtml(html, sourceUrl, null);
+    }
+
+    public Optional<FetchedRetailPrice> extractPriceFromHtml(String html, String sourceUrl, String expectedVariantText) {
         if (html == null || html.isBlank()) {
             return Optional.empty();
+        }
+
+        if ("FPTSHOP".equals(detectRetailer(sourceUrl).code())) {
+            FptVariantResolution resolution = resolveFptVariantFromHtml(html, sourceUrl, expectedVariantText);
+            if (resolution.status() == FptVariantStatus.MISMATCH) {
+                return Optional.empty();
+            }
+            if (resolution.status() == FptVariantStatus.MATCHED && resolution.price() != null) {
+                return Optional.of(resolution.price());
+            }
         }
 
         Long currentPrice = extractPriceFromJsonLd(html, sourceUrl);
@@ -337,6 +377,25 @@ public class RetailPriceFetcherService {
             return Optional.empty();
         }
 
+        Long originalPrice = extractOriginalPriceFromHtml(html, currentPrice);
+        boolean inStock = !OUT_OF_STOCK_JSONLD_PATTERN.matcher(html).find()
+                || INSTOCK_JSONLD_PATTERN.matcher(html).find();
+
+        return Optional.of(buildFetchedPrice(sourceUrl, currentPrice, originalPrice, inStock));
+    }
+
+    private FetchedRetailPrice buildFetchedPrice(String sourceUrl, Long currentPrice, Long originalPrice, boolean inStock) {
+        Long normalizedOriginal = PriceHistoryService.normalizeOriginalPrice(currentPrice, originalPrice);
+        Integer discountPct = PriceHistoryService.computeDiscountPercent(currentPrice, normalizedOriginal);
+        RetailerInfo retailer = detectRetailer(sourceUrl);
+        String label = "OTHER".equals(retailer.code()) ? extractHostLabel(sourceUrl) : retailer.name();
+        String note = discountPct != null
+                ? String.format("Đồng bộ tự động (%s, giảm %d%%)", label, discountPct)
+                : String.format("Đồng bộ tự động (%s)", label);
+        return new FetchedRetailPrice(currentPrice, normalizedOriginal, note, inStock);
+    }
+
+    private Long extractOriginalPriceFromHtml(String html, long currentPrice) {
         Long originalPrice = extractOriginalPriceFromDel(html, currentPrice);
         if (originalPrice == null) {
             Long legacyOld = extractFirstValidPrice(LEGACY_OLD_PATTERN, html);
@@ -354,19 +413,7 @@ public class RetailPriceFetcherService {
                 }
             }
         }
-
-        boolean inStock = !OUT_OF_STOCK_JSONLD_PATTERN.matcher(html).find()
-                || INSTOCK_JSONLD_PATTERN.matcher(html).find();
-
-        Long normalizedOriginal = PriceHistoryService.normalizeOriginalPrice(currentPrice, originalPrice);
-        Integer discountPct = PriceHistoryService.computeDiscountPercent(currentPrice, normalizedOriginal);
-        RetailerInfo retailer = detectRetailer(sourceUrl);
-        String label = "OTHER".equals(retailer.code()) ? extractHostLabel(sourceUrl) : retailer.name();
-        String note = discountPct != null
-                ? String.format("Đồng bộ tự động (%s, giảm %d%%)", label, discountPct)
-                : String.format("Đồng bộ tự động (%s)", label);
-
-        return Optional.of(new FetchedRetailPrice(currentPrice, normalizedOriginal, note, inStock));
+        return originalPrice;
     }
 
     private Long extractPriceFromJsonLd(String html, String sourceUrl) {
@@ -535,6 +582,577 @@ public class RetailPriceFetcherService {
         } catch (NumberFormatException ex) {
             return null;
         }
+    }
+
+    public static String buildVariantHint(String productName, Map<String, Object> specs) {
+        StringBuilder sb = new StringBuilder();
+        if (productName != null && !productName.isBlank()) {
+            sb.append(productName.trim());
+        }
+        if (specs != null) {
+            String ramPart = formatSpecCapacityToken(specs.get("ram"), false);
+            if (ramPart != null) {
+                if (!sb.isEmpty()) sb.append(' ');
+                sb.append(ramPart);
+            }
+            String storagePart = formatSpecCapacityToken(specs.get("storage"), true);
+            if (storagePart != null) {
+                if (!sb.isEmpty()) sb.append(' ');
+                sb.append(storagePart);
+            }
+        }
+        return sb.toString().trim();
+    }
+
+    private static String formatSpecCapacityToken(Object raw, boolean allowTb) {
+        if (raw == null) return null;
+        if (raw instanceof Number num) {
+            long val = Math.round(num.doubleValue());
+            if (val <= 0) return null;
+            if (allowTb && val >= 1024 && val % 1024 == 0) {
+                return (val / 1024) + "TB";
+            }
+            return val + "GB";
+        }
+        String text = String.valueOf(raw).trim();
+        if (text.isEmpty()) return null;
+        String lower = text.toLowerCase(Locale.ROOT);
+        if (lower.contains("gb") || lower.contains("tb")) {
+            return text;
+        }
+        try {
+            long val = Long.parseLong(text);
+            if (val <= 0) return null;
+            if (allowTb && val >= 1024 && val % 1024 == 0) {
+                return (val / 1024) + "TB";
+            }
+            return val + "GB";
+        } catch (NumberFormatException ignored) {
+            return text;
+        }
+    }
+
+    private enum FptVariantStatus {
+        NOT_APPLICABLE,
+        MATCHED,
+        MISMATCH
+    }
+
+    private record FptVariantResolution(FptVariantStatus status, FetchedRetailPrice price) {}
+
+    private record FptSpecItem(
+            String code,
+            String displayName,
+            String name,
+            Long price,
+            int inventory,
+            boolean isDefaultSku,
+            Integer romGb,
+            Integer ramGb
+    ) {}
+
+    private record RenderedJsonLdInfo(String sku, Long price) {}
+
+    private record FptRscOrigLookup(boolean explicitlyFound, Long originalPrice) {}
+
+    private FptRscOrigLookup findFptRscOriginalPrice(String rsc, long currentPrice) {
+        if (rsc == null || rsc.isEmpty()) {
+            return new FptRscOrigLookup(false, null);
+        }
+        Matcher m = FPT_RSC_PRICE_BLOCK_PATTERN.matcher(rsc);
+        while (m.find()) {
+            Long listPrice = parseVndDigits(m.group(1));
+            Long finalPrice = parseVndDigits(m.group(2));
+            long discount = 0L;
+            try {
+                discount = Long.parseLong(m.group(3));
+            } catch (NumberFormatException ignored) {
+                discount = 0L;
+            }
+            if (finalPrice != null && finalPrice == currentPrice) {
+                if (discount > 0 && listPrice != null && listPrice > currentPrice && listPrice <= Math.round(currentPrice * 2.5)) {
+                    return new FptRscOrigLookup(true, listPrice);
+                }
+                if (discount == 0) {
+                    return new FptRscOrigLookup(true, null);
+                }
+            }
+        }
+        return new FptRscOrigLookup(false, null);
+    }
+
+    private FptVariantResolution resolveFptVariantFromHtml(String html, String sourceUrl, String expectedVariantText) {
+        String targetSku = extractSkuParam(sourceUrl);
+        Integer targetStorageGb = extractStorageGb(expectedVariantText);
+        Integer targetRamGb = extractRamGb(expectedVariantText, targetStorageGb);
+
+        if (targetStorageGb == null && targetRamGb == null && targetSku == null) {
+            return new FptVariantResolution(FptVariantStatus.NOT_APPLICABLE, null);
+        }
+
+        String rsc = decodeNextFChunks(html);
+        if (rsc.isEmpty()) {
+            return new FptVariantResolution(FptVariantStatus.NOT_APPLICABLE, null);
+        }
+
+        List<FptSpecItem> specItems = extractFptSpecItems(rsc);
+        if (specItems.isEmpty()) {
+            return new FptVariantResolution(FptVariantStatus.NOT_APPLICABLE, null);
+        }
+
+        List<FptSpecItem> candidates;
+        if (targetStorageGb != null || targetRamGb != null) {
+            boolean anyRomDeclared = specItems.stream().anyMatch(it -> it.romGb() != null);
+            List<FptSpecItem> filtered = new ArrayList<>();
+            for (FptSpecItem item : specItems) {
+                if (targetStorageGb != null && item.romGb() != null && !Objects.equals(item.romGb(), targetStorageGb)) {
+                    continue;
+                }
+                if (targetRamGb != null && item.ramGb() != null && !Objects.equals(item.ramGb(), targetRamGb)) {
+                    continue;
+                }
+                filtered.add(item);
+            }
+            if (targetStorageGb != null && anyRomDeclared && filtered.isEmpty()) {
+                return new FptVariantResolution(FptVariantStatus.MISMATCH, null);
+            }
+            candidates = filtered;
+        } else {
+            candidates = specItems;
+        }
+
+        if (candidates.isEmpty()) {
+            return new FptVariantResolution(FptVariantStatus.NOT_APPLICABLE, null);
+        }
+
+        FptSpecItem matched = selectBestFptCandidate(candidates, specItems, targetSku, targetStorageGb, targetRamGb);
+        if (matched == null || matched.price() == null || matched.price() < 1000L) {
+            return new FptVariantResolution(FptVariantStatus.NOT_APPLICABLE, null);
+        }
+
+        boolean inStock = matched.inventory() > 0;
+        RenderedJsonLdInfo jsonLdInfo = extractRenderedJsonLdInfo(html);
+        String renderedSku = jsonLdInfo.sku();
+        if (renderedSku == null || renderedSku.isBlank()) {
+            renderedSku = specItems.stream()
+                    .filter(FptSpecItem::isDefaultSku)
+                    .map(FptSpecItem::code)
+                    .findFirst()
+                    .orElse(null);
+        }
+        Integer renderedRomGb = null;
+        if (renderedSku != null) {
+            String finalRenderedSku = renderedSku;
+            renderedRomGb = specItems.stream()
+                    .filter(it -> finalRenderedSku.equalsIgnoreCase(it.code()))
+                    .map(FptSpecItem::romGb)
+                    .filter(Objects::nonNull)
+                    .findFirst()
+                    .orElse(null);
+        }
+
+        boolean sameVariantAsRenderedPage = (renderedSku != null && matched.code().equalsIgnoreCase(renderedSku))
+                || (matched.romGb() != null && renderedRomGb != null && matched.romGb().equals(renderedRomGb));
+
+        Long originalPrice = null;
+        if (sameVariantAsRenderedPage && inStock) {
+            FptRscOrigLookup rscOrig = findFptRscOriginalPrice(rsc, matched.price());
+            if (rscOrig.explicitlyFound()) {
+                originalPrice = rscOrig.originalPrice();
+            } else {
+                originalPrice = extractOriginalPriceFromHtml(html, matched.price());
+            }
+        }
+
+        return new FptVariantResolution(
+                FptVariantStatus.MATCHED,
+                buildFetchedPrice(sourceUrl, matched.price(), originalPrice, inStock)
+        );
+    }
+
+    private FptSpecItem selectBestFptCandidate(
+            List<FptSpecItem> candidates,
+            List<FptSpecItem> allSpecItems,
+            String targetSku,
+            Integer targetStorageGb,
+            Integer targetRamGb) {
+        if (targetStorageGb == null && targetRamGb == null && targetSku != null) {
+            Optional<FptSpecItem> exact = allSpecItems.stream()
+                    .filter(it -> targetSku.equalsIgnoreCase(it.code()))
+                    .findFirst();
+            if (exact.isPresent()) {
+                FptSpecItem targetItem = exact.get();
+                if (targetItem.inventory() > 0 && targetItem.price() != null && targetItem.price() >= 1000L) {
+                    return targetItem;
+                }
+                // Sibling color with same RAM/ROM that is in stock
+                Optional<FptSpecItem> siblingInStock = allSpecItems.stream()
+                        .filter(it -> it.inventory() > 0 && it.price() != null && it.price() >= 1000L)
+                        .filter(it -> Objects.equals(it.romGb(), targetItem.romGb())
+                                && Objects.equals(it.ramGb(), targetItem.ramGb()))
+                        .min(Comparator.comparingLong(FptSpecItem::price)
+                                .thenComparing(Comparator.comparing(FptSpecItem::isDefaultSku).reversed())
+                                .thenComparing(Comparator.comparingInt(FptSpecItem::inventory).reversed()));
+                if (siblingInStock.isPresent()) {
+                    return siblingInStock.get();
+                }
+                if (targetItem.price() != null && targetItem.price() >= 1000L) {
+                    return targetItem;
+                }
+            }
+        }
+
+        if (targetSku != null) {
+            Optional<FptSpecItem> pinnedInStock = candidates.stream()
+                    .filter(it -> targetSku.equalsIgnoreCase(it.code())
+                            && it.inventory() > 0
+                            && it.price() != null
+                            && it.price() >= 1000L)
+                    .findFirst();
+            if (pinnedInStock.isPresent()) {
+                return pinnedInStock.get();
+            }
+        }
+
+        Optional<FptSpecItem> bestInStock = candidates.stream()
+                .filter(it -> it.inventory() > 0 && it.price() != null && it.price() >= 1000L)
+                .min(Comparator.comparingLong(FptSpecItem::price)
+                        .thenComparing(it -> !(targetSku != null && targetSku.equalsIgnoreCase(it.code())))
+                        .thenComparing(it -> !it.isDefaultSku())
+                        .thenComparing(Comparator.comparingInt(FptSpecItem::inventory).reversed()));
+        if (bestInStock.isPresent()) {
+            return bestInStock.get();
+        }
+
+        return candidates.stream()
+                .filter(it -> it.price() != null && it.price() >= 1000L)
+                .min(Comparator.comparing((FptSpecItem it) -> !(targetSku != null && targetSku.equalsIgnoreCase(it.code())))
+                        .thenComparingLong(FptSpecItem::price)
+                        .thenComparing(it -> !it.isDefaultSku()))
+                .orElse(null);
+    }
+
+    private String decodeNextFChunks(String html) {
+        if (html == null || !html.contains(NEXT_F_CHUNK_PREFIX)) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder();
+        int len = html.length();
+        int cursor = 0;
+        while (cursor < len) {
+            int pos = html.indexOf(NEXT_F_CHUNK_PREFIX, cursor);
+            if (pos < 0) {
+                break;
+            }
+            int strStart = pos + NEXT_F_CHUNK_PREFIX.length();
+            int i = strStart;
+            boolean closed = false;
+            while (i < len) {
+                char ch = html.charAt(i);
+                if (ch == '\\') {
+                    i += 2;
+                    continue;
+                }
+                if (ch == '"') {
+                    closed = true;
+                    break;
+                }
+                i++;
+            }
+            if (!closed) {
+                break;
+            }
+            String rawEscaped = html.substring(strStart, i);
+            try {
+                String decoded = objectMapper.readValue("\"" + rawEscaped + "\"", String.class);
+                if (decoded != null && !decoded.isEmpty()) {
+                    out.append(decoded).append('\n');
+                }
+            } catch (Exception ignored) {
+                // Skip non-JSON chunk cleanly
+            }
+            cursor = i + 1;
+        }
+        return out.toString();
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<FptSpecItem> extractFptSpecItems(String rsc) {
+        Matcher m = VARIANTS_ARRAY_START_PATTERN.matcher(rsc);
+        while (m.find()) {
+            String arrayJson = extractBalancedJsonArray(rsc, m.end() - 1);
+            if (arrayJson == null || !arrayJson.contains("\"propertyName\"")) {
+                continue;
+            }
+            try {
+                Object parsed = objectMapper.readValue(arrayJson, Object.class);
+                if (!(parsed instanceof List<?> groups) || groups.isEmpty()) {
+                    continue;
+                }
+                Map<String, FptSpecItem> byCode = new LinkedHashMap<>();
+                for (Object grpObj : groups) {
+                    if (!(grpObj instanceof Map<?, ?> rawGrp)) continue;
+                    Map<String, Object> grp = (Map<String, Object>) rawGrp;
+                    String prop = rawString(grp.get("propertyName"));
+                    String dispName = rawString(grp.get("displayName"));
+                    String propLower = prop.toLowerCase(Locale.ROOT);
+                    String dispLower = foldAscii(dispName);
+
+                    boolean isSpecGroup = FPT_SPEC_PROPS.contains(propLower)
+                            || dispLower.contains("dung luong")
+                            || dispLower.contains("bo nho")
+                            || dispLower.contains("phien ban");
+                    if (!isSpecGroup) {
+                        continue;
+                    }
+                    boolean isStorageGroup = FPT_STORAGE_PROPS.contains(propLower)
+                            || dispLower.contains("dung luong")
+                            || dispLower.contains("bo nho");
+
+                    Object valuesObj = grp.get("values");
+                    if (!(valuesObj instanceof List<?> values)) continue;
+                    for (Object valObj : values) {
+                        if (!(valObj instanceof Map<?, ?> rawVal)) continue;
+                        Map<String, Object> valMap = (Map<String, Object>) rawVal;
+                        Integer groupRomGb = isStorageGroup
+                                ? parseGroupStorageGb(rawString(valMap.get("displayValue")), rawString(valMap.get("value")))
+                                : null;
+
+                        Object itemsObj = valMap.get("items");
+                        if (!(itemsObj instanceof List<?> items)) continue;
+                        for (Object itemObj : items) {
+                            if (!(itemObj instanceof Map<?, ?> rawItem)) continue;
+                            Map<String, Object> item = (Map<String, Object>) rawItem;
+                            String code = rawString(item.get("code"));
+                            if (code.isBlank() || byCode.containsKey(code)) {
+                                continue;
+                            }
+                            String itemDispName = rawString(item.get("displayName"));
+                            String itemName = rawString(item.get("name"));
+                            String combinedName = itemDispName + " " + itemName;
+                            Integer romGb = groupRomGb != null ? groupRomGb : extractStorageGb(combinedName);
+                            Integer ramGb = extractRamGb(combinedName, romGb);
+                            Long price = extractFptItemPrice(item.get("price"));
+                            int inventory = extractFptInventory(item.get("inventory"));
+                            boolean isDefaultSku = Boolean.TRUE.equals(item.get("isDefaultSku"));
+                            byCode.put(code, new FptSpecItem(code, itemDispName, itemName, price, inventory, isDefaultSku, romGb, ramGb));
+                        }
+                    }
+                }
+                if (!byCode.isEmpty()) {
+                    return new ArrayList<>(byCode.values());
+                }
+            } catch (Exception ignored) {
+                // Continue searching if another variants array exists
+            }
+        }
+        return List.of();
+    }
+
+    private static String extractBalancedJsonArray(String text, int startIdx) {
+        if (startIdx < 0 || startIdx >= text.length() || text.charAt(startIdx) != '[') {
+            return null;
+        }
+        int depth = 0;
+        boolean inStr = false;
+        boolean esc = false;
+        int limit = Math.min(text.length(), startIdx + 800_000);
+        for (int i = startIdx; i < limit; i++) {
+            char ch = text.charAt(i);
+            if (inStr) {
+                if (esc) {
+                    esc = false;
+                } else if (ch == '\\') {
+                    esc = true;
+                } else if (ch == '"') {
+                    inStr = false;
+                }
+            } else {
+                if (ch == '"') {
+                    inStr = true;
+                } else if (ch == '[') {
+                    depth++;
+                } else if (ch == ']') {
+                    depth--;
+                    if (depth == 0) {
+                        return text.substring(startIdx, i + 1);
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private RenderedJsonLdInfo extractRenderedJsonLdInfo(String html) {
+        Matcher matcher = LD_JSON_PATTERN.matcher(html);
+        while (matcher.find()) {
+            String rawJson = matcher.group(1);
+            if (rawJson == null || rawJson.isBlank()) {
+                continue;
+            }
+            try {
+                Object parsed = objectMapper.readValue(rawJson.trim(), Object.class);
+                RenderedJsonLdInfo info = findProductInfoInJsonLd(parsed);
+                if (info != null) {
+                    return info;
+                }
+            } catch (Exception ignored) {
+                // Skip malformed JSON-LD
+            }
+        }
+        return new RenderedJsonLdInfo(null, null);
+    }
+
+    @SuppressWarnings("unchecked")
+    private RenderedJsonLdInfo findProductInfoInJsonLd(Object node) {
+        if (node instanceof List<?> list) {
+            for (Object item : list) {
+                RenderedJsonLdInfo info = findProductInfoInJsonLd(item);
+                if (info != null) {
+                    return info;
+                }
+            }
+            return null;
+        }
+        if (!(node instanceof Map<?, ?> rawMap)) {
+            return null;
+        }
+        Map<String, Object> map = (Map<String, Object>) rawMap;
+        String type = map.get("@type") != null ? String.valueOf(map.get("@type")) : "";
+        if ("Product".equalsIgnoreCase(type)) {
+            String sku = map.get("sku") != null ? String.valueOf(map.get("sku")) : null;
+            Long price = extractOfferPrice(map.get("offers"));
+            if ((sku != null && !sku.isBlank()) || price != null) {
+                return new RenderedJsonLdInfo(sku, price);
+            }
+        }
+        if (map.containsKey("@graph")) {
+            return findProductInfoInJsonLd(map.get("@graph"));
+        }
+        return null;
+    }
+
+    static Integer extractStorageGb(String text) {
+        if (text == null || text.isBlank()) {
+            return null;
+        }
+        String low = foldAscii(text);
+        Matcher pair = PAIR_RAM_ROM_PATTERN.matcher(low);
+        if (pair.find()) {
+            int val = Integer.parseInt(pair.group(2));
+            return "tb".equals(pair.group(3)) ? val * 1024 : val;
+        }
+        int best = -1;
+        Matcher m = STORAGE_UNIT_PATTERN.matcher(low);
+        while (m.find()) {
+            double num = Double.parseDouble(m.group(1));
+            int gb = (int) Math.round("tb".equals(m.group(2)) ? num * 1024.0 : num);
+            if (gb >= 64 && gb > best) {
+                best = gb;
+            }
+        }
+        return best > 0 ? best : null;
+    }
+
+    static Integer extractRamGb(String text, Integer knownRomGb) {
+        if (text == null || text.isBlank()) {
+            return null;
+        }
+        String low = foldAscii(text);
+        Matcher pair = PAIR_RAM_ROM_PATTERN.matcher(low);
+        if (pair.find()) {
+            int r = Integer.parseInt(pair.group(1));
+            if (r >= 2 && r <= 128) {
+                return r;
+            }
+        }
+        Integer inferredStorage = knownRomGb != null ? knownRomGb : extractStorageGb(low);
+        Matcher m = RAM_GB_PATTERN.matcher(low);
+        while (m.find()) {
+            int r = Integer.parseInt(m.group(1));
+            if (r < 2 || r > 64) {
+                continue;
+            }
+            if (inferredStorage != null) {
+                if (r < inferredStorage && (r <= 32 || r == 48 || r == 64)) {
+                    return r;
+                }
+            } else if (r <= 32) {
+                return r;
+            }
+        }
+        return null;
+    }
+
+    private static Integer parseGroupStorageGb(String displayValue, String rawValue) {
+        Integer fromDisp = extractStorageGb(displayValue);
+        if (fromDisp != null) {
+            return fromDisp;
+        }
+        if (rawValue != null && !rawValue.isBlank()) {
+            String trimmed = rawValue.trim();
+            if (trimmed.matches("\\d+")) {
+                int val = Integer.parseInt(trimmed);
+                if (val >= 32) {
+                    return val;
+                }
+            } else {
+                return extractStorageGb(trimmed);
+            }
+        }
+        return null;
+    }
+
+    private static Long extractFptItemPrice(Object rawPrice) {
+        if (rawPrice instanceof Number num) {
+            long val = Math.round(num.doubleValue());
+            return val >= 1000L ? val : null;
+        }
+        return rawPrice != null ? parseVndDigits(String.valueOf(rawPrice)) : null;
+    }
+
+    private static int extractFptInventory(Object rawInventory) {
+        if (rawInventory instanceof Number num) {
+            return num.intValue();
+        }
+        if (rawInventory != null) {
+            try {
+                return Integer.parseInt(String.valueOf(rawInventory).trim());
+            } catch (NumberFormatException ignored) {
+                // default to in stock when omitted
+            }
+        }
+        return 1;
+    }
+
+    private static String extractSkuParam(String sourceUrl) {
+        if (sourceUrl == null) return null;
+        Matcher m = SKU_PARAM_PATTERN.matcher(sourceUrl);
+        return m.find() ? m.group(1) : null;
+    }
+
+    private static String rawString(Object obj) {
+        return obj != null ? String.valueOf(obj).trim() : "";
+    }
+
+    private static String foldAscii(String text) {
+        if (text == null || text.isBlank()) {
+            return "";
+        }
+        String norm = Normalizer.normalize(text, Normalizer.Form.NFKD);
+        StringBuilder sb = new StringBuilder(norm.length());
+        for (int i = 0; i < norm.length(); i++) {
+            char ch = norm.charAt(i);
+            if (Character.getType(ch) == Character.NON_SPACING_MARK) {
+                continue;
+            }
+            if (ch == 'đ' || ch == 'Đ') {
+                sb.append('d');
+            } else {
+                sb.append(Character.toLowerCase(ch));
+            }
+        }
+        return sb.toString().trim();
     }
 
     private static String stripTagsAndComments(String raw) {

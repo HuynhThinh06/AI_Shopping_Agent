@@ -383,4 +383,144 @@ class RetailPriceFetcherServiceTest {
         assertThat(fptRes.get().originalPrice()).isEqualTo(19_990_000L);
         assertThat(fptRes.get().inStock()).isTrue();
     }
+
+    @Test
+    @DisplayName("FPT Shop RSC Variants: khớp đúng dung lượng từ URL gốc và không lấy nhầm giá gốc của bản cao hơn")
+    void shouldSelectMatchingFptVariantFromBareUrlWithoutLeakingDefaultOriginalPrice() throws Exception {
+        String rscJson = """
+                0:["variants":[{"displayName":"Dung lượng","propertyName":"rom","values":[{"value":"256","displayValue":"256 GB","items":[{"code":"00925468","name":"Samsung Galaxy S26 5G 12GB 256GB Xanh SM-S942","displayName":"Samsung Galaxy S26 5G 12GB 256GB","price":22990000,"inventory":4,"isDefaultSku":false}]},{"value":"512","displayValue":"512 GB","items":[{"code":"00925473","name":"Samsung Galaxy S26 5G 12GB 512GB Đen SM-S942","displayName":"Samsung Galaxy S26 5G 12GB 512GB","price":25990000,"inventory":6,"isDefaultSku":true}]}]}]]""";
+        ObjectMapper mapper = new ObjectMapper();
+        String escapedChunk = mapper.writeValueAsString(rscJson);
+        String html = """
+                <html><head>
+                <script type="application/ld+json">
+                {"@type":"Product","name":"Samsung Galaxy S26 5G 12GB","sku":"00925473","offers":{"@type":"Offer","price":25990000,"availability":"https://schema.org/InStock"}}
+                </script>
+                </head><body>
+                <del class="line-through">35.990.000đ</del>
+                <script>self.__next_f.push([1,%s])</script>
+                </body></html>
+                """.formatted(escapedChunk);
+
+        RetailPriceFetcherService fetcher = new RetailPriceFetcherService(mapper, 15);
+        var res = fetcher.extractPriceFromHtml(
+                html,
+                "https://fptshop.com.vn/dien-thoai/samsung-galaxy-s26",
+                "Điện thoại Samsung Galaxy S26 5G 12GB/256GB"
+        );
+        assertThat(res).isPresent();
+        assertThat(res.get().price()).isEqualTo(22_990_000L);
+        assertThat(res.get().originalPrice()).isNull();
+        assertThat(res.get().inStock()).isTrue();
+    }
+
+    @Test
+    @DisplayName("FPT Shop ?sku=: lấy đủ giá khuyến mãi và giá gốc khi URL đã ghim đúng SKU")
+    void shouldExtractBothSaleAndOriginalPriceWhenFptSkuUrlMatchesRenderedVariant() throws Exception {
+        String rscJson = """
+                0:["variants":[{"displayName":"Dung lượng","propertyName":"rom","values":[{"value":"256","displayValue":"256 GB","items":[{"code":"00925468","name":"Samsung Galaxy S26 5G 12GB 256GB Xanh SM-S942","displayName":"Samsung Galaxy S26 5G 12GB 256GB","price":22990000,"inventory":4,"isDefaultSku":false}]},{"value":"512","displayValue":"512 GB","items":[{"code":"00925473","name":"Samsung Galaxy S26 5G 12GB 512GB Đen SM-S942","displayName":"Samsung Galaxy S26 5G 12GB 512GB","price":25990000,"inventory":6,"isDefaultSku":true}]}]}]]""";
+        ObjectMapper mapper = new ObjectMapper();
+        String escapedChunk = mapper.writeValueAsString(rscJson);
+        String html = """
+                <html><head>
+                <script type="application/ld+json">
+                {"@type":"Product","name":"Samsung Galaxy S26 5G 12GB","sku":"00925468","offers":{"@type":"Offer","price":22990000,"availability":"https://schema.org/InStock"}}
+                </script>
+                </head><body>
+                <span class="line-through">29.990.000đ</span>
+                <script>self.__next_f.push([1,%s])</script>
+                </body></html>
+                """.formatted(escapedChunk);
+
+        RetailPriceFetcherService fetcher = new RetailPriceFetcherService(mapper, 15);
+        var res = fetcher.extractPriceFromHtml(
+                html,
+                "https://fptshop.com.vn/dien-thoai/samsung-galaxy-s26?sku=00925468",
+                "Điện thoại Samsung Galaxy S26 5G 12GB/256GB"
+        );
+        assertThat(res).isPresent();
+        assertThat(res.get().price()).isEqualTo(22_990_000L);
+        assertThat(res.get().originalPrice()).isEqualTo(29_990_000L);
+        assertThat(res.get().inStock()).isTrue();
+    }
+
+    @Test
+    @DisplayName("FPT Shop Variant Mismatch Guard: trả về rỗng khi trang nguồn không có đúng dung lượng")
+    void shouldReturnEmptyWhenFptPageLacksExpectedStorageVariant() throws Exception {
+        String rscJson = """
+                0:["variants":[{"displayName":"Dung lượng","propertyName":"rom","values":[{"value":"128","displayValue":"128 GB","items":[{"code":"00927439","name":"Xiaomi Redmi A7 Pro 4GB 128GB Đen","displayName":"Xiaomi Redmi A7 Pro 4GB 128GB (NFC)","price":5090000,"inventory":12,"isDefaultSku":true}]}]}]]""";
+        ObjectMapper mapper = new ObjectMapper();
+        String escapedChunk = mapper.writeValueAsString(rscJson);
+        String html = """
+                <html><head>
+                <script type="application/ld+json">
+                {"@type":"Product","name":"Xiaomi Redmi A7 Pro 4GB","sku":"00927439","offers":{"@type":"Offer","price":5090000,"availability":"https://schema.org/InStock"}}
+                </script>
+                </head><body>
+                <script>self.__next_f.push([1,%s])</script>
+                </body></html>
+                """.formatted(escapedChunk);
+
+        RetailPriceFetcherService fetcher = new RetailPriceFetcherService(mapper, 15);
+        var res = fetcher.extractPriceFromHtml(
+                html,
+                "https://fptshop.com.vn/dien-thoai/xiaomi-redmi-a7-pro",
+                "Điện thoại Xiaomi Redmi A7 Pro 4GB/64GB"
+        );
+        assertThat(res).isEmpty();
+    }
+
+    @Test
+    @DisplayName("FPT Shop Out-of-Stock SKU Fallback: fallback sang màu cùng dung lượng còn hàng hoặc đánh dấu hết hàng")
+    void shouldHandleOutOfStockFptSkuGracefully() throws Exception {
+        String rscJson = """
+                0:["variants":[{"displayName":"Dung lượng","propertyName":"rom","values":[{"value":"128","displayValue":"128 GB","items":[{"code":"00904306","name":"iPhone 15 Pro 128GB Titan Tự nhiên","displayName":"iPhone 15 Pro 128GB","price":25990000,"inventory":0,"isDefaultSku":false}]},{"value":"256","displayValue":"256 GB","items":[{"code":"00904307","name":"iPhone 15 Pro 256GB Đen","displayName":"iPhone 15 Pro 256GB","price":28990000,"inventory":0,"isDefaultSku":false},{"code":"00904308","name":"iPhone 15 Pro 256GB Xanh","displayName":"iPhone 15 Pro 256GB","price":22990000,"inventory":3,"isDefaultSku":false}]}]}]]""";
+        ObjectMapper mapper = new ObjectMapper();
+        String escapedChunk = mapper.writeValueAsString(rscJson);
+        String html = """
+                <html><head>
+                <script type="application/ld+json">
+                {"@type":"Product","name":"iPhone 15 Pro","sku":"00904307","offers":{"@type":"Offer","price":0,"availability":"https://schema.org/InStock"}}
+                </script>
+                </head><body>
+                <script>self.__next_f.push([1,%s])</script>
+                </body></html>
+                """.formatted(escapedChunk);
+
+        RetailPriceFetcherService fetcher = new RetailPriceFetcherService(mapper, 15);
+
+        // Sibling color of same 256GB is in stock -> picks 22.990.000 & inStock=true
+        var siblingInStock = fetcher.extractPriceFromHtml(
+                html,
+                "https://fptshop.com.vn/dien-thoai/iphone-15-pro-256gb?sku=00904307",
+                "iPhone 15 Pro 256GB"
+        );
+        assertThat(siblingInStock).isPresent();
+        assertThat(siblingInStock.get().price()).isEqualTo(22_990_000L);
+        assertThat(siblingInStock.get().inStock()).isTrue();
+
+        // All colors of 128GB are inventory=0 -> picks 25.990.000 & inStock=false
+        var allOut = fetcher.extractPriceFromHtml(
+                html,
+                "https://fptshop.com.vn/dien-thoai/iphone-15-pro-128gb?sku=00904306",
+                "iPhone 15 Pro 128GB"
+        );
+        assertThat(allOut).isPresent();
+        assertThat(allOut.get().price()).isEqualTo(25_990_000L);
+        assertThat(allOut.get().inStock()).isFalse();
+    }
+
+    @Test
+    @DisplayName("buildVariantHint & RAM/ROM helper: ghép đúng specs và không nhầm 64GB thành RAM")
+    void shouldBuildVariantHintAndDisambiguateRamFromStorage() {
+        String hint = RetailPriceFetcherService.buildVariantHint(
+                "iPhone 15 Pro",
+                Map.of("ram", 8, "storage", 1024)
+        );
+        assertThat(hint).contains("iPhone 15 Pro").contains("8GB").contains("1TB");
+
+        assertThat(RetailPriceFetcherService.extractStorageGb("Xiaomi Redmi A7 Pro 64GB")).isEqualTo(64);
+        assertThat(RetailPriceFetcherService.extractRamGb("Xiaomi Redmi A7 Pro 64GB", 64)).isNull();
+        assertThat(RetailPriceFetcherService.extractRamGb("Samsung Galaxy S26 5G 12GB/256GB", 256)).isEqualTo(12);
+    }
 }
