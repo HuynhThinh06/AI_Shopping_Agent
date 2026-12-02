@@ -7,6 +7,8 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.stereotype.Repository;
 
+import java.util.List;
+
 @Repository
 public interface LlmLogRepository extends JpaRepository<LlmRequestLog, Long> {
 
@@ -38,4 +40,10 @@ public interface LlmLogRepository extends JpaRepository<LlmRequestLog, Long> {
             @org.springframework.data.repository.query.Param("requestType") String requestType,
             @org.springframework.data.repository.query.Param("status") String status,
             Pageable pageable);
+
+    @Query("SELECT LOWER(l.requestType), COUNT(l), COALESCE(AVG(l.latencyMs), 0.0) " +
+           "FROM LlmRequestLog l " +
+           "WHERE l.status IN ('success', 'retried') AND l.latencyMs IS NOT NULL " +
+           "GROUP BY LOWER(l.requestType)")
+    List<Object[]> findSuccessLatencyStatsByRequestType();
 }

@@ -86,6 +86,9 @@ export interface LatencyBreakdownItem {
 
 export interface BenchmarkStats {
   totalGroundTruthQueries: number;
+  totalGroundTruthLabels?: number;
+  evaluatedQueries?: number;
+  metricsSource?: 'LIVE_DB' | 'HISTORICAL_FALLBACK' | string;
   baselinePrecision: number;
   baselineRecall: number;
   baselineMacroF1: number;

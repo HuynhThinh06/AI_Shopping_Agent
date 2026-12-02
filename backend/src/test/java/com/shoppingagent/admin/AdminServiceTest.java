@@ -32,6 +32,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -87,6 +88,9 @@ class AdminServiceTest {
 
     @Mock
     private AuditLogService auditLogService;
+
+    @Mock
+    private GroundTruthLabelRepository groundTruthLabelRepository;
 
     @Mock
     private UserAuthCacheService userAuthCacheService;
@@ -342,11 +346,14 @@ class AdminServiceTest {
     }
 
     @Test
-    @DisplayName("getBenchmarkStats — Trả số liệu Ground Truth 31 truy vấn (Bảng 4.1) và scaling 53.400 dòng nhất quán")
+    @DisplayName("getBenchmarkStats — Trả fallback lịch sử 31 truy vấn khi chưa có dữ liệu ground_truth_labels")
     void shouldReturnConsistentGroundTruthAndScalingBenchmarkStats() {
         BenchmarkStatsDTO stats = adminService.getBenchmarkStats();
 
+        assertThat(stats.getMetricsSource()).isEqualTo("HISTORICAL_FALLBACK");
         assertThat(stats.getTotalGroundTruthQueries()).isEqualTo(31);
+        assertThat(stats.getTotalGroundTruthLabels()).isZero();
+        assertThat(stats.getEvaluatedQueries()).isEqualTo(31);
         assertThat(stats.getBaselinePrecision()).isEqualTo(41.94);
         assertThat(stats.getBaselineRecall()).isEqualTo(39.20);
         assertThat(stats.getBaselineMacroF1()).isEqualTo(0.3252);
@@ -358,6 +365,44 @@ class AdminServiceTest {
         assertThat(stats.getScalingGinIndexAvgMs()).isEqualTo(2.820);
         assertThat(stats.getScalingSpeedupRatio()).isGreaterThan(1.0);
         assertThat(stats.getLatencyBreakdown()).hasSize(4);
+    }
+
+    @Test
+    @DisplayName("getBenchmarkStats — Tính live Precision/Recall/Macro-F1 từ ground_truth_labels và latency từ llm_request_logs")
+    void shouldComputeLiveBenchmarkStatsFromGroundTruthLabelsAndLlmLogs() {
+        ReflectionTestUtils.setField(adminService, "groundTruthLabelRepository", groundTruthLabelRepository);
+        when(groundTruthLabelRepository.findAllRelevantLabelsRaw()).thenReturn(List.of(
+                new Object[]{24L, "đt pin 5000 giá rẻ", 10L},
+                new Object[]{24L, "đt pin 5000 giá rẻ", 11L},
+                new Object[]{2L, "Laptop RAM 16GB", 20L}
+        ));
+        when(groundTruthLabelRepository.findLatestSearchRunsRaw()).thenReturn(List.of(
+                new Object[]{201L, "Laptop RAM 16GB", 20L},
+                new Object[]{200L, "đt pin 5000 giá rẻ 😊", 10L},
+                new Object[]{200L, "đt pin 5000 giá rẻ 😊", 99L},
+                new Object[]{100L, "đt pin 5000 giá rẻ", 99L}
+        ));
+        when(llmLogRepository.findSuccessLatencyStatsByRequestType()).thenReturn(List.of(
+                new Object[]{"extract_query", 439L, 2892.4},
+                new Object[]{"rerank", 194L, 2692.1},
+                new Object[]{"summarize_review", 59L, 3004.0}
+        ));
+
+        BenchmarkStatsDTO stats = adminService.getBenchmarkStats();
+
+        assertThat(stats.getMetricsSource()).isEqualTo("LIVE_DB");
+        assertThat(stats.getTotalGroundTruthQueries()).isEqualTo(2);
+        assertThat(stats.getTotalGroundTruthLabels()).isEqualTo(3);
+        assertThat(stats.getEvaluatedQueries()).isEqualTo(2);
+        assertThat(stats.getStage3Precision()).isEqualTo(75.00);
+        assertThat(stats.getStage3Recall()).isEqualTo(75.00);
+        assertThat(stats.getStage3MacroF1()).isEqualTo(0.75);
+        assertThat(stats.getPrecisionGainPct()).isEqualTo(78.83);
+        assertThat(stats.getF1GainPct()).isEqualTo(130.63);
+        assertThat(stats.getLatencyBreakdown()).hasSize(4);
+        assertThat(stats.getLatencyBreakdown().get(0).get("latencyMs")).isEqualTo(2892L);
+        assertThat(stats.getLatencyBreakdown().get(2).get("latencyMs")).isEqualTo(2692L);
+        assertThat(stats.getLatencyBreakdown().get(3).get("latencyMs")).isEqualTo(3004L);
     }
 
     @Test

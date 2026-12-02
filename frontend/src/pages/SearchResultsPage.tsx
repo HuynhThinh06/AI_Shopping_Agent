@@ -332,7 +332,12 @@ export const SearchResultsPage: React.FC = () => {
       );
     } catch (err: any) {
       console.error('Search error:', err);
-      setError('Đã có lỗi xảy ra trong quá trình phân tích truy vấn. Vui lòng thử lại.');
+      const apiMsg = err?.response?.data?.detail || err?.response?.data?.message;
+      if (typeof apiMsg === 'string' && apiMsg.trim().length > 0 && !apiMsg.trim().startsWith('<')) {
+        setError(apiMsg.trim());
+      } else {
+        setError('Đã có lỗi xảy ra trong quá trình phân tích truy vấn. Vui lòng thử lại.');
+      }
     } finally {
       setLoading(false);
     }

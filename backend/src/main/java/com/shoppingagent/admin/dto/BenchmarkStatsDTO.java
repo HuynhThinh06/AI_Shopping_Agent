@@ -14,6 +14,9 @@ import java.util.Map;
 @AllArgsConstructor
 public class BenchmarkStatsDTO {
     private int totalGroundTruthQueries;
+    private int totalGroundTruthLabels;
+    private int evaluatedQueries;
+    private String metricsSource;
     private double baselinePrecision;
     private double baselineRecall;
     private double baselineMacroF1;
