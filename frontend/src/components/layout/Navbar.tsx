@@ -310,11 +310,16 @@ export const Navbar: React.FC = () => {
                   <button
                     type="button"
                     onClick={async () => {
-                      await authApi.logout();
-                      logoutUser();
-                      broadcastLogout();
-                      setDropdownOpen(false);
-                      navigate('/auth?mode=login');
+                      try {
+                        await authApi.logout();
+                      } catch (err) {
+                        console.warn('[Navbar] Logout API failed, clearing local session:', err);
+                      } finally {
+                        logoutUser();
+                        broadcastLogout();
+                        setDropdownOpen(false);
+                        navigate('/auth?mode=login');
+                      }
                     }}
                     className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold text-rose-600 hover:bg-rose-50 transition-colors text-left cursor-pointer"
                   >

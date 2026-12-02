@@ -115,6 +115,38 @@ class RankingServiceTest {
         }
     }
 
+    @Test
+    @DisplayName("Áp dụng đúng trọng số Admin từ DB khi criteria.weight* đều bằng null")
+    void shouldApplyAdminDatabaseWeightsWhenCriteriaWeightsAreNull() {
+        Product cheapLowRating = buildProduct(1L, "Laptop Giá Rẻ", 10_000_000L, new BigDecimal("3.0"), Map.of("ram", 16));
+        Product expensiveHighRating = buildProduct(2L, "Laptop Rating Cao", 30_000_000L, new BigDecimal("5.0"), Map.of("ram", 16));
+
+        ExtractedCriteria neutralCriteria = new ExtractedCriteria();
+        neutralCriteria.setRequiredSpecs(Map.of("ram", ">=16"));
+        // Giả lập câu truy vấn trung tính -> weight* = null -> dùng trọng số từ Admin DB
+        neutralCriteria.setWeightPrice(null);
+        neutralCriteria.setWeightRating(null);
+        neutralCriteria.setWeightSpec(null);
+
+        Map<String, Double> priceHeavyDbWeights = Map.of(
+                "price", 0.80,
+                "rating", 0.10,
+                "spec_match", 0.10
+        );
+        List<RankedProduct> priceFocused = rankingService.rank(
+                List.of(cheapLowRating, expensiveHighRating), neutralCriteria, priceHeavyDbWeights, 5);
+        assertThat(priceFocused.get(0).getProductId()).isEqualTo(1L);
+
+        Map<String, Double> ratingHeavyDbWeights = Map.of(
+                "price", 0.10,
+                "rating", 0.80,
+                "spec_match", 0.10
+        );
+        List<RankedProduct> ratingFocused = rankingService.rank(
+                List.of(cheapLowRating, expensiveHighRating), neutralCriteria, ratingHeavyDbWeights, 5);
+        assertThat(ratingFocused.get(0).getProductId()).isEqualTo(2L);
+    }
+
     private Product buildProduct(Long id, String name, Long price, BigDecimal avgRating, Map<String, Object> specs) {
         return Product.builder()
                 .id(id)

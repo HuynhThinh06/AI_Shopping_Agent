@@ -208,4 +208,114 @@ class CriteriaValidatorTest {
         validatorService.validateAndNormalize(singpc, "laptop singpc giá rẻ");
         assertThat(singpc.getBrand()).isEqualTo("SingPC");
     }
+
+    @Test
+    @DisplayName("Giữ nguyên weightPrice/weightRating/weightSpec = null khi chưa có ưu tiên từ truy vấn để dùng trọng số Admin DB")
+    void shouldKeepWeightsNullWhenAllWeightsAreNull() {
+        ExtractedCriteria criteria = new ExtractedCriteria();
+        criteria.setWeightPrice(null);
+        criteria.setWeightRating(null);
+        criteria.setWeightSpec(null);
+
+        validatorService.validateAndNormalize(criteria, "Laptop văn phòng mỏng nhẹ dưới 20 triệu");
+
+        assertThat(criteria.getWeightPrice()).isNull();
+        assertThat(criteria.getWeightRating()).isNull();
+        assertThat(criteria.getWeightSpec()).isNull();
+    }
+
+    @Test
+    @DisplayName("Xóa trọng số mặc định do LLM tự điền trên câu truy vấn trung tính để trọng số Admin DB luôn có hiệu lực")
+    void shouldClearUnpromptedLlmWeightsOnNeutralQuery() {
+        ExtractedCriteria criteria = new ExtractedCriteria();
+        criteria.setWeightPrice(0.35);
+        criteria.setWeightRating(0.20);
+        criteria.setWeightSpec(0.45);
+
+        validatorService.validateAndNormalize(criteria, "Laptop lập trình dưới 25 triệu");
+
+        assertThat(criteria.getWeightPrice()).isNull();
+        assertThat(criteria.getWeightRating()).isNull();
+        assertThat(criteria.getWeightSpec()).isNull();
+    }
+
+    @Test
+    @DisplayName("Giữ và chuẩn hóa trọng số về tổng 1.0 khi người dùng nhấn mạnh rõ tiêu chí ưu tiên (rẻ/tiết kiệm)")
+    void shouldKeepAndNormalizeExplicitPriorityWeights() {
+        ExtractedCriteria criteria = new ExtractedCriteria();
+        criteria.setWeightPrice(0.7);
+        criteria.setWeightRating(0.2);
+        criteria.setWeightSpec(0.3);
+
+        validatorService.validateAndNormalize(criteria, "Laptop giá rẻ tiết kiệm dưới 15 triệu");
+
+        assertThat(criteria.getWeightPrice()).isNotNull();
+        assertThat(criteria.getWeightRating()).isNotNull();
+        assertThat(criteria.getWeightSpec()).isNotNull();
+        double sum = criteria.getWeightPrice() + criteria.getWeightRating() + criteria.getWeightSpec();
+        assertThat(sum).isCloseTo(1.0, org.assertj.core.data.Offset.offset(0.01));
+        assertThat(criteria.getWeightPrice()).isGreaterThan(criteria.getWeightSpec());
+    }
+
+    @Test
+    @DisplayName("Phủ định hãng ('ngoại trừ Asus'): xóa brand nếu LLM gán nhầm Asus và đưa vào excludedBrands")
+    void shouldStripNegatedBrandAndPopulateExcludedBrandsWhenLlmSetsBrand() {
+        ExtractedCriteria criteria = new ExtractedCriteria();
+        criteria.setCategoryCode("laptop");
+        criteria.setBrand("Asus");
+
+        validatorService.validateAndNormalize(criteria, "Laptop lập trình dưới 25 triệu ngoại trừ Asus");
+
+        assertThat(criteria.getBrand()).isNull();
+        assertThat(criteria.getExcludedBrands()).containsExactly("Asus");
+    }
+
+    @Test
+    @DisplayName("Phủ định hãng ('không lấy Asus'): fallback không được phép tự gán brand='Asus'")
+    void shouldExtractExcludedBrandWithoutFallbackForKhongLayAsus() {
+        ExtractedCriteria criteria = new ExtractedCriteria();
+        criteria.setCategoryCode("laptop");
+        criteria.setBrand(null);
+
+        validatorService.validateAndNormalize(criteria, "Laptop không lấy Asus dưới 25 triệu");
+
+        assertThat(criteria.getBrand()).isNull();
+        assertThat(criteria.getExcludedBrands()).containsExactly("Asus");
+    }
+
+    @Test
+    @DisplayName("Phủ định nhiều hãng ('không lấy Acer và HP'): đưa đủ cả 2 hãng vào excludedBrands")
+    void shouldExtractMultipleExcludedBrands() {
+        ExtractedCriteria criteria = new ExtractedCriteria();
+        criteria.setCategoryCode("laptop");
+
+        validatorService.validateAndNormalize(criteria, "Laptop văn phòng không lấy Acer và HP dưới 20 triệu");
+
+        assertThat(criteria.getBrand()).isNull();
+        assertThat(criteria.getExcludedBrands()).containsExactly("Acer", "HP");
+    }
+
+    @Test
+    @DisplayName("Kết hợp hãng mong muốn và hãng loại trừ ('Laptop Dell dưới 25 triệu ngoại trừ Asus')")
+    void shouldKeepPositiveBrandWhenDifferentExcludedBrandSpecified() {
+        ExtractedCriteria criteria = new ExtractedCriteria();
+        criteria.setCategoryCode("laptop");
+
+        validatorService.validateAndNormalize(criteria, "Laptop Dell dưới 25 triệu ngoại trừ Asus");
+
+        assertThat(criteria.getBrand()).isEqualTo("Dell");
+        assertThat(criteria.getExcludedBrands()).containsExactly("Asus");
+    }
+
+    @Test
+    @DisplayName("Không nhận diện nhầm từ 'programming' thành dòng 'ROG' (Asus)")
+    void shouldNotMatchRogSubstringInsideProgrammingWord() {
+        ExtractedCriteria criteria = new ExtractedCriteria();
+        criteria.setCategoryCode("laptop");
+
+        validatorService.validateAndNormalize(criteria, "Laptop programming RAM 16GB");
+
+        assertThat(criteria.getBrand()).isNull();
+        assertThat(criteria.getExcludedBrands()).isEmpty();
+    }
 }
