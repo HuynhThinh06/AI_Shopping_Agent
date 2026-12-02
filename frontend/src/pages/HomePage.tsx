@@ -72,9 +72,6 @@ export const HomePage: React.FC = () => {
     };
   }, []);
 
-  const laptopCategoryCount = categories.find((c) => c.code?.toLowerCase() === 'laptop')?.productCount;
-  const phoneCategoryCount = categories.find((c) => c.code?.toLowerCase() === 'phone')?.productCount;
-
   const fetchHomeData = (retryAttempt = 0, isMounted: () => boolean = () => true, timers: number[] = []) => {
     if (retryAttempt > 0) {
       setRetryingWakeup(true);
@@ -222,56 +219,79 @@ export const HomePage: React.FC = () => {
         </div>
       </section>
 
-      {/* 2. Category Selection Cards */}
+      {/* 2. Category Selection Cards (Dynamic from GET /api/categories) */}
       <section className="space-y-4">
         <h2 className="text-xl font-black text-warm-text flex items-center gap-2">
           <Layers className="w-5 h-5 text-amber-600" />
           <span>Ngành Hàng Nổi Bật ({categories.length > 0 ? `${categories.length} Danh mục` : 'Laptop & Điện thoại'})</span>
         </h2>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
-          <div
-            onClick={() => navigate('/category?type=laptop')}
-            className="brutal-card p-6 bg-gradient-to-br from-amber-50 to-orange-50 cursor-pointer group"
-          >
-            <div className="flex items-center justify-between">
-              <div className="w-14 h-14 rounded-2xl border-2 border-warm-border bg-amber-200 flex items-center justify-center shadow-brutal-xs group-hover:scale-105 transition-transform">
-                <Laptop className="w-7 h-7 text-amber-900" />
-              </div>
-              <span className="text-xs font-extrabold px-3 py-1 rounded-full border border-warm-border bg-warm-surface shadow-brutal-xs">
-                {laptopCategoryCount != null ? `${laptopCategoryCount} sản phẩm đang bán` : 'Phân tích Spec & Giá AI'}
-              </span>
-            </div>
-            <h3 className="font-extrabold text-2xl text-warm-text mt-4">Laptop &amp; Máy tính xách tay</h3>
-            <p className="text-sm text-warm-muted mt-1">
-              Phù hợp cho lập trình viên, sinh viên, thiết kế đồ họa hoặc văn phòng mỏng nhẹ.
-            </p>
-            <div className="mt-4 inline-flex items-center gap-1 text-sm font-black text-amber-700">
-              <span>Xem danh mục Laptop</span>
-              <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
-            </div>
-          </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+          {(categories.length > 0
+            ? categories
+            : [
+                {
+                  code: 'laptop',
+                  name: 'Laptop & Máy tính xách tay',
+                  description: 'Phù hợp cho lập trình viên, sinh viên, thiết kế đồ họa hoặc văn phòng mỏng nhẹ.',
+                },
+                {
+                  code: 'phone',
+                  name: 'Điện Thoại Thông Minh',
+                  description: 'Tìm theo tiêu chí pin trâu trên 5000 mAh, camera chụp đẹp, sạc nhanh.',
+                },
+              ]
+          ).map((cat) => {
+            const lowerCode = cat.code.toLowerCase();
+            const isPhone = lowerCode === 'phone';
+            const isLaptop = lowerCode === 'laptop';
+            const Icon = isPhone ? Smartphone : isLaptop ? Laptop : Layers;
+            const gradientCls = isPhone
+              ? 'from-sky-50 to-indigo-50'
+              : isLaptop
+                ? 'from-amber-50 to-orange-50'
+                : 'from-emerald-50 to-teal-50';
+            const iconBgCls = isPhone
+              ? 'bg-sky-200 text-sky-900'
+              : isLaptop
+                ? 'bg-amber-200 text-amber-900'
+                : 'bg-emerald-200 text-emerald-900';
+            const ctaCls = isPhone ? 'text-sky-700' : isLaptop ? 'text-amber-700' : 'text-emerald-700';
+            const badgeText =
+              cat.productCount != null
+                ? `${cat.productCount} sản phẩm đang bán`
+                : isPhone
+                  ? 'Pin, Camera & Hiệu năng'
+                  : isLaptop
+                    ? 'Phân tích Spec & Giá AI'
+                    : `Danh mục • ${cat.code.toUpperCase()}`;
 
-          <div
-            onClick={() => navigate('/category?type=phone')}
-            className="brutal-card p-6 bg-gradient-to-br from-sky-50 to-indigo-50 cursor-pointer group"
-          >
-            <div className="flex items-center justify-between">
-              <div className="w-14 h-14 rounded-2xl border-2 border-warm-border bg-sky-200 flex items-center justify-center shadow-brutal-xs group-hover:scale-105 transition-transform">
-                <Smartphone className="w-7 h-7 text-sky-900" />
+            return (
+              <div
+                key={cat.code}
+                onClick={() => navigate(`/category/${cat.code}`)}
+                className={`brutal-card p-6 bg-gradient-to-br ${gradientCls} cursor-pointer group`}
+              >
+                <div className="flex items-center justify-between">
+                  <div
+                    className={`w-14 h-14 rounded-2xl border-2 border-warm-border ${iconBgCls} flex items-center justify-center shadow-brutal-xs group-hover:scale-105 transition-transform`}
+                  >
+                    <Icon className="w-7 h-7" />
+                  </div>
+                  <span className="text-xs font-extrabold px-3 py-1 rounded-full border border-warm-border bg-warm-surface shadow-brutal-xs">
+                    {badgeText}
+                  </span>
+                </div>
+                <h3 className="font-extrabold text-2xl text-warm-text mt-4">{cat.name}</h3>
+                <p className="text-sm text-warm-muted mt-1">
+                  {cat.description || `Khám phá các sản phẩm ${cat.name} chính hãng được AI chấm điểm đa tiêu chí.`}
+                </p>
+                <div className={`mt-4 inline-flex items-center gap-1 text-sm font-black ${ctaCls}`}>
+                  <span>Xem danh mục {cat.name}</span>
+                  <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
+                </div>
               </div>
-              <span className="text-xs font-extrabold px-3 py-1 rounded-full border border-warm-border bg-warm-surface shadow-brutal-xs">
-                {phoneCategoryCount != null ? `${phoneCategoryCount} sản phẩm đang bán` : 'Pin, Camera & Hiệu năng'}
-              </span>
-            </div>
-            <h3 className="font-extrabold text-2xl text-warm-text mt-4">Điện Thoại Thông Minh</h3>
-            <p className="text-sm text-warm-muted mt-1">
-              Tìm theo tiêu chí pin trâu trên 5000 mAh, camera chụp đẹp, sạc nhanh.
-            </p>
-            <div className="mt-4 inline-flex items-center gap-1 text-sm font-black text-sky-700">
-              <span>Xem danh mục Điện thoại</span>
-              <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
-            </div>
-          </div>
+            );
+          })}
         </div>
       </section>
 

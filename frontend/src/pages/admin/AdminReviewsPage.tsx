@@ -221,13 +221,13 @@ export const AdminReviewsPage: React.FC = () => {
           <span>Quy trình lọc review rác 7 tiêu chí tự động (ReviewFilterService)</span>
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 pt-1 text-[11px] font-medium text-warm-muted">
-          <div className="p-2 rounded-lg bg-warm-bg border border-warm-text/20">1. Quá ngắn &lt; 15 ký tự</div>
-          <div className="p-2 rounded-lg bg-warm-bg border border-warm-text/20">2. Ký tự lặp vô nghĩa</div>
-          <div className="p-2 rounded-lg bg-warm-bg border border-warm-text/20">3. Chứa link / URL ngoài</div>
-          <div className="p-2 rounded-lg bg-warm-bg border border-warm-text/20">4. Lộ số điện thoại</div>
-          <div className="p-2 rounded-lg bg-warm-bg border border-warm-text/20">5. Toàn bộ là emoji</div>
-          <div className="p-2 rounded-lg bg-warm-bg border border-warm-text/20">6. Chứa từ nhạy cảm</div>
-          <div className="p-2 rounded-lg bg-warm-bg border border-warm-text/20">7. Nội dung trùng lặp</div>
+          <div className="p-2 rounded-lg bg-warm-bg border border-warm-text/20">1. Quá ngắn &lt; 10 ký tự</div>
+          <div className="p-2 rounded-lg bg-warm-bg border border-warm-text/20">2. Chỉ emoji / ký tự đặc biệt</div>
+          <div className="p-2 rounded-lg bg-warm-bg border border-warm-text/20">3. Lặp ký tự bất thường (&gt; 70%)</div>
+          <div className="p-2 rounded-lg bg-warm-bg border border-warm-text/20">4. Chứa URL hoặc số điện thoại</div>
+          <div className="p-2 rounded-lg bg-warm-bg border border-warm-text/20">5. Toàn in HOA (&gt; 70%) / XSS</div>
+          <div className="p-2 rounded-lg bg-warm-bg border border-warm-text/20">6. &ge; 2 từ khoá giao hàng (cả không dấu)</div>
+          <div className="p-2 rounded-lg bg-warm-bg border border-warm-text/20">7. Nội dung trùng lặp (dedup)</div>
         </div>
       </div>
 
