@@ -124,6 +124,8 @@ class ReviewFilterServiceTest {
         List<Review> reviews = List.of(
                 createReview("Giao hàng nhanh, shop uy tín, đóng gói cẩn thận, sẽ quay lại ủng hộ."),
                 createReview("Ship nhanh nhiệt tình, đóng hàng chắc chắn, freeship 5 sao."),
+                createReview("Giao hang nhanh, dong goi can than, shop uy tin"),
+                createReview("Ship nhanh, tu van nhiet tinh, dong goi dep"),
                 createReview("Máy sạc nhanh 67W tầm 40 phút đầy, dùng văn phòng rất mượt.")
         );
 

@@ -288,16 +288,18 @@ public class AuthService {
                 .findTopByEmailAndTypeAndIsUsedFalseOrderByCreatedAtDesc(email, "REGISTRATION")
                 .orElseThrow(() -> new IllegalArgumentException("Không tìm thấy thông tin đăng ký chờ xác thực cho email này. Vui lòng điền lại form đăng ký."));
 
-        // Kiểm tra cooldown 60 giây
-        if (verification.getCreatedAt() != null && verification.getCreatedAt().plusSeconds(60).isAfter(LocalDateTime.now())) {
+        LocalDateTime now = LocalDateTime.now();
+        // Kiểm tra cooldown 60 giây tính từ lần tạo hoặc gửi lại gần nhất
+        if (verification.getCreatedAt() != null && verification.getCreatedAt().plusSeconds(60).isAfter(now)) {
             throw new IllegalArgumentException("Vui lòng đợi 60 giây trước khi yêu cầu gửi lại mã mới.");
         }
 
-        // Sinh OTP mới
+        // Sinh OTP mới và cập nhật mốc thời gian để chặn bypass cooldown ở các lần gọi tiếp theo
         String newOtp = String.format("%06d", secureRandom.nextInt(1_000_000));
         verification.setOtpHash(jwtTokenProvider.hashOtp(newOtp));
         verification.setAttempts(0);
-        verification.setExpiresAt(LocalDateTime.now().plusMinutes(5));
+        verification.setCreatedAt(now);
+        verification.setExpiresAt(now.plusMinutes(5));
         emailVerificationRepository.save(verification);
 
         emailService.sendOtpEmail(email, newOtp, "Gửi lại mã xác thực đăng ký");

@@ -4,6 +4,7 @@ import com.shoppingagent.shared.entity.Review;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
+import java.text.Normalizer;
 import java.util.List;
 import java.util.regex.Pattern;
 
@@ -42,10 +43,10 @@ public class ReviewFilterService {
      * Nếu review chứa >= 2 từ khoá này → khả năng cao là spam giao hàng, loại bỏ.
      */
     private static final List<String> DELIVERY_SPAM_KEYWORDS = List.of(
-            "giao hàng nhanh", "đóng gói cẩn thận", "shop uy tín",
-            "sẽ quay lại", "mua lần", "ủng hộ shop", "ship nhanh",
-            "đóng hàng chắc", "freeship", "giao đúng hẹn", "nhận hàng nhanh",
-            "đóng gói đẹp", "nhiệt tình", "tư vấn nhiệt tình"
+            "giao hang nhanh", "dong goi can than", "shop uy tin",
+            "se quay lai", "mua lan", "ung ho shop", "ship nhanh",
+            "dong hang chac", "freeship", "giao dung hen", "nhan hang nhanh",
+            "dong goi dep", "nhiet tinh", "tu van nhiet tinh"
     );
 
     // ────────────────────────────────────────────────────────────────────────────
@@ -122,15 +123,25 @@ public class ReviewFilterService {
         return (double) upperCase / letters > MAX_UPPERCASE_RATIO;
     }
 
+    private String normalizeVietnamese(String text) {
+        if (text == null) return "";
+        String decomposed = Normalizer.normalize(text, Normalizer.Form.NFD);
+        return decomposed
+                .replaceAll("\\p{InCombiningDiacriticalMarks}+", "")
+                .replace('đ', 'd')
+                .replace('Đ', 'd')
+                .toLowerCase();
+    }
+
     /**
-     * TRUE nếu review chứa >= 2 từ khoá giao hàng.
+     * TRUE nếu review chứa >= 2 từ khoá giao hàng (hỗ trợ cả tiếng Việt có dấu lẫn không dấu).
      * Một review nói về vận chuyển đơn thuần không phản ánh chất lượng sản phẩm
      * nên không nên đưa vào LLM để tóm tắt ưu/nhược điểm sản phẩm.
      */
     private boolean isDeliverySpam(String text) {
-        String lower = text.toLowerCase();
+        String normalized = normalizeVietnamese(text);
         long matches = DELIVERY_SPAM_KEYWORDS.stream()
-                .filter(lower::contains)
+                .filter(normalized::contains)
                 .count();
         return matches >= 2;
     }

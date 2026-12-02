@@ -449,4 +449,34 @@ class AuthServiceTest {
         verify(emailVerificationRepository, times(1)).save(verification);
         verify(emailService, times(1)).sendOtpEmail(eq("otp_user@example.com"), anyString(), anyString());
     }
+
+    @Test
+    @DisplayName("OTP Cooldown: Sau khi resend lần 1 thành công, phải cập nhật createdAt để chặn spam resend ngay sau đó")
+    void shouldEnforceCooldownAfterFirstResendByUpdatingCreatedAt() {
+        ResendOtpRequest request = ResendOtpRequest.builder()
+                .email("cooldown_user@example.com")
+                .build();
+
+        LocalDateTime oldCreatedAt = LocalDateTime.now().minusSeconds(90);
+        EmailVerification verification = EmailVerification.builder()
+                .id(2L)
+                .email("cooldown_user@example.com")
+                .otpHash("old-hash")
+                .type("REGISTRATION")
+                .createdAt(oldCreatedAt)
+                .attempts(0)
+                .isUsed(false)
+                .build();
+
+        when(emailVerificationRepository.findTopByEmailAndTypeAndIsUsedFalseOrderByCreatedAtDesc("cooldown_user@example.com", "REGISTRATION"))
+                .thenReturn(Optional.of(verification));
+        when(jwtTokenProvider.hashOtp(anyString())).thenReturn("new-hmac-hash");
+
+        authService.resendRegistrationOtp(request);
+
+        assertThat(verification.getCreatedAt()).isAfter(oldCreatedAt);
+        assertThatThrownBy(() -> authService.resendRegistrationOtp(request))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Vui lòng đợi 60 giây");
+    }
 }

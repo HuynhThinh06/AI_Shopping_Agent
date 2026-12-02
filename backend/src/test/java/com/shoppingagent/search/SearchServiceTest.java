@@ -77,12 +77,12 @@ class SearchServiceTest {
                 userRepository
         );
 
-        when(productImageRepository.findByProductIds(anyCollection())).thenReturn(List.of());
-        when(categoryRepository.findByCode("laptop"))
+        lenient().when(productImageRepository.findByProductIds(anyCollection())).thenReturn(List.of());
+        lenient().when(categoryRepository.findByCode("laptop"))
                 .thenReturn(Optional.of(Category.builder().id(1).code("laptop").name("Laptop").build()));
-        when(categoryRepository.findWeightsByCategoryCode("laptop"))
+        lenient().when(categoryRepository.findWeightsByCategoryCode("laptop"))
                 .thenReturn(Map.of("price", 0.35, "rating", 0.20, "spec_match", 0.45));
-        when(searchQueryRepository.save(any(SearchQuery.class)))
+        lenient().when(searchQueryRepository.save(any(SearchQuery.class)))
                 .thenAnswer(inv -> {
                     SearchQuery q = inv.getArgument(0);
                     q.setId(100L);
@@ -214,6 +214,16 @@ class SearchServiceTest {
         req.setQueryText(queryText);
         req.setTopK(topK);
         return req;
+    }
+
+    @Test
+    @DisplayName("HIGH #4: Nhận diện chính xác ngành hàng phone vs laptop theo hãng/từ khóa tiếng lóng")
+    void shouldDetectPhoneAndLaptopCategoriesAccurately() {
+        assertThat(searchService.detectCategory("Xiaomi 14 Ultra dưới 30 triệu")).isEqualTo("phone");
+        assertThat(searchService.detectCategory("đt pin trâu dưới 10 chai")).isEqualTo("phone");
+        assertThat(searchService.detectCategory("OPPO Reno 12")).isEqualTo("phone");
+        assertThat(searchService.detectCategory("Laptop Samsung Galaxy Book")).isEqualTo("laptop");
+        assertThat(searchService.detectCategory("lap 15 củ học IT")).isEqualTo("laptop");
     }
 
     private Product buildProduct(Long id, String name, String brand, Long price, String rating) {

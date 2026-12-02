@@ -21,6 +21,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -222,11 +223,24 @@ public class SearchService {
                 || lower.contains("so với");
     }
 
-    private String detectCategory(String queryText) {
-        String lower = queryText.toLowerCase();
-        if (lower.contains("điện thoại") || lower.contains("phone")
-                || lower.contains("iphone") || lower.contains("samsung")
-                || lower.contains("android")) {
+    private static final Pattern EXPLICIT_LAPTOP_CATEGORY_PATTERN = Pattern.compile(
+            "(?<![\\p{L}\\p{N}])(?:laptop|máy tính xách tay|may tinh xach tay|macbook|mac\\s*book|ultrabook|notebook|thinkpad|vivobook|zenbook|ideapad|inspiron|pavilion|aspire|legion|vostro|lap)(?![\\p{L}\\p{N}])",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+    );
+
+    private static final Pattern PHONE_CATEGORY_PATTERN = Pattern.compile(
+            "(?<![\\p{L}\\p{N}])(?:điện thoại|dien thoai|smartphone|di động|di dong|mobile|phone|đt|dt|iphone|samsung|galaxy|android|xiaomi|redmi|poco|oppo|vivo|realme|oneplus|honor|tecno|nokia|pixel|z\\s*fold|z\\s*flip|mah|camera\\s+phone)(?![\\p{L}\\p{N}])",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+    );
+
+    String detectCategory(String queryText) {
+        if (queryText == null || queryText.isBlank()) {
+            return "laptop";
+        }
+        if (EXPLICIT_LAPTOP_CATEGORY_PATTERN.matcher(queryText).find()) {
+            return "laptop";
+        }
+        if (PHONE_CATEGORY_PATTERN.matcher(queryText).find()) {
             return "phone";
         }
         return "laptop"; // mặc định
