@@ -11,6 +11,9 @@ const DEFAULT_CATEGORIES: CategoryOption[] = [
 
 const DEFAULT_BENCHMARK_STATS: BenchmarkStats = {
   totalGroundTruthQueries: 31,
+  totalGroundTruthLabels: 0,
+  evaluatedQueries: 31,
+  metricsSource: 'HISTORICAL_FALLBACK',
   baselinePrecision: 41.94,
   baselineRecall: 39.20,
   baselineMacroF1: 0.3252,
@@ -39,13 +42,31 @@ const formatMs = (val?: number | null): string => {
   return val < 1 ? val.toFixed(3) : val.toFixed(2);
 };
 
+function formatSignedPct(value: number, decimals = 1): string {
+  const formatted = value.toFixed(decimals);
+  return value >= 0 ? `+${formatted}%` : `${formatted}%`;
+}
+
 function normalizeBenchmarkStats(raw: unknown): BenchmarkStats {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return DEFAULT_BENCHMARK_STATS;
   }
   const r = raw as Record<string, unknown>;
+  const totalGroundTruthQueries = safeNumber(
+    r.totalGroundTruthQueries,
+    DEFAULT_BENCHMARK_STATS.totalGroundTruthQueries
+  );
   return {
-    totalGroundTruthQueries: safeNumber(r.totalGroundTruthQueries, DEFAULT_BENCHMARK_STATS.totalGroundTruthQueries),
+    totalGroundTruthQueries,
+    totalGroundTruthLabels: safeNumber(
+      r.totalGroundTruthLabels,
+      DEFAULT_BENCHMARK_STATS.totalGroundTruthLabels ?? 0
+    ),
+    evaluatedQueries: safeNumber(r.evaluatedQueries, totalGroundTruthQueries),
+    metricsSource:
+      typeof r.metricsSource === 'string' && r.metricsSource.trim()
+        ? r.metricsSource
+        : DEFAULT_BENCHMARK_STATS.metricsSource,
     baselinePrecision: safeNumber(r.baselinePrecision, DEFAULT_BENCHMARK_STATS.baselinePrecision),
     baselineRecall: safeNumber(r.baselineRecall, DEFAULT_BENCHMARK_STATS.baselineRecall),
     baselineMacroF1: safeNumber(r.baselineMacroF1, DEFAULT_BENCHMARK_STATS.baselineMacroF1),
@@ -454,14 +475,28 @@ export const AdminBenchmarkPage: React.FC = () => {
       {/* Ground Truth Metrics & Scaling Benchmark Summary */}
       <div className="mt-6 bg-warm-surface border-2 border-warm-text rounded-2xl p-5 sm:p-6 shadow-brutal space-y-4">
         <div className="pb-3 border-b-2 border-warm-border-subtle">
-          <div className="flex items-center gap-2">
-            <Sparkles className="w-5 h-5 text-warm-primary" />
-            <h2 className="text-base font-black text-warm-text uppercase tracking-tight">
-              Độ Chính Xác Xếp Hạng (31 Ground Truth Queries) & Hiệu Năng Mở Rộng GIN
-            </h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-5 h-5 text-warm-primary" />
+              <h2 className="text-base font-black text-warm-text uppercase tracking-tight">
+                Độ Chính Xác Xếp Hạng ({stats.totalGroundTruthQueries} Ground Truth Queries) & Hiệu Năng Mở Rộng GIN
+              </h2>
+            </div>
+            {stats.metricsSource === 'LIVE_DB' ? (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-black uppercase tracking-wide bg-emerald-100 text-emerald-800 border border-emerald-400">
+                <Database className="w-3.5 h-3.5" />
+                LIVE NEON DB • {stats.evaluatedQueries ?? stats.totalGroundTruthQueries}/{stats.totalGroundTruthQueries} Q • {(stats.totalGroundTruthLabels ?? 0).toLocaleString('vi-VN')} nhãn
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-black uppercase tracking-wide bg-amber-100 text-amber-800 border border-amber-400">
+                BASELINE SNAPSHOT
+              </span>
+            )}
           </div>
           <p className="text-xs text-warm-muted font-medium mt-1">
-            Số liệu đồng nhất với Bảng 4.1 & Bảng 4.2 trong báo cáo: đánh giá trên {stats.totalGroundTruthQueries} câu truy vấn chuẩn hóa và bảng mô phỏng công bằng {stats.scalingRowCount.toLocaleString('vi-VN')} bản ghi trên Neon PostgreSQL 18.7.
+            {stats.metricsSource === 'LIVE_DB'
+              ? `Số liệu Stage 3 tính trực tiếp từ ${(stats.totalGroundTruthLabels ?? 0).toLocaleString('vi-VN')} nhãn Ground Truth (${stats.totalGroundTruthQueries} câu truy vấn, khớp ${stats.evaluatedQueries ?? stats.totalGroundTruthQueries}/${stats.totalGroundTruthQueries} lượt chạy gần nhất) & llm_request_logs trên Neon PostgreSQL.`
+              : `Số liệu đồng nhất với Bảng 4.1 & Bảng 4.2 trong báo cáo: đánh giá trên ${stats.totalGroundTruthQueries} câu truy vấn chuẩn hóa và bảng mô phỏng công bằng ${stats.scalingRowCount.toLocaleString('vi-VN')} bản ghi trên Neon PostgreSQL 18.7.`}
           </p>
         </div>
 
@@ -472,7 +507,7 @@ export const AdminBenchmarkPage: React.FC = () => {
               {stats.stage3Precision.toFixed(2)}%
             </div>
             <div className="text-[11px] text-warm-muted mt-1">
-              +{stats.precisionGainPct.toFixed(1)}% tương đối so với Baseline ({stats.baselinePrecision.toFixed(2)}%)
+              {formatSignedPct(stats.precisionGainPct, 1)} tương đối so với Baseline ({stats.baselinePrecision.toFixed(2)}%)
             </div>
           </div>
 
@@ -482,17 +517,17 @@ export const AdminBenchmarkPage: React.FC = () => {
               {stats.stage3Recall.toFixed(2)}%
             </div>
             <div className="text-[11px] text-warm-muted mt-1">
-              Tăng từ mức Baseline {stats.baselineRecall.toFixed(2)}%
+              So với mức Baseline {stats.baselineRecall.toFixed(2)}%
             </div>
           </div>
 
           <div className="p-4 rounded-xl bg-warm-bg border-2 border-warm-text">
-            <div className="text-xs font-bold text-warm-muted uppercase">Macro F1-Score (31 Q)</div>
+            <div className="text-xs font-bold text-warm-muted uppercase">Macro F1-Score ({stats.totalGroundTruthQueries} Q)</div>
             <div className="text-2xl font-black font-mono text-warm-primary mt-1">
               {stats.stage3MacroF1.toFixed(4)}
             </div>
             <div className="text-[11px] text-warm-muted mt-1">
-              +{stats.f1GainPct.toFixed(2)}% tương đối so với Baseline ({stats.baselineMacroF1.toFixed(4)})
+              {formatSignedPct(stats.f1GainPct, 2)} tương đối so với Baseline ({stats.baselineMacroF1.toFixed(4)})
             </div>
           </div>
 
@@ -506,6 +541,31 @@ export const AdminBenchmarkPage: React.FC = () => {
             </div>
           </div>
         </div>
+
+        {stats.latencyBreakdown.length > 0 && (
+          <div className="rounded-xl border-2 border-warm-text bg-warm-bg overflow-hidden">
+            <div className="px-4 py-2.5 border-b border-warm-border-subtle flex items-center gap-2 text-xs font-black uppercase text-warm-text">
+              <BarChart3 className="w-4 h-4 text-warm-primary" />
+              Phân Rã Độ Trễ Pipeline (Neon LLM Logs & PostgreSQL)
+            </div>
+            <div className="divide-y divide-warm-border-subtle">
+              {stats.latencyBreakdown.map((item, idx) => (
+                <div
+                  key={`${item.stage}-${idx}`}
+                  className="px-4 py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 text-xs"
+                >
+                  <div>
+                    <div className="font-bold text-warm-text">{item.stage}</div>
+                    <div className="text-[11px] text-warm-muted">{item.note}</div>
+                  </div>
+                  <div className="font-mono font-black text-warm-primary whitespace-nowrap">
+                    {Number(item.latencyMs).toLocaleString('vi-VN')} ms
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-900 text-xs font-medium">
           <strong>Tổng kết thực nghiệm trên Neon PostgreSQL 18.7:</strong> Khi mở rộng dữ liệu lên <strong>{stats.scalingRowCount.toLocaleString('vi-VN')}</strong> bản ghi, chỉ mục GIN <code>idx_products_specs_gin</code> trên điều kiện chọn lọc cao (<code>specs @&gt; &#123;"ram": 16, "storage": 1024&#125;</code>) giúp giảm thời gian thực thi trung bình từ <strong>{stats.scalingSeqScanAvgMs.toFixed(3)} ms</strong> xuống còn <strong>{stats.scalingGinIndexAvgMs.toFixed(3)} ms</strong> (tăng tốc <strong>{stats.scalingSpeedupRatio.toFixed(2)}x</strong>, giảm <strong>57.0%</strong> Shared Buffers từ 2.901 xuống 1.246 blocks). Pipeline CoT + LLM Reranking trên {stats.totalGroundTruthQueries} câu truy vấn Ground Truth đạt Precision <strong>{stats.stage3Precision.toFixed(2)}%</strong> và Macro F1-Score <strong>{stats.stage3MacroF1.toFixed(4)}</strong>.

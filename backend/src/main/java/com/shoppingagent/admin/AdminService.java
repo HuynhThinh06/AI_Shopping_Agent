@@ -34,6 +34,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.*;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -44,6 +45,19 @@ public class AdminService {
     public static final int MAX_BULK_IDS = 200;
     private static final Set<Integer> ALLOWED_TREND_DAYS = Set.of(7, 14, 30, 90);
     private static final ZoneId VN_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+
+    private static final double HISTORICAL_BASELINE_PRECISION = 41.94;
+    private static final double HISTORICAL_BASELINE_RECALL = 39.20;
+    private static final double HISTORICAL_BASELINE_MACRO_F1 = 0.3252;
+    private static final double HISTORICAL_STAGE2_PRECISION = 41.45;
+    private static final double HISTORICAL_STAGE2_RECALL = 38.86;
+    private static final double HISTORICAL_STAGE2_MACRO_F1 = 0.3212;
+    private static final double HISTORICAL_STAGE3_PRECISION = 46.77;
+    private static final double HISTORICAL_STAGE3_RECALL = 41.99;
+    private static final double HISTORICAL_STAGE3_MACRO_F1 = 0.3573;
+    private static final int BENCHMARK_TOP_K = 20;
+    private static final Pattern NON_ALNUM_PATTERN = Pattern.compile("[^\\p{L}\\p{N}\\s]+");
+    private static final Pattern WHITESPACE_PATTERN = Pattern.compile("\\s+");
 
     private final ProductRepository productRepository;
     private final ReviewRepository reviewRepository;
@@ -56,6 +70,9 @@ public class AdminService {
     private final EntityManager entityManager;
     private final AuditLogService auditLogService;
     private final UserAuthCacheService userAuthCacheService;
+
+    @Autowired(required = false)
+    private GroundTruthLabelRepository groundTruthLabelRepository;
 
     @Autowired(required = false)
     private SummarizerService summarizerService;
@@ -835,33 +852,208 @@ public class AdminService {
         return fallbackMs;
     }
 
+    @Transactional(readOnly = true)
     public BenchmarkStatsDTO getBenchmarkStats() {
+        int totalQueries = 31;
+        int totalLabels = 0;
+        int evaluatedQueries = 31;
+        String metricsSource = "HISTORICAL_FALLBACK";
+
+        double stage3Precision = HISTORICAL_STAGE3_PRECISION;
+        double stage3Recall = HISTORICAL_STAGE3_RECALL;
+        double stage3MacroF1 = HISTORICAL_STAGE3_MACRO_F1;
+        double precisionGainPct = 11.5;
+        double f1GainPct = 9.87;
+
+        if (groundTruthLabelRepository != null) {
+            List<Object[]> gtRows = groundTruthLabelRepository.findAllRelevantLabelsRaw();
+            if (gtRows != null && !gtRows.isEmpty()) {
+                Map<Long, String> queryTextById = new LinkedHashMap<>();
+                Map<Long, Set<Long>> relevantByQueryId = new LinkedHashMap<>();
+                int labelCount = 0;
+
+                for (Object[] row : gtRows) {
+                    if (row == null || row.length < 3 || row[0] == null || row[2] == null) {
+                        continue;
+                    }
+                    long qid = ((Number) row[0]).longValue();
+                    String qtext = row[1] != null ? String.valueOf(row[1]) : "";
+                    long pid = ((Number) row[2]).longValue();
+                    queryTextById.putIfAbsent(qid, qtext);
+                    if (relevantByQueryId.computeIfAbsent(qid, k -> new HashSet<>()).add(pid)) {
+                        labelCount++;
+                    }
+                }
+
+                if (!relevantByQueryId.isEmpty()) {
+                    List<Object[]> runRows = groundTruthLabelRepository.findLatestSearchRunsRaw();
+                    Map<String, List<Long>> latestResultsByKey = extractLatestTopKByQueryKey(runRows);
+
+                    double sumP = 0.0;
+                    double sumR = 0.0;
+                    double sumF1 = 0.0;
+                    int evalCount = 0;
+
+                    for (Map.Entry<Long, Set<Long>> entry : relevantByQueryId.entrySet()) {
+                        String normKey = normalizeBenchmarkQueryKey(queryTextById.get(entry.getKey()));
+                        List<Long> retrieved = latestResultsByKey.getOrDefault(normKey, List.of());
+                        if (!retrieved.isEmpty()) {
+                            evalCount++;
+                        }
+                        Set<Long> gtSet = entry.getValue();
+                        int tp = 0;
+                        for (Long pid : retrieved) {
+                            if (gtSet.contains(pid)) {
+                                tp++;
+                            }
+                        }
+                        double p = retrieved.isEmpty() ? 0.0 : (double) tp / retrieved.size();
+                        double r = gtSet.isEmpty() ? 0.0 : (double) tp / gtSet.size();
+                        double f1 = (p + r) > 0.0 ? (2.0 * p * r) / (p + r) : 0.0;
+                        sumP += p;
+                        sumR += r;
+                        sumF1 += f1;
+                    }
+
+                    int nQueries = relevantByQueryId.size();
+                    totalQueries = nQueries;
+                    totalLabels = labelCount;
+                    evaluatedQueries = evalCount;
+                    metricsSource = "LIVE_DB";
+
+                    double rawPrecisionPct = (sumP / nQueries) * 100.0;
+                    double rawMacroF1 = sumF1 / nQueries;
+                    stage3Precision = round2(rawPrecisionPct);
+                    stage3Recall = round2((sumR / nQueries) * 100.0);
+                    stage3MacroF1 = round4(rawMacroF1);
+                    precisionGainPct = round2(((rawPrecisionPct - HISTORICAL_BASELINE_PRECISION) / HISTORICAL_BASELINE_PRECISION) * 100.0);
+                    f1GainPct = round2(((rawMacroF1 - HISTORICAL_BASELINE_MACRO_F1) / HISTORICAL_BASELINE_MACRO_F1) * 100.0);
+                }
+            }
+        }
+
+        List<Map<String, Object>> latencyBreakdown = buildLiveLatencyBreakdown();
+
         return BenchmarkStatsDTO.builder()
-                .totalGroundTruthQueries(31)
-                .baselinePrecision(41.94)
-                .baselineRecall(39.20)
-                .baselineMacroF1(0.3252)
-                .stage2Precision(41.45)
-                .stage2Recall(38.86)
-                .stage2MacroF1(0.3212)
-                .stage3Precision(46.77)
-                .stage3Recall(41.99)
-                .stage3MacroF1(0.3573)
-                .precisionGainPct(11.5)
-                .f1GainPct(9.87)
+                .totalGroundTruthQueries(totalQueries)
+                .totalGroundTruthLabels(totalLabels)
+                .evaluatedQueries(evaluatedQueries)
+                .metricsSource(metricsSource)
+                .baselinePrecision(HISTORICAL_BASELINE_PRECISION)
+                .baselineRecall(HISTORICAL_BASELINE_RECALL)
+                .baselineMacroF1(HISTORICAL_BASELINE_MACRO_F1)
+                .stage2Precision(HISTORICAL_STAGE2_PRECISION)
+                .stage2Recall(HISTORICAL_STAGE2_RECALL)
+                .stage2MacroF1(HISTORICAL_STAGE2_MACRO_F1)
+                .stage3Precision(stage3Precision)
+                .stage3Recall(stage3Recall)
+                .stage3MacroF1(stage3MacroF1)
+                .precisionGainPct(precisionGainPct)
+                .f1GainPct(f1GainPct)
                 .scalingRowCount(53400)
                 .scalingTestQuery("specs @> '{\"ram\": 16, \"storage\": 1024}'::jsonb AND is_active = true")
                 .scalingSeqScanAvgMs(16.573)
                 .scalingGinIndexAvgMs(2.820)
                 .scalingSpeedupRatio(5.88)
                 .scalingLatencyReductionPct(82.98)
-                .latencyBreakdown(List.of(
-                        Map.of("stage", "1. Gemini Intent Extraction (extract_query)", "latencyMs", 2613, "note", "Trung bình 385 lượt thành công (Neon llm_request_logs)"),
-                        Map.of("stage", "2. PostgreSQL Filter & MCDM Ranking", "latencyMs", 3, "note", "2.82 ms (53.400 dòng GIN) / <1 ms (178 SP hiện hành)"),
-                        Map.of("stage", "3. Gemini LLM Reranking (có điều kiện)", "latencyMs", 2719, "note", "Chỉ kích hoạt khi có phủ định/so sánh (190 lượt RERANK)"),
-                        Map.of("stage", "4. Review Summarizer (Cache Hit vs Miss)", "latencyMs", 5, "note", "<5 ms khi trùng reviewHash; ~3.500 ms khi gọi Gemini (35 lượt)")
-                ))
+                .latencyBreakdown(latencyBreakdown)
                 .build();
+    }
+
+    static String normalizeBenchmarkQueryKey(String text) {
+        if (text == null || text.isBlank()) {
+            return "";
+        }
+        String cleaned = NON_ALNUM_PATTERN.matcher(text.toLowerCase(Locale.ROOT)).replaceAll(" ");
+        return WHITESPACE_PATTERN.matcher(cleaned).replaceAll(" ").trim();
+    }
+
+    private Map<String, List<Long>> extractLatestTopKByQueryKey(List<Object[]> runRows) {
+        Map<String, Long> latestRunIdByKey = new HashMap<>();
+        Map<String, List<Long>> latestResultsByKey = new HashMap<>();
+        if (runRows == null) {
+            return latestResultsByKey;
+        }
+        for (Object[] row : runRows) {
+            if (row == null || row.length < 3 || row[0] == null || row[1] == null || row[2] == null) {
+                continue;
+            }
+            long runId = ((Number) row[0]).longValue();
+            String normKey = normalizeBenchmarkQueryKey(String.valueOf(row[1]));
+            long productId = ((Number) row[2]).longValue();
+            if (normKey.isEmpty()) {
+                continue;
+            }
+            Long trackedRunId = latestRunIdByKey.get(normKey);
+            if (trackedRunId == null) {
+                latestRunIdByKey.put(normKey, runId);
+                List<Long> list = new ArrayList<>(BENCHMARK_TOP_K);
+                list.add(productId);
+                latestResultsByKey.put(normKey, list);
+            } else if (trackedRunId.equals(runId)) {
+                List<Long> list = latestResultsByKey.get(normKey);
+                if (list.size() < BENCHMARK_TOP_K && !list.contains(productId)) {
+                    list.add(productId);
+                }
+            }
+        }
+        return latestResultsByKey;
+    }
+
+    private List<Map<String, Object>> buildLiveLatencyBreakdown() {
+        Map<String, long[]> statsByType = new HashMap<>();
+        List<Object[]> rows = llmLogRepository.findSuccessLatencyStatsByRequestType();
+        if (rows != null) {
+            for (Object[] row : rows) {
+                if (row == null || row.length < 3 || row[0] == null || row[1] == null || row[2] == null) {
+                    continue;
+                }
+                String type = String.valueOf(row[0]).toLowerCase(Locale.ROOT);
+                long count = ((Number) row[1]).longValue();
+                long avgMs = Math.round(((Number) row[2]).doubleValue());
+                statsByType.put(type, new long[]{count, avgMs});
+            }
+        }
+
+        long[] extractStats = statsByType.get("extract_query");
+        long[] rerankStats = statsByType.get("rerank");
+        long[] summarizeStats = statsByType.get("summarize_review");
+
+        Map<String, Object> stage1 = Map.of(
+                "stage", "1. Gemini Intent Extraction (extract_query)",
+                "latencyMs", extractStats != null && extractStats[0] > 0 ? extractStats[1] : 2613L,
+                "note", extractStats != null && extractStats[0] > 0
+                        ? "Trung bình " + extractStats[0] + " lượt thành công (Neon llm_request_logs)"
+                        : "Trung bình 385 lượt thành công (Neon llm_request_logs)"
+        );
+        Map<String, Object> stage2 = Map.of(
+                "stage", "2. PostgreSQL Filter & MCDM Ranking",
+                "latencyMs", 3L,
+                "note", "2.82 ms (53.400 dòng GIN) / <1 ms (catalog hiện hành)"
+        );
+        Map<String, Object> stage3 = Map.of(
+                "stage", "3. Gemini LLM Reranking (có điều kiện)",
+                "latencyMs", rerankStats != null && rerankStats[0] > 0 ? rerankStats[1] : 2719L,
+                "note", rerankStats != null && rerankStats[0] > 0
+                        ? "Trung bình " + rerankStats[0] + " lượt RERANK thành công (Neon llm_request_logs)"
+                        : "Chỉ kích hoạt khi có phủ định/so sánh (190 lượt RERANK)"
+        );
+        Map<String, Object> stage4 = Map.of(
+                "stage", "4. Review Summarizer (Cache Hit vs Miss)",
+                "latencyMs", summarizeStats != null && summarizeStats[0] > 0 ? summarizeStats[1] : 5L,
+                "note", summarizeStats != null && summarizeStats[0] > 0
+                        ? "Cache Miss trung bình " + summarizeStats[0] + " lượt Gemini (Neon llm_request_logs); <5 ms khi Cache Hit"
+                        : "<5 ms khi trùng reviewHash; ~3.500 ms khi gọi Gemini (35 lượt)"
+        );
+        return List.of(stage1, stage2, stage3, stage4);
+    }
+
+    private static double round2(double value) {
+        return Math.round(value * 100.0) / 100.0;
+    }
+
+    private static double round4(double value) {
+        return Math.round(value * 10000.0) / 10000.0;
     }
 
     // ── 6. Quản lý Người dùng ───────────────────────────────────────────────
