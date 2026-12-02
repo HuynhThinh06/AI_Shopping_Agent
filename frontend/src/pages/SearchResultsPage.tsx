@@ -6,6 +6,7 @@ import type { SearchResponse, RankedProduct, CategoryFacetDTO, FacetOptionDTO } 
 import {
   addSearchHistory,
   getAuthUser,
+  getAiPreferences,
   toggleCompareId,
   getCompareIds,
   clearCompare,
@@ -220,8 +221,13 @@ export const SearchResultsPage: React.FC = () => {
   const [displayedCount, setDisplayedCount] = useState<number>(6);
   const [layoutView, setLayoutView] = useState<'list' | 'grid'>('list');
 
-  // Algorithm MCDM Presets & Sorting
-  const [algoPreset, setAlgoPreset] = useState<AlgoPreset>('balanced');
+  // Algorithm MCDM Presets & Sorting (khởi tạo mặc định từ Tùy chọn AI cá nhân)
+  const [algoPreset, setAlgoPreset] = useState<AlgoPreset>(() => {
+    const pref = getAiPreferences().priority;
+    if (pref === 'price') return 'price';
+    if (pref === 'specs') return 'spec';
+    return 'balanced';
+  });
   const [sortOrder, setSortOrder] = useState<SortOrder>('score');
 
   // Sidebar Facet Filters

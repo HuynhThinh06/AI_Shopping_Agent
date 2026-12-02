@@ -90,6 +90,9 @@ public class SecurityConfig {
                         // Auth endpoints
                         .requestMatchers(HttpMethod.POST, "/auth/login", "/auth/register", "/auth/register-initiate", "/auth/register-verify", "/auth/resend-otp", "/auth/refresh", "/auth/logout").permitAll()
 
+                        // Authenticated personal review history (must come before public /reviews/**)
+                        .requestMatchers(HttpMethod.GET, "/reviews/my").authenticated()
+
                         // Public reads
                         .requestMatchers(HttpMethod.GET, "/categories/**", "/products/**", "/reviews/**").permitAll()
 

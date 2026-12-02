@@ -17,6 +17,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.util.List;
 
 /**
  * Service xử lý nghiệp vụ Review.
@@ -61,6 +62,16 @@ public class ReviewService {
         return reviewRepository
                 .findByProductIdAndIsActiveTrue(productId, pageable)
                 .map(this::toDTO);
+    }
+
+    @Transactional(readOnly = true)
+    public List<ReviewResponseDTO> getMyReviews(Integer userId) {
+        if (userId == null) {
+            return List.of();
+        }
+        return reviewRepository.findByUserIdOrderByCreatedAtDesc(userId).stream()
+                .map(this::toDTO)
+                .toList();
     }
 
     /**
@@ -160,11 +171,13 @@ public class ReviewService {
     private ReviewResponseDTO toDTO(Review r) {
         return ReviewResponseDTO.builder()
                 .id(r.getId())
-                .productId(r.getProduct().getId())
+                .productId(r.getProduct() != null ? r.getProduct().getId() : null)
+                .productName(r.getProduct() != null ? r.getProduct().getName() : null)
                 .reviewerName(r.getReviewerName())
                 .content(r.getContent())
                 .rating(r.getRating())
                 .isSpam(r.getIsSpam())
+                .isActive(r.getIsActive())
                 .createdAt(r.getCreatedAt())
                 .build();
     }

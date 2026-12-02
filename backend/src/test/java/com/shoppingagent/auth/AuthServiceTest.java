@@ -479,4 +479,26 @@ class AuthServiceTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Vui lòng đợi 60 giây");
     }
+
+    @Test
+    @DisplayName("Cập nhật hồ sơ (updateProfile): lưu displayName mới vào DB và trả UserSummary")
+    void shouldUpdateProfileDisplayName() {
+        User existing = User.builder()
+                .id(12)
+                .username("qa_member")
+                .email("qa@example.com")
+                .displayName("Old Name")
+                .role("user")
+                .isActive(true)
+                .build();
+
+        when(userRepository.findById(12)).thenReturn(Optional.of(existing));
+        when(userRepository.save(any(User.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        AuthResponse.UserSummary summary = authService.updateProfile(12, "  New Verified Name  ");
+
+        assertThat(summary.getDisplayName()).isEqualTo("New Verified Name");
+        assertThat(existing.getDisplayName()).isEqualTo("New Verified Name");
+        verify(userRepository).save(existing);
+    }
 }

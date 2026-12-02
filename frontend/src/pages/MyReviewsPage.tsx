@@ -1,10 +1,72 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { getUserReviews, type UserReviewItem } from '../utils/storage';
-import { MessageSquare, Star, CheckCircle2, Sparkles, ExternalLink } from 'lucide-react';
+import { getUserReviews, getAuthUser, type UserReviewItem } from '../utils/storage';
+import { reviewApi } from '../api/reviewApi';
+import { MessageSquare, Star, CheckCircle2, AlertTriangle, Sparkles, ExternalLink } from 'lucide-react';
+
+interface DisplayReviewItem extends UserReviewItem {
+  isSpam?: boolean;
+  isActive?: boolean;
+}
 
 export const MyReviewsPage: React.FC = () => {
-  const [reviews] = useState<UserReviewItem[]>(getUserReviews());
+  const [reviews, setReviews] = useState<DisplayReviewItem[]>(() => getUserReviews());
+  const [loading, setLoading] = useState<boolean>(false);
+
+  const loadMyReviews = async () => {
+    const user = getAuthUser();
+    if (!user?.email) {
+      setReviews(getUserReviews());
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const serverReviews = await reviewApi.getMyReviews();
+      if (Array.isArray(serverReviews)) {
+        const mapped: DisplayReviewItem[] = serverReviews.map((r) => {
+          const isSpam = Boolean(r.isSpam);
+          const isActive = r.isActive !== false;
+          let status = 'Hợp lệ (Đã duyệt)';
+          if (isSpam) {
+            status = 'Bị gắn cờ Spam (Đang ẩn)';
+          } else if (!isActive) {
+            status = 'Đã tạm ẩn';
+          }
+          return {
+            id: r.id,
+            productId: r.productId,
+            productName: r.productName || `Sản phẩm #${r.productId}`,
+            rating: r.rating,
+            content: r.content,
+            createdAt: r.createdAt || new Date().toISOString(),
+            status,
+            isSpam,
+            isActive,
+          };
+        });
+        setReviews(mapped);
+      }
+    } catch (err) {
+      console.warn('[MyReviews] Failed to sync reviews from backend, using local cache:', err);
+      setReviews(getUserReviews());
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadMyReviews();
+    const handleUpdate = () => {
+      loadMyReviews();
+    };
+    window.addEventListener('reviews-updated', handleUpdate);
+    window.addEventListener('auth-updated', handleUpdate);
+    return () => {
+      window.removeEventListener('reviews-updated', handleUpdate);
+      window.removeEventListener('auth-updated', handleUpdate);
+    };
+  }, []);
 
   return (
     <div className="space-y-6">
@@ -29,7 +91,11 @@ export const MyReviewsPage: React.FC = () => {
         </div>
       </div>
 
-      {reviews.length === 0 ? (
+      {loading && reviews.length === 0 ? (
+        <div className="bg-warm-surface border-2 border-warm-text rounded-2xl p-8 text-center text-xs font-bold text-warm-muted">
+          Đang tải danh sách đánh giá từ máy chủ...
+        </div>
+      ) : reviews.length === 0 ? (
         <div className="bg-warm-surface border-2 border-warm-text rounded-2xl p-8 sm:p-12 shadow-brutal text-center space-y-4">
           <div className="w-16 h-16 rounded-2xl bg-warm-secondary border-2 border-warm-text mx-auto flex items-center justify-center text-3xl shadow-brutal-xs">
             ✍️
@@ -52,7 +118,13 @@ export const MyReviewsPage: React.FC = () => {
         </div>
       ) : (
         <div className="space-y-4">
-          {reviews.map((r) => (
+          {reviews.map((r) => {
+            const isQuarantined =
+              Boolean(r.isSpam) ||
+              r.isActive === false ||
+              r.status.toLowerCase().includes('spam') ||
+              r.status.toLowerCase().includes('ẩn');
+            return (
             <div
               key={r.id}
               className="bg-warm-surface border-2 border-warm-text rounded-2xl p-5 shadow-brutal space-y-3"
@@ -67,10 +139,17 @@ export const MyReviewsPage: React.FC = () => {
                 </Link>
 
                 <div className="flex items-center gap-2 text-xs">
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold text-[11px]">
-                    <CheckCircle2 className="w-3 h-3" />
-                    {r.status}
-                  </span>
+                  {isQuarantined ? (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-400 font-bold text-[11px]">
+                      <AlertTriangle className="w-3 h-3" />
+                      {r.status}
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold text-[11px]">
+                      <CheckCircle2 className="w-3 h-3" />
+                      {r.status}
+                    </span>
+                  )}
                   <span className="text-warm-muted font-mono">
                     {new Date(r.createdAt).toLocaleDateString('vi-VN')}
                   </span>
@@ -98,12 +177,20 @@ export const MyReviewsPage: React.FC = () => {
               </p>
 
               {/* Impact Note */}
-              <div className="flex items-center gap-2 text-[11px] font-bold text-amber-800">
-                <Sparkles className="w-3.5 h-3.5 text-warm-primary shrink-0" />
-                <span>Đã được Gemini tổng hợp vào bảng cache tóm tắt của sản phẩm.</span>
-              </div>
+              {isQuarantined ? (
+                <div className="flex items-center gap-2 text-[11px] font-bold text-amber-800">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  <span>Đánh giá này đang bị bộ lọc spam tạm ẩn và không đưa vào tóm tắt AI.</span>
+                </div>
+              ) : (
+                <div className="flex items-center gap-2 text-[11px] font-bold text-emerald-800">
+                  <Sparkles className="w-3.5 h-3.5 text-warm-primary shrink-0" />
+                  <span>Đánh giá hợp lệ đóng góp vào dữ liệu tóm tắt AI của sản phẩm.</span>
+                </div>
+              )}
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

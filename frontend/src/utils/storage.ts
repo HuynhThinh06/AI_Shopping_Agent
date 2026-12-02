@@ -36,6 +36,12 @@ const USER_KEY = 'shopping_agent_auth_user';
 const TOKEN_KEY = 'shopping_agent_jwt_token';
 const REFRESH_TOKEN_KEY = 'shopping_agent_refresh_token';
 const REVIEWS_KEY = 'shopping_agent_user_reviews';
+const AI_PREFS_KEY = 'shopping_agent_ai_prefs';
+
+export interface AiPreferences {
+  priority: 'balanced' | 'price' | 'specs';
+  defaultCategory: string;
+}
 
 export type CompareCategory = 'laptop' | 'phone';
 
@@ -647,18 +653,51 @@ export function getUserReviews(explicitEmail?: string): UserReviewItem[] {
   }
 }
 
-export function addUserReview(review: Omit<UserReviewItem, 'id' | 'createdAt' | 'status'>, explicitEmail?: string): void {
+export function addUserReview(
+  review: Omit<UserReviewItem, 'id' | 'createdAt' | 'status'> & { status?: string },
+  explicitEmail?: string
+): void {
   const key = getScopedKey(REVIEWS_KEY, explicitEmail);
   const list = getUserReviews(explicitEmail);
   const item: UserReviewItem = {
     ...review,
     id: Date.now(),
     createdAt: new Date().toISOString(),
-    status: 'Hợp lệ (Đã duyệt)',
+    status: review.status || 'Hợp lệ (Đã duyệt)',
   };
   try {
     localStorage.setItem(key, JSON.stringify([item, ...list]));
     window.dispatchEvent(new Event('reviews-updated'));
+  } catch (err) {
+    console.error(err);
+  }
+}
+
+// --- AI Preferences ---
+export function getAiPreferences(explicitEmail?: string): AiPreferences {
+  try {
+    const key = getScopedKey(AI_PREFS_KEY, explicitEmail);
+    const raw = localStorage.getItem(key);
+    if (!raw) {
+      return { priority: 'balanced', defaultCategory: 'laptop' };
+    }
+    const parsed = JSON.parse(raw);
+    const priority =
+      parsed.priority === 'price' || parsed.priority === 'specs' ? parsed.priority : 'balanced';
+    return {
+      priority,
+      defaultCategory: typeof parsed.defaultCategory === 'string' && parsed.defaultCategory ? parsed.defaultCategory : 'laptop',
+    };
+  } catch {
+    return { priority: 'balanced', defaultCategory: 'laptop' };
+  }
+}
+
+export function saveAiPreferences(prefs: AiPreferences, explicitEmail?: string): void {
+  try {
+    const key = getScopedKey(AI_PREFS_KEY, explicitEmail);
+    localStorage.setItem(key, JSON.stringify(prefs));
+    window.dispatchEvent(new Event('ai-prefs-updated'));
   } catch (err) {
     console.error(err);
   }

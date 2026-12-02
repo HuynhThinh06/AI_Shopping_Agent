@@ -104,6 +104,11 @@ export const authApi = {
     return res.data;
   },
 
+  updateProfile: async (data: { displayName: string }): Promise<UserSummary> => {
+    const res = await apiClient.put<UserSummary>('/auth/me', data);
+    return res.data;
+  },
+
   getSessions: async (): Promise<UserSessionDTO[]> => {
     const res = await apiClient.get<UserSessionDTO[]>('/auth/sessions');
     return res.data;

@@ -18,4 +18,9 @@ export const reviewApi = {
     const response = await apiClient.post<ReviewResponseDTO>(`/products/${productId}/reviews`, data);
     return response.data;
   },
+
+  getMyReviews: async (): Promise<ReviewResponseDTO[]> => {
+    const response = await apiClient.get<ReviewResponseDTO[]>('/reviews/my');
+    return response.data;
+  },
 };
