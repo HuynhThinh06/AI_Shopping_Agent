@@ -200,6 +200,9 @@ public class SearchService {
             if (criteria.getBudgetMax() != null) criteriaMap.put("budgetMax", criteria.getBudgetMax());
             if (criteria.getTarget() != null) criteriaMap.put("target", criteria.getTarget());
             if (criteria.getRequiredSpecs() != null) criteriaMap.put("requiredSpecs", criteria.getRequiredSpecs());
+            if (criteria.getWeightPrice() != null) criteriaMap.put("weightPrice", criteria.getWeightPrice());
+            if (criteria.getWeightRating() != null) criteriaMap.put("weightRating", criteria.getWeightRating());
+            if (criteria.getWeightSpec() != null) criteriaMap.put("weightSpec", criteria.getWeightSpec());
         }
 
         SearchQuery query = SearchQuery.builder()

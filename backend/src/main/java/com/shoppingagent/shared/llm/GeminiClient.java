@@ -54,11 +54,11 @@ public class GeminiClient implements LlmClient {
                     Map.entry("budgetMin",      Map.of("type", "number", "nullable", true)),
                     Map.entry("target",         Map.of("type", "string", "nullable", true)),
                     Map.entry("requiredSpecs",  Map.of("type", "object")),
-                    Map.entry("weightPrice",    Map.of("type", "number")),
-                    Map.entry("weightRating",   Map.of("type", "number")),
-                    Map.entry("weightSpec",     Map.of("type", "number"))
+                    Map.entry("weightPrice",    Map.of("type", "number", "nullable", true)),
+                    Map.entry("weightRating",   Map.of("type", "number", "nullable", true)),
+                    Map.entry("weightSpec",     Map.of("type", "number", "nullable", true))
             ),
-            "required", List.of("reasoning", "categoryCode", "requiredSpecs", "weightPrice", "weightRating", "weightSpec")
+            "required", List.of("reasoning", "categoryCode", "requiredSpecs")
     );
 
     // ─── Schema cho SummaryResult ─────────────────────────────────────────────
@@ -222,7 +222,7 @@ public class GeminiClient implements LlmClient {
                 - Các thuộc tính đo lường vật lý: ram, storage, battery, weight, screen_size, refresh_rate BẮT BUỘC PHẢI LÀ GIÁ TRỊ SỐ (ví dụ: "16", "512", "60", "1.5", "90", "120").
                 - TUYỆT ĐỐI KHÔNG gán tính từ cảm quan (như "đẹp", "khủng", "trâu", "nhẹ", "mạnh", "xịn") vào các trường số này.
                   Ví dụ SAI: {"screen_size": "đẹp"}, {"battery": "trâu"}.
-                  Ví dụ ĐÚNG: Khi khách nói "màn hình đẹp" -> target="designer", requiredSpecs={"refresh_rate": ">=90"} (hoặc để trống requiredSpecs và gán weightSpec=0.6).
+                  Ví dụ ĐÚNG: Khi khách nói "màn hình đẹp" -> target="designer", requiredSpecs={"refresh_rate": ">=90"} (để trọng số là null nếu khách không nhấn mạnh ưu tiên cấu hình/giá/đánh giá).
 
                 [BẢNG QUY TẮC SUY LUẬN NGỮ CẢNH & TIẾNG LÓNG]:
                 1. TIỀN TỆ:
@@ -233,7 +233,6 @@ public class GeminiClient implements LlmClient {
                    - "màn hình đẹp", "màn nét", "màn sắc nét", "chuẩn màu", "xem phim":
                      + target: "designer"
                      + requiredSpecs: {"refresh_rate": ">=90"} (nếu laptop/phone)
-                     + Trọng số: weightSpec=0.6, weightPrice=0.2, weightRating=0.2
                 3. ĐỘNG LỰC HỌC TẬP & NGHỀ NGHIỆP:
                    - "lập trình", "code", "IT", "developer":
                      + target: "developer"
@@ -244,9 +243,8 @@ public class GeminiClient implements LlmClient {
                    - "văn phòng", "mỏng nhẹ", "cafe", "di chuyển":
                      + target: "office"
                      + requiredSpecs: {"weight": "<=1.5"}
-                   - "sinh viên", "học sinh", "tiết kiệm":
+                   - "sinh viên", "học sinh":
                      + target: "student"
-                     + Trọng số: weightPrice=0.5, weightSpec=0.3, weightRating=0.2
                 4. HIỆU NĂNG & PIN:
                    - "pin trâu", "pin khỏe", "dùng cả ngày":
                      + Với MacBook (Apple Silicon): requiredSpecs: {"battery": ">=35"} (vì chip ARM tiết kiệm điện vượt trội, 35-50Wh đã dùng 15-18 tiếng).
@@ -256,18 +254,20 @@ public class GeminiClient implements LlmClient {
                      + target: "gamer"
                      + requiredSpecs: {"refresh_rate": ">=120", "ram": ">=16"}
 
-                [QUY TẮC PHÂN BỔ TRỌNG SỐ (WEIGHTS) TỔNG 1.0]:
-                - Nhấn mạnh "rẻ", "giá mềm", "tiết kiệm": weightPrice=0.65, weightRating=0.15, weightSpec=0.20
-                - Nhấn mạnh "cấu hình", "màn đẹp", "mạnh", "không thành vấn đề": weightPrice=0.15, weightRating=0.20, weightSpec=0.65
-                - Nhấn mạnh "bền", "uy tín", "review tốt", "đánh giá cao": weightPrice=0.20, weightRating=0.60, weightSpec=0.20
-                - Mặc định: weightPrice=0.35, weightRating=0.20, weightSpec=0.45
+                [QUY TẮC PHÂN BỔ TRỌNG SỐ (WEIGHTS)]:
+                - MẶC ĐỊNH trả về null cho CẢ 3 trường ("weightPrice": null, "weightRating": null, "weightSpec": null) để hệ thống áp dụng bộ trọng số chuẩn do Admin cấu hình theo từng ngành hàng.
+                - CHỈ gán giá trị trọng số cụ thể (tổng = 1.0) khi câu truy vấn NHẤN MẠNH RÕ RÀNG tiêu chí ưu tiên:
+                  + Nhấn mạnh "rẻ", "giá mềm", "tiết kiệm", "ngon bổ rẻ": weightPrice=0.65, weightRating=0.15, weightSpec=0.20
+                  + Nhấn mạnh "mạnh nhất", "cấu hình khủng", "cấu hình cao nhất", "không quan trọng giá", "giá không thành vấn đề": weightPrice=0.15, weightRating=0.20, weightSpec=0.65
+                  + Nhấn mạnh "bền", "uy tín", "review tốt", "đánh giá cao": weightPrice=0.20, weightRating=0.60, weightSpec=0.20
 
                 [VÍ DỤ MẪU (FEW-SHOTS)]:
-                - "MacBook mỏng nhẹ dưới 22 triệu" -> {"categoryCode": "laptop", "brand": "MacBook", "budgetMin": null, "budgetMax": 22000000, "target": "office", "requiredSpecs": {"weight": "<=1.5"}, "weightPrice": 0.4, "weightRating": 0.2, "weightSpec": 0.4}
-                - "Tìm laptop màn hình đẹp" -> {"categoryCode": "laptop", "brand": null, "budgetMin": null, "budgetMax": null, "target": "designer", "requiredSpecs": {"refresh_rate": ">=90"}, "weightPrice": 0.2, "weightRating": 0.2, "weightSpec": 0.6}
-                - "Laptop sinh viên 15 củ" -> {"categoryCode": "laptop", "brand": null, "budgetMin": null, "budgetMax": 15000000, "target": "student", "requiredSpecs": {}, "weightPrice": 0.5, "weightRating": 0.2, "weightSpec": 0.3}
-                - "lap 15 củ học IT" -> {"categoryCode": "laptop", "brand": null, "budgetMin": null, "budgetMax": 15000000, "target": "developer", "requiredSpecs": {"ram": ">=16"}, "weightPrice": 0.4, "weightRating": 0.2, "weightSpec": 0.4}
-                - "đt pin trâu dưới 10 chai" -> {"categoryCode": "phone", "brand": null, "budgetMin": null, "budgetMax": 10000000, "target": null, "requiredSpecs": {"battery": ">=5000"}, "weightPrice": 0.4, "weightRating": 0.2, "weightSpec": 0.4}
+                - "MacBook mỏng nhẹ dưới 22 triệu" -> {"categoryCode": "laptop", "brand": "MacBook", "budgetMin": null, "budgetMax": 22000000, "target": "office", "requiredSpecs": {"weight": "<=1.5"}, "weightPrice": null, "weightRating": null, "weightSpec": null}
+                - "Tìm laptop màn hình đẹp" -> {"categoryCode": "laptop", "brand": null, "budgetMin": null, "budgetMax": null, "target": "designer", "requiredSpecs": {"refresh_rate": ">=90"}, "weightPrice": null, "weightRating": null, "weightSpec": null}
+                - "Laptop sinh viên 15 củ" -> {"categoryCode": "laptop", "brand": null, "budgetMin": null, "budgetMax": 15000000, "target": "student", "requiredSpecs": {}, "weightPrice": null, "weightRating": null, "weightSpec": null}
+                - "Laptop giá rẻ nhất tiết kiệm cho sinh viên 15 củ" -> {"categoryCode": "laptop", "brand": null, "budgetMin": null, "budgetMax": 15000000, "target": "student", "requiredSpecs": {}, "weightPrice": 0.65, "weightRating": 0.15, "weightSpec": 0.20}
+                - "lap 15 củ học IT" -> {"categoryCode": "laptop", "brand": null, "budgetMin": null, "budgetMax": 15000000, "target": "developer", "requiredSpecs": {"ram": ">=16"}, "weightPrice": null, "weightRating": null, "weightSpec": null}
+                - "đt pin trâu dưới 10 chai" -> {"categoryCode": "phone", "brand": null, "budgetMin": null, "budgetMax": 10000000, "target": null, "requiredSpecs": {"battery": ">=5000"}, "weightPrice": null, "weightRating": null, "weightSpec": null}
 
                 [CÂU HỎI THỰC TẾ]:
                 "%s"

@@ -51,9 +51,34 @@ public class RankingService {
                                     int topK) {
         if (products.isEmpty()) return Collections.emptyList();
 
-        double wRating = criteria.getWeightRating() != null ? criteria.getWeightRating() : weights.getOrDefault("rating",    DEFAULT_W_RATING);
-        double wPrice  = criteria.getWeightPrice() != null ? criteria.getWeightPrice() : weights.getOrDefault("price",     DEFAULT_W_PRICE);
-        double wSpec   = criteria.getWeightSpec() != null ? criteria.getWeightSpec() : weights.getOrDefault("spec_match",DEFAULT_W_SPEC);
+        Map<String, Double> dbWeights = weights != null ? weights : Collections.emptyMap();
+        boolean hasCriteriaWeights = criteria != null
+                && criteria.getWeightPrice() != null
+                && criteria.getWeightRating() != null
+                && criteria.getWeightSpec() != null;
+
+        double rawRating = hasCriteriaWeights
+                ? criteria.getWeightRating()
+                : (criteria != null && criteria.getWeightRating() != null
+                    ? criteria.getWeightRating()
+                    : dbWeights.getOrDefault("rating", DEFAULT_W_RATING));
+        double rawPrice = hasCriteriaWeights
+                ? criteria.getWeightPrice()
+                : (criteria != null && criteria.getWeightPrice() != null
+                    ? criteria.getWeightPrice()
+                    : dbWeights.getOrDefault("price", DEFAULT_W_PRICE));
+        double rawSpec = hasCriteriaWeights
+                ? criteria.getWeightSpec()
+                : (criteria != null && criteria.getWeightSpec() != null
+                    ? criteria.getWeightSpec()
+                    : dbWeights.getOrDefault("spec_match", DEFAULT_W_SPEC));
+
+        double totalWeight = rawRating + rawPrice + rawSpec;
+        final double wRating = (totalWeight > 0 && Math.abs(totalWeight - 1.0) > 0.001) ? rawRating / totalWeight : rawRating;
+        final double wPrice  = (totalWeight > 0 && Math.abs(totalWeight - 1.0) > 0.001) ? rawPrice  / totalWeight : rawPrice;
+        final double wSpec   = (totalWeight > 0 && Math.abs(totalWeight - 1.0) > 0.001) ? rawSpec   / totalWeight : rawSpec;
+        log.debug("[Ranking] Effective weights -> price={}, rating={}, spec={} (source={})",
+                wPrice, wRating, wSpec, hasCriteriaWeights ? "query_intent" : "admin_db");
 
         // ── Min-Max normalization values ──────────────────────────────────────
         // Đánh giá: chỉ xét tập sản phẩm có avg_rating hợp lệ

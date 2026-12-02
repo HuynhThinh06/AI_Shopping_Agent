@@ -6,12 +6,22 @@ import org.springframework.stereotype.Service;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 @Slf4j
 @Service
 public class CriteriaValidatorService {
 
     private static final long MAX_BUDGET = 500_000_000L; // 500 triệu VNĐ
+
+    private static final Pattern EXPLICIT_WEIGHT_PRIORITY_PATTERN = Pattern.compile(
+            "(?<![\\p{L}\\p{N}])(?:"
+                    + "rẻ|siêu rẻ|giá rẻ|giá mềm|giá tốt|giá thấp|tiết kiệm|ngon bổ rẻ|ưu tiên giá|phải chăng|bình dân|"
+                    + "không quan trọng giá|giá không thành vấn đề|không thành vấn đề|mạnh nhất|cấu hình khủng|cấu hình cao nhất|cấu hình mạnh nhất|ưu tiên cấu hình|hiệu năng cao nhất|"
+                    + "bền|bền bỉ|uy tín|review tốt|đánh giá cao|đánh giá tốt|ưu tiên đánh giá|chất lượng tốt nhất"
+                    + ")(?![\\p{L}\\p{N}])",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+    );
 
     /**
      * Tự động kiểm tra và chuẩn hóa dữ liệu bị lỗi do LLM sinh ra.
@@ -33,29 +43,58 @@ public class CriteriaValidatorService {
         normalizeBudgets(criteria, queryText);
         normalizeSpecs(criteria);
         normalizeTarget(criteria);
-        normalizeWeights(criteria);
+        normalizeWeights(criteria, queryText);
     }
 
-    private void normalizeWeights(ExtractedCriteria criteria) {
+    private boolean hasExplicitWeightPriority(String queryText) {
+        return queryText != null && EXPLICIT_WEIGHT_PRIORITY_PATTERN.matcher(queryText).find();
+    }
+
+    private void normalizeWeights(ExtractedCriteria criteria, String queryText) {
         Double p = criteria.getWeightPrice();
         Double r = criteria.getWeightRating();
         Double s = criteria.getWeightSpec();
 
-        if (p == null) p = 0.35;
-        if (r == null) r = 0.20;
-        if (s == null) s = 0.45;
+        // Giữ nguyên null nếu LLM không trích xuất trọng số để RankingService áp dụng trọng số từ Admin DB
+        if (p == null && r == null && s == null) {
+            return;
+        }
 
-        double sum = p + r + s;
-        if (sum > 0 && Math.abs(sum - 1.0) > 0.001) {
-            criteria.setWeightPrice(Math.round((p / sum) * 100.0) / 100.0);
-            criteria.setWeightRating(Math.round((r / sum) * 100.0) / 100.0);
-            criteria.setWeightSpec(Math.round((s / sum) * 100.0) / 100.0);
-            log.info("Normalized weights to sum 1.0: price={}, rating={}, spec={}", 
-                criteria.getWeightPrice(), criteria.getWeightRating(), criteria.getWeightSpec());
-        } else if (sum == 0) {
-            criteria.setWeightPrice(0.35);
-            criteria.setWeightRating(0.20);
-            criteria.setWeightSpec(0.45);
+        // Nếu câu truy vấn trung tính (không nhấn mạnh ưu tiên giá/cấu hình/đánh giá),
+        // xóa trọng số mặc định do LLM tự điền để bộ trọng số Admin DB luôn có hiệu lực
+        if (queryText != null && !queryText.isBlank() && !hasExplicitWeightPriority(queryText)) {
+            criteria.setWeightPrice(null);
+            criteria.setWeightRating(null);
+            criteria.setWeightSpec(null);
+            log.info("Cleared unprompted LLM weights for neutral query so Admin DB ranking_weights apply");
+            return;
+        }
+
+        double wp = (p != null && !Double.isNaN(p) && p >= 0) ? p : 0.0;
+        double wr = (r != null && !Double.isNaN(r) && r >= 0) ? r : 0.0;
+        double ws = (s != null && !Double.isNaN(s) && s >= 0) ? s : 0.0;
+
+        double sum = wp + wr + ws;
+        if (sum <= 0) {
+            criteria.setWeightPrice(null);
+            criteria.setWeightRating(null);
+            criteria.setWeightSpec(null);
+            return;
+        }
+
+        if (Math.abs(sum - 1.0) > 0.001) {
+            double normP = Math.round((wp / sum) * 100.0) / 100.0;
+            double normR = Math.round((wr / sum) * 100.0) / 100.0;
+            double normS = Math.max(0.0, Math.round((1.0 - normP - normR) * 100.0) / 100.0);
+            criteria.setWeightPrice(normP);
+            criteria.setWeightRating(normR);
+            criteria.setWeightSpec(normS);
+            log.info("Normalized weights to sum 1.0: price={}, rating={}, spec={}",
+                    criteria.getWeightPrice(), criteria.getWeightRating(), criteria.getWeightSpec());
+        } else {
+            criteria.setWeightPrice(wp);
+            criteria.setWeightRating(wr);
+            criteria.setWeightSpec(ws);
         }
     }
 
