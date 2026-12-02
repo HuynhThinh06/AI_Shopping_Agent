@@ -133,10 +133,13 @@ const AdminLayout: React.FC = () => {
     );
   }
 
-  if (!user || !token || !user.role?.toLowerCase().includes('admin')) {
+  if (!user || !token) {
     const redirect = encodeURIComponent(location.pathname + location.search);
     const expiredSuffix = wasSessionExpired() ? '&expired=1' : '';
     return <Navigate to={`/auth?redirect=${redirect}${expiredSuffix}`} replace />;
+  }
+  if (!user.role?.toLowerCase().includes('admin')) {
+    return <Navigate to="/" replace />;
   }
   return <Outlet />;
 };
@@ -163,6 +166,7 @@ export const App: React.FC = () => {
           <Route path="/category" element={<CategoryPage />} />
           <Route path="/category/:code" element={<CategoryPage />} />
           <Route path="/compare" element={<ComparePage />} />
+          <Route path="/history" element={<HistoryPage />} />
           <Route path="/auth" element={<AuthPage />} />
           <Route path="/login" element={<AuthPage />} />
           <Route path="/register" element={<AuthPage />} />
@@ -171,7 +175,6 @@ export const App: React.FC = () => {
           {/* Authenticated User Features */}
           <Route element={<RequireAuth />}>
             <Route path="/favorites" element={<FavoritesPage />} />
-            <Route path="/history" element={<HistoryPage />} />
             <Route path="/my-reviews" element={<MyReviewsPage />} />
             <Route path="/settings" element={<SettingsPage />} />
           </Route>

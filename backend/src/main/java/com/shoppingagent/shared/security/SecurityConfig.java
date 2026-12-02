@@ -122,6 +122,9 @@ public class SecurityConfig {
                             "/auth/logout"
                     ).permitAll();
 
+                    // Authenticated personal review history (must come before public /reviews/**)
+                    auth.requestMatchers(HttpMethod.GET, "/reviews/my").authenticated();
+
                     // Public reads
                     auth.requestMatchers(HttpMethod.GET, "/categories/**", "/products/**", "/reviews/**").permitAll();
 

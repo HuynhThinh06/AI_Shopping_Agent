@@ -155,6 +155,10 @@ export const ComparePage: React.FC = () => {
   const [loading, setLoading] = useState<boolean>(true);
   const [showOnlyDifferences, setShowOnlyDifferences] = useState<boolean>(false);
   const [selectedIntent, setSelectedIntent] = useState<string>('all');
+
+  useEffect(() => {
+    setSelectedIntent('all');
+  }, [activeCategory]);
   const loadSeqRef = useRef(0);
   const ignoreNextCompareEventRef = useRef(false);
 
@@ -437,8 +441,9 @@ export const ComparePage: React.FC = () => {
 
   // Current intent options based on category
   const currentIntentOptions = activeCategory === 'phone' ? PHONE_INTENTS : LAPTOP_INTENTS;
+  const effectiveIntent = currentIntentOptions.some((i) => i.id === selectedIntent) ? selectedIntent : 'all';
   const currentIntentObj =
-    currentIntentOptions.find((i) => i.id === selectedIntent) || currentIntentOptions[0];
+    currentIntentOptions.find((i) => i.id === effectiveIntent) || currentIntentOptions[0];
 
   // AI Context-Aware Verdict & Synthesis Generator
   const verdict = useMemo<ComparisonVerdict | null>(() => {
@@ -468,7 +473,7 @@ export const ComparePage: React.FC = () => {
       const cameraMp = parseFirstNumber(specs.rear_camera || specs.camera);
 
       // Context-aware scoring weights based on user intent
-      if (selectedIntent === 'developer_it') {
+      if (effectiveIntent === 'developer_it') {
         if (ramGb >= 32) score += 35;
         else if (ramGb >= 16) score += 25;
         else if (ramGb > 0 && ramGb <= 8) score -= 12;
@@ -479,14 +484,14 @@ export const ComparePage: React.FC = () => {
 
         score += priceRatio * 10;
         score += (effectiveRating / 5) * 10;
-      } else if (selectedIntent === 'student_office' || selectedIntent === 'budget_daily') {
+      } else if (effectiveIntent === 'student_office' || effectiveIntent === 'budget_daily') {
         score += priceRatio * 42;
         score += (effectiveRating / 5) * 16;
         if (weightKg <= 1.5 || (activeCategory === 'phone' && weightKg <= 0.21)) score += 12;
         if (storageGb >= 512) score += 10;
         else if (storageGb >= 256) score += 6;
         score += chipScore * 0.25;
-      } else if (selectedIntent === 'designer_creator') {
+      } else if (effectiveIntent === 'designer_creator') {
         if (/oled|amoled|retina|ltpo|mini-led/.test(specsStr)) score += 28;
         if (/100%\s*srgb|dci-p3|pantone|oled/.test(specsStr)) score += 16;
         if (/rtx|gtx|geforce|radeon|apple\s*m[234]\s*(pro|max)?/.test(specsStr + ' ' + nameStr)) score += 24;
@@ -494,7 +499,7 @@ export const ComparePage: React.FC = () => {
 
         score += priceRatio * 10;
         score += (effectiveRating / 5) * 10;
-      } else if (selectedIntent === 'business_mobility') {
+      } else if (effectiveIntent === 'business_mobility') {
         if (weightKg <= 1.3) score += 32;
         else if (weightKg <= 1.5) score += 20;
         if (batteryVal >= 55) score += 15;
@@ -503,7 +508,7 @@ export const ComparePage: React.FC = () => {
         score += chipScore * 0.35;
         score += priceRatio * 15;
         score += (effectiveRating / 5) * 12;
-      } else if (selectedIntent === 'camera_photo') {
+      } else if (effectiveIntent === 'camera_photo') {
         if (cameraMp >= 200) score += 22;
         else if (cameraMp >= 48) score += 16;
         else if (cameraMp >= 12) score += 10;
@@ -513,7 +518,7 @@ export const ComparePage: React.FC = () => {
         score += chipScore * 0.65;
         score += priceRatio * 10;
         score += (effectiveRating / 5) * 14;
-      } else if (selectedIntent === 'gaming_perf') {
+      } else if (effectiveIntent === 'gaming_perf') {
         if (screenHz >= 144) score += 22;
         else if (screenHz >= 120) score += 16;
         score += chipScore * 0.95;
@@ -521,7 +526,7 @@ export const ComparePage: React.FC = () => {
         else if (ramGb >= 8) score += 8;
         score += priceRatio * 12;
         score += (effectiveRating / 5) * 10;
-      } else if (selectedIntent === 'battery_durability') {
+      } else if (effectiveIntent === 'battery_durability') {
         if (batteryVal >= 6000) score += 30;
         else if (batteryVal >= 5000) score += 24;
         else if (batteryVal >= 4500) score += 18;
@@ -563,25 +568,25 @@ export const ComparePage: React.FC = () => {
     let tradeOff = '';
     let winnerReason = '';
 
-    if (selectedIntent === 'developer_it') {
+    if (effectiveIntent === 'developer_it') {
       winnerReason = `${topScorer.item.product.name} là lựa chọn số 1 cho Lập trình viên & IT nhờ sự kết hợp tối ưu giữa RAM (${formatSpecValue('ram', topScorer.item.product.specs?.ram, activeCategory)}) và vi xử lý (${formatSpecValue('cpu', topScorer.item.product.specs?.cpu || topScorer.item.product.specs?.chipset, activeCategory)}).`;
       tradeOff =
         priceDiff > 0
           ? `Mức chênh lệch ${formatPrice(priceDiff)} giữa ${cheapest.product.name} và ${mostExpensive.product.name} đổi lấy dung lượng bộ nhớ và hiệu năng biên dịch code lâu dài hơn.`
           : `Các máy có mức giá tương đương nhau, nhưng ${topScorer.item.product.name} dẫn đầu về cấu hình cho môi trường phát triển phần mềm.`;
-    } else if (selectedIntent === 'student_office' || selectedIntent === 'budget_daily') {
+    } else if (effectiveIntent === 'student_office' || effectiveIntent === 'budget_daily') {
       winnerReason = `${topScorer.item.product.name} tối ưu chi phí (${formatPrice(topScorer.item.product.price)}) cho Học tập, Văn phòng & Dùng hàng ngày với hiệu năng ổn định.`;
       tradeOff =
         priceDiff > 0
           ? `Chọn máy tiết kiệm hơn (${cheapest.product.name}) giúp giữ lại tới ${formatPrice(priceDiff)} ngân sách, trong khi tác vụ cơ bản vẫn mượt mà.`
           : `Mức giá gần như tương đồng, ${topScorer.item.product.name} nổi bật hơn về tỷ lệ hiệu năng/giá.`;
-    } else if (selectedIntent === 'designer_creator') {
+    } else if (effectiveIntent === 'designer_creator') {
       winnerReason = `${topScorer.item.product.name} dẫn đầu cho tác vụ Đồ họa & Sáng tạo nhờ chất lượng màn hình và năng lực xử lý hình ảnh vượt trội.`;
       tradeOff = `Đối với công việc sáng tạo hình ảnh/video, chất lượng tấm nền màn hình và GPU/NPU quan trọng hơn khoản chênh lệch chi phí ban đầu.`;
-    } else if (selectedIntent === 'business_mobility') {
+    } else if (effectiveIntent === 'business_mobility') {
       winnerReason = `${topScorer.item.product.name} tối ưu cho người hay di chuyển nhờ trọng lượng gọn nhẹ (${formatSpecValue('weight', topScorer.item.product.specs?.weight, activeCategory)}), pin bền bỉ và hoàn thiện cao cấp.`;
       tradeOff = `Sự gọn nhẹ và tính cơ động linh hoạt mang lại trải nghiệm làm việc thoải mái khi công tác hay di chuyển liên tục.`;
-    } else if (selectedIntent === 'camera_photo') {
+    } else if (effectiveIntent === 'camera_photo') {
       winnerReason = `${topScorer.item.product.name} là lựa chọn nổi bật cho nhu cầu quay chụp nhờ cảm biến camera (${formatSpecValue('rear_camera', topScorer.item.product.specs?.rear_camera || topScorer.item.product.specs?.camera, activeCategory)}) kết hợp bộ xử lý ảnh mạnh mẽ.`;
       tradeOff = `Thuật toán xử lý ISP trên chipset cao cấp và ống kính chống rung giúp ảnh đêm, chân dung và video sắc nét vượt trội so với thông số megapixel thuần túy.`;
     } else {
@@ -669,7 +674,7 @@ export const ComparePage: React.FC = () => {
       intentLabel: currentIntentObj.label,
       recommendations,
     };
-  }, [activeItems, selectedIntent, minPrice, currentIntentObj, activeCategory]);
+  }, [activeItems, effectiveIntent, minPrice, currentIntentObj, activeCategory]);
 
   if (!user) {
     return (
@@ -986,7 +991,7 @@ export const ComparePage: React.FC = () => {
 
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 pt-1">
               {currentIntentOptions.map((intent) => {
-                const isSelected = selectedIntent === intent.id;
+                const isSelected = effectiveIntent === intent.id;
                 return (
                   <button
                     key={intent.id}

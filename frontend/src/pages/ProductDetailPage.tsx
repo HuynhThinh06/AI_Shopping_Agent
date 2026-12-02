@@ -77,6 +77,7 @@ export const ProductDetailPage: React.FC = () => {
   const [content, setContent] = useState('');
   const [submittingReview, setSubmittingReview] = useState(false);
   const [submitSuccess, setSubmitSuccess] = useState(false);
+  const [submitIsSpam, setSubmitIsSpam] = useState(false);
 
   useEffect(() => {
     if (productId) {
@@ -242,13 +243,16 @@ export const ProductDetailPage: React.FC = () => {
 
     setSubmittingReview(true);
     setSubmitSuccess(false);
+    setSubmitIsSpam(false);
     try {
       const payload: ReviewCreateRequest = {
         reviewerName: user.name,
         rating,
         content: content.trim(),
       };
-      await reviewApi.createReview(productId, payload);
+      const created = await reviewApi.createReview(productId, payload);
+      const isFlaggedSpam = Boolean(created?.isSpam);
+      setSubmitIsSpam(isFlaggedSpam);
 
       if (product) {
         addUserReview({
@@ -256,6 +260,7 @@ export const ProductDetailPage: React.FC = () => {
           productName: product.name,
           rating,
           content: content.trim(),
+          status: isFlaggedSpam ? 'Nghi vấn Spam (Đang tạm ẩn)' : 'Hợp lệ (Đã duyệt)',
         });
       }
 
@@ -1252,9 +1257,26 @@ export const ProductDetailPage: React.FC = () => {
               />
 
               {submitSuccess && (
-                <div className="p-2.5 rounded-lg bg-emerald-100 text-emerald-900 text-xs font-bold flex items-center gap-2">
-                  <Check className="w-4 h-4 text-emerald-600" />
-                  <span>Cảm ơn bạn! Đánh giá đã được ghi nhận vào hệ thống thành công.</span>
+                <div
+                  className={`p-2.5 rounded-lg text-xs font-bold flex items-center gap-2 ${
+                    submitIsSpam
+                      ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                      : 'bg-emerald-100 text-emerald-900'
+                  }`}
+                >
+                  {submitIsSpam ? (
+                    <>
+                      <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+                      <span>
+                        Đánh giá đã được lưu nhưng tạm ẩn chờ kiểm duyệt do bộ lọc phát hiện dấu hiệu Spam/Quảng cáo/Vận chuyển.
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span>Cảm ơn bạn! Đánh giá đã được ghi nhận vào hệ thống thành công.</span>
+                    </>
+                  )}
                 </div>
               )}
 

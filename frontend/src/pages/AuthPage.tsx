@@ -80,14 +80,23 @@ export const AuthPage: React.FC = () => {
   const safeRedirect = getSafeRedirectPath(searchParams.get('redirect'), '');
   const isExpired = searchParams.get('expired') === '1';
 
+  const resolvePostAuthTarget = (isAdminAccount: boolean) => {
+    if (!safeRedirect) {
+      return isAdminAccount ? '/admin/dashboard' : '/';
+    }
+    if (safeRedirect.startsWith('/admin') && !isAdminAccount) {
+      return '/';
+    }
+    return safeRedirect;
+  };
+
   // Nếu người dùng đã đăng nhập hợp lệ thì điều hướng thẳng thay vì hiển thị form Auth
   useEffect(() => {
     const existingUser = getAuthUser();
     const existingToken = getAuthToken();
     if (existingUser && existingToken) {
       const isAdminAccount = Boolean(existingUser.role && existingUser.role.toLowerCase().includes('admin'));
-      const target = safeRedirect || (isAdminAccount ? '/admin/dashboard' : '/');
-      navigate(target, { replace: true });
+      navigate(resolvePostAuthTarget(isAdminAccount), { replace: true });
     }
   }, [safeRedirect, navigate]);
 
@@ -222,8 +231,8 @@ export const AuthPage: React.FC = () => {
         role: res.user.role || 'user',
       });
 
-      const target = safeRedirect || '/';
-      navigate(target, { replace: true });
+      const isAdminAccount = Boolean(res.user.role && res.user.role.toLowerCase().includes('admin'));
+      navigate(resolvePostAuthTarget(isAdminAccount), { replace: true });
     } catch (err: any) {
       const message = err?.response?.data?.message || err.message || 'Mã xác thực không hợp lệ';
       setErrorMsg(message);
@@ -275,8 +284,7 @@ export const AuthPage: React.FC = () => {
       });
 
       const isAdminAccount = Boolean(res.user.role && res.user.role.toLowerCase().includes('admin'));
-      const target = safeRedirect || (isAdminAccount ? '/admin/dashboard' : '/');
-      navigate(target, { replace: true });
+      navigate(resolvePostAuthTarget(isAdminAccount), { replace: true });
     } catch (err: any) {
       console.warn('[Auth] Server login failed, fallback to offline demo:', err);
       const message = err?.response?.data?.message || err.message || 'Đăng nhập không thành công';
@@ -376,7 +384,10 @@ export const AuthPage: React.FC = () => {
     } else if (mode === 'register') {
       try {
         const cleanEmail = email.trim();
-        const username = cleanEmail.split('@')[0].replace(/[^a-zA-Z0-9_]/g, '') || `user_${Date.now()}`;
+        const [localPart = '', domainPart = ''] = cleanEmail.toLowerCase().split('@');
+        const cleanLocal = localPart.replace(/[^a-z0-9_]/g, '') || 'user';
+        const cleanDomain = (domainPart.split('.')[0] || '').replace(/[^a-z0-9]/g, '');
+        const username = (cleanDomain ? `${cleanLocal}_${cleanDomain}` : cleanLocal).slice(0, 50);
         const res = await authApi.registerInitiate({
           username,
           email: cleanEmail,
