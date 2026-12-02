@@ -496,16 +496,19 @@ export function isTokenExpired(token: string | null): boolean {
   }
 }
 
+export function hasAuthSession(): boolean {
+  try {
+    return Boolean(localStorage.getItem(TOKEN_KEY) || localStorage.getItem(REFRESH_TOKEN_KEY));
+  } catch {
+    return false;
+  }
+}
+
 export function getAuthToken(): string | null {
   try {
-    const token = localStorage.getItem(TOKEN_KEY);
-    if (!token) return null;
-    if (isTokenExpired(token)) {
-      localStorage.removeItem(TOKEN_KEY);
-      localStorage.removeItem(USER_KEY);
-      return null;
-    }
-    return token;
+    // Không tự động xóa token/user khi Access Token hết hạn (15 phút),
+    // để apiClient thực hiện Silent Refresh bằng Refresh Token (7 ngày).
+    return localStorage.getItem(TOKEN_KEY);
   } catch {
     return null;
   }
@@ -553,20 +556,51 @@ export function removeRefreshToken(): void {
 
 export function getAuthUser(): AuthUser | null {
   try {
-    const token = localStorage.getItem(TOKEN_KEY);
     const raw = localStorage.getItem(USER_KEY);
     if (!raw) return null;
 
-    // Đảm bảo tính nhất quán: Nếu token bị thiếu hoặc đã hết hạn, xóa phiên cũ
-    if (!token || isTokenExpired(token)) {
+    // Chỉ xóa user khi hoàn toàn không còn Access Token lẫn Refresh Token
+    if (!hasAuthSession()) {
       localStorage.removeItem(USER_KEY);
-      localStorage.removeItem(TOKEN_KEY);
       return null;
     }
 
     return JSON.parse(raw);
   } catch {
     return null;
+  }
+}
+
+export function syncAuthUserFromSession(summary?: {
+  displayName?: string;
+  username?: string;
+  email?: string;
+  role?: string;
+}): void {
+  if (!summary) return;
+  try {
+    const prevRaw = localStorage.getItem(USER_KEY);
+    const existing: Partial<AuthUser> = prevRaw ? JSON.parse(prevRaw) : {};
+    const displayName = summary.displayName || existing.name || summary.username || summary.email?.split('@')[0] || 'User';
+    const initials = displayName
+      ? displayName.split(' ').filter(Boolean).map((n) => n[0]).join('').slice(0, 2).toUpperCase()
+      : 'U';
+
+    const nextUser: AuthUser = {
+      name: displayName,
+      email: summary.email || existing.email || '',
+      phone: existing.phone,
+      avatarText: existing.avatarText || initials,
+      role: summary.role || existing.role || 'user',
+    };
+
+    const nextRaw = JSON.stringify(nextUser);
+    if (nextRaw !== prevRaw) {
+      localStorage.setItem(USER_KEY, nextRaw);
+      window.dispatchEvent(new Event('auth-updated'));
+    }
+  } catch (err) {
+    console.error(err);
   }
 }
 

@@ -1,6 +1,14 @@
-import axios from 'axios';
+import axios, { type InternalAxiosRequestConfig } from 'axios';
 import type { Category, Product, SearchResponse, SummaryDTO, Review } from '../types';
-import { getAuthToken, saveAuthToken, getRefreshToken, saveRefreshToken, logoutUser } from '../utils/storage';
+import {
+  getAuthToken,
+  saveAuthToken,
+  getRefreshToken,
+  saveRefreshToken,
+  isTokenExpired,
+  syncAuthUserFromSession,
+  logoutUser,
+} from '../utils/storage';
 
 // ── Axios Client for React app ─────────────────────────────────────────────
 export const apiClient = axios.create({
@@ -12,100 +20,126 @@ export const apiClient = axios.create({
   },
 });
 
-apiClient.interceptors.request.use((config) => {
-  const token = getAuthToken();
-  if (token) {
-    config.headers.Authorization = `Bearer ${token}`;
-  }
-  return config;
-});
+interface RetryableRequestConfig extends InternalAxiosRequestConfig {
+  _retry?: boolean;
+  _refreshAttempted?: boolean;
+}
 
-// Cơ chế Silent Refresh Token Queue khi Access Token hết hạn (401 Unauthorized)
-let isRefreshing = false;
-let failedQueue: Array<{
-  resolve: (token: string) => void;
-  reject: (error: unknown) => void;
-}> = [];
-
-const processQueue = (error: unknown, token: string | null = null) => {
-  failedQueue.forEach((prom) => {
-    if (error) {
-      prom.reject(error);
-    } else if (token) {
-      prom.resolve(token);
-    }
-  });
-  failedQueue = [];
+const isAuthEndpoint = (url?: string): boolean => {
+  if (!url) return false;
+  return (
+    url.includes('/auth/login') ||
+    url.includes('/auth/register') ||
+    url.includes('/auth/register-initiate') ||
+    url.includes('/auth/register-verify') ||
+    url.includes('/auth/resend-otp') ||
+    url.includes('/auth/refresh') ||
+    url.includes('/auth/logout')
+  );
 };
+
+// Single-flight promise đảm bảo các request đồng thời dùng chung 1 lần gọi /auth/refresh (tránh kích hoạt nhầm Theft Detection của RTR)
+let refreshPromise: Promise<string | null> | null = null;
+
+const refreshAccessToken = async (): Promise<string | null> => {
+  if (refreshPromise) {
+    return refreshPromise;
+  }
+
+  refreshPromise = (async () => {
+    try {
+      const fallbackRefreshToken = getRefreshToken();
+      // Dùng axios trực tiếp để tránh vòng lặp interceptor trên apiClient
+      const refreshResponse = await axios.post<{
+        token?: string;
+        accessToken?: string;
+        refreshToken?: string;
+        user?: {
+          displayName?: string;
+          username?: string;
+          email?: string;
+          role?: string;
+        };
+      }>(
+        '/api/auth/refresh',
+        { refreshToken: fallbackRefreshToken || undefined },
+        { withCredentials: true }
+      );
+
+      const newAccessToken = refreshResponse.data.accessToken || refreshResponse.data.token;
+      const newRefreshToken = refreshResponse.data.refreshToken;
+
+      if (!newAccessToken) {
+        throw new Error('Missing access token in refresh response');
+      }
+
+      saveAuthToken(newAccessToken);
+      if (newRefreshToken) {
+        saveRefreshToken(newRefreshToken);
+      }
+      if (refreshResponse.data.user) {
+        syncAuthUserFromSession(refreshResponse.data.user);
+      }
+
+      return newAccessToken;
+    } catch (refreshErr) {
+      console.warn('[API Client] Phiên làm việc đã hết hạn hoặc không thể refresh (401). Tự động dọn dẹp phiên.', refreshErr);
+      logoutUser();
+
+      if (typeof window !== 'undefined') {
+        const currentPath = window.location.pathname;
+        if (currentPath.startsWith('/admin') && !currentPath.includes('/auth') && !currentPath.includes('/login')) {
+          window.location.href = `/auth?redirect=${encodeURIComponent(currentPath)}&expired=1`;
+        }
+      }
+      return null;
+    } finally {
+      refreshPromise = null;
+    }
+  })();
+
+  return refreshPromise;
+};
+
+apiClient.interceptors.request.use(async (config) => {
+  const reqConfig = config as RetryableRequestConfig;
+  let token = getAuthToken();
+
+  // Chủ động Silent Refresh trước khi gửi request nếu Access Token đã hết hạn
+  if (!isAuthEndpoint(reqConfig.url) && token && isTokenExpired(token)) {
+    reqConfig._refreshAttempted = true;
+    const freshToken = await refreshAccessToken();
+    token = freshToken;
+  }
+
+  if (token) {
+    reqConfig.headers.Authorization = `Bearer ${token}`;
+  } else if (reqConfig.headers.Authorization) {
+    delete reqConfig.headers.Authorization;
+  }
+  return reqConfig;
+});
 
 apiClient.interceptors.response.use(
   (response) => response,
   async (error) => {
-    const originalRequest = error.config;
+    const originalRequest = error.config as RetryableRequestConfig | undefined;
     if (!originalRequest) return Promise.reject(error);
 
-    const isAuthEndpoint =
-      originalRequest.url?.includes('/auth/login') ||
-      originalRequest.url?.includes('/auth/register') ||
-      originalRequest.url?.includes('/auth/refresh');
-
-    // Nếu gặp 401 trên các API nghiệp vụ và chưa từng retry
-    if (error.response?.status === 401 && !originalRequest._retry && !isAuthEndpoint) {
-      if (isRefreshing) {
-        return new Promise((resolve, reject) => {
-          failedQueue.push({ resolve, reject });
-        })
-          .then((token) => {
-            originalRequest.headers.Authorization = `Bearer ${token}`;
-            return apiClient(originalRequest);
-          })
-          .catch((err) => Promise.reject(err));
-      }
-
+    // Fallback: Nếu gặp 401 trên các API nghiệp vụ và chưa từng thử refresh/retry
+    if (
+      error.response?.status === 401 &&
+      !originalRequest._retry &&
+      !originalRequest._refreshAttempted &&
+      !isAuthEndpoint(originalRequest.url)
+    ) {
       originalRequest._retry = true;
-      isRefreshing = true;
-
-      try {
-        const fallbackRefreshToken = getRefreshToken();
-        // Dùng axios instance riêng biệt để tránh interceptor loop
-        const refreshResponse = await axios.post<{
-          token?: string;
-          accessToken?: string;
-          refreshToken?: string;
-        }>(
-          '/api/auth/refresh',
-          { refreshToken: fallbackRefreshToken || undefined },
-          { withCredentials: true }
-        );
-
-        const newAccessToken = refreshResponse.data.accessToken || refreshResponse.data.token;
-        const newRefreshToken = refreshResponse.data.refreshToken;
-
-        if (newAccessToken) {
-          saveAuthToken(newAccessToken);
-        }
-        if (newRefreshToken) {
-          saveRefreshToken(newRefreshToken);
-        }
-
-        processQueue(null, newAccessToken);
+      const newAccessToken = await refreshAccessToken();
+      if (newAccessToken) {
         originalRequest.headers.Authorization = `Bearer ${newAccessToken}`;
         return apiClient(originalRequest);
-      } catch (refreshErr) {
-        processQueue(refreshErr, null);
-        console.warn('[API Client] Phiên làm việc đã hết hạn hoặc không thể refresh (401). Tự động dọn dẹp phiên.');
-        logoutUser();
-
-        if (typeof window !== 'undefined') {
-          const currentPath = window.location.pathname;
-          if (currentPath.startsWith('/admin') && !currentPath.includes('/auth') && !currentPath.includes('/login')) {
-            window.location.href = `/auth?redirect=${encodeURIComponent(currentPath)}&expired=1`;
-          }
-        }
-        return Promise.reject(refreshErr);
-      } finally {
-        isRefreshing = false;
       }
+      return Promise.reject(error);
     }
 
     console.error('[API Error]:', error?.response?.data || error.message);

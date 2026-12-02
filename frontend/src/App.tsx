@@ -1,7 +1,7 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, Outlet } from 'react-router-dom';
 import { AppLayout } from './components/layout/AppLayout';
-import { getAuthUser, getAuthToken } from './utils/storage';
+import { getAuthUser, hasAuthSession } from './utils/storage';
 
 // P0: Core User Flow
 import { HomePage } from './pages/HomePage';
@@ -32,9 +32,23 @@ import { NotFoundPage } from './pages/NotFoundPage';
 
 // Guard bảo vệ các trang quản trị
 const AdminLayout: React.FC = () => {
-  const user = getAuthUser();
-  const token = getAuthToken();
-  if (!user || !token || !user.role?.toLowerCase().includes('admin')) {
+  const [authState, setAuthState] = useState(() => ({
+    user: getAuthUser(),
+    hasSession: hasAuthSession(),
+  }));
+
+  useEffect(() => {
+    const syncAuth = () => {
+      setAuthState({
+        user: getAuthUser(),
+        hasSession: hasAuthSession(),
+      });
+    };
+    window.addEventListener('auth-updated', syncAuth);
+    return () => window.removeEventListener('auth-updated', syncAuth);
+  }, []);
+
+  if (!authState.user || !authState.hasSession || !authState.user.role?.toLowerCase().includes('admin')) {
     return <Navigate to="/auth?redirect=/admin/dashboard&expired=1" replace />;
   }
   return <Outlet />;
