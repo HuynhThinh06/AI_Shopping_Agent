@@ -49,7 +49,8 @@ public class GeminiClient implements LlmClient {
             "properties", Map.ofEntries(
                     Map.entry("reasoning",      Map.of("type", "string", "description", "Step by step reasoning before extraction")),
                     Map.entry("categoryCode",   Map.of("type", "string")),
-                    Map.entry("brand",          Map.of("type", "string", "nullable", true, "description", "Thương hiệu sản phẩm: MacBook, Dell, Asus, HP, Lenovo, Acer, MSI, iPhone, Samsung, Xiaomi, OPPO... null nếu không nhắc")),
+                    Map.entry("brand",          Map.of("type", "string", "nullable", true, "description", "Thương hiệu sản phẩm khách MUỐN mua: MacBook, Dell, Asus, HP, Lenovo, Acer, MSI, iPhone, Samsung, Xiaomi, OPPO... TUYỆT ĐỐI KHÔNG điền hãng bị phủ định/loại trừ vào đây; để null nếu không chỉ định hãng muốn mua")),
+                    Map.entry("excludedBrands", Map.of("type", "array", "items", Map.of("type", "string"), "description", "Danh sách thương hiệu khách muốn loại trừ/không lấy (vd: 'ngoại trừ Asus', 'không lấy Acer' -> ['Asus', 'Acer'])")),
                     Map.entry("budgetMax",      Map.of("type", "number", "nullable", true)),
                     Map.entry("budgetMin",      Map.of("type", "number", "nullable", true)),
                     Map.entry("target",         Map.of("type", "string", "nullable", true)),
@@ -210,13 +211,16 @@ public class GeminiClient implements LlmClient {
                 - DANH SÁCH THUỘC TÍNH ĐƯỢC PHÉP DÙNG TRONG requiredSpecs: %s
                 (CHỈ ĐƯỢC DÙNG các key nằm trong danh sách này để đảm bảo query database, KHÔNG tự bịa key khác).
 
-                [QUY TẮC NHẬN DIỆN THƯƠNG HIỆU (BRAND)]:
-                - Nếu khách hàng nhắc đến thương hiệu hoặc dòng máy độc quyền (vd: "MacBook", "Mac", "Apple", "Dell", "Asus", "HP", "ThinkPad", "Lenovo", "Acer", "MSI", "iPhone", "Samsung", "Xiaomi", "OPPO", "Vivo", "Realme"...):
+                [QUY TẮC NHẬN DIỆN THƯƠNG HIỆU (BRAND & EXCLUDED BRANDS)]:
+                - Nếu khách hàng muốn tìm sản phẩm của một thương hiệu hoặc dòng máy cụ thể (vd: "MacBook", "Mac", "Apple", "Dell", "Asus", "HP", "ThinkPad", "Lenovo", "Acer", "MSI", "iPhone", "Samsung", "Xiaomi", "OPPO", "Vivo", "Realme"...):
                   + Trích xuất tên hãng chuẩn vào trường "brand":
                     * Với laptop Apple/Mac: brand="MacBook"
                     * Với điện thoại Apple/iPhone: brand="iPhone"
                     * Các hãng khác: brand="Asus", "Dell", "HP", "Lenovo", "Acer", "MSI", "Samsung", "Xiaomi"...
-                - Nếu khách hàng KHÔNG nhắc đến hãng hoặc muốn tìm chung: brand=null
+                - XỬ LÝ PHỦ ĐỊNH / LOẠI TRỪ ("ngoại trừ", "loại trừ", "không lấy", "không phải", "không mua", "không chọn", "trừ", "tránh"):
+                  + Các hãng đứng sau từ khóa phủ định PHẢI được đưa vào mảng "excludedBrands" (vd: "ngoại trừ Asus" -> excludedBrands=["Asus"], "không lấy Acer và HP" -> excludedBrands=["Acer", "HP"]).
+                  + TUYỆT ĐỐI KHÔNG đưa hãng bị phủ định vào trường "brand". Nếu khách chỉ nêu hãng bị loại trừ (không nêu hãng muốn mua), bắt buộc để brand=null!
+                - Nếu khách hàng KHÔNG nhắc đến hãng nào hoặc muốn tìm chung: brand=null, excludedBrands=[].
 
                 [QUY TẮC RÀNG BUỘC KIỂU DỮ LIỆU ĐẶC BIỆT]:
                 - Các thuộc tính đo lường vật lý: ram, storage, battery, weight, screen_size, refresh_rate BẮT BUỘC PHẢI LÀ GIÁ TRỊ SỐ (ví dụ: "16", "512", "60", "1.5", "90", "120").
@@ -266,8 +270,9 @@ public class GeminiClient implements LlmClient {
                 - "Tìm laptop màn hình đẹp" -> {"categoryCode": "laptop", "brand": null, "budgetMin": null, "budgetMax": null, "target": "designer", "requiredSpecs": {"refresh_rate": ">=90"}, "weightPrice": null, "weightRating": null, "weightSpec": null}
                 - "Laptop sinh viên 15 củ" -> {"categoryCode": "laptop", "brand": null, "budgetMin": null, "budgetMax": 15000000, "target": "student", "requiredSpecs": {}, "weightPrice": null, "weightRating": null, "weightSpec": null}
                 - "Laptop giá rẻ nhất tiết kiệm cho sinh viên 15 củ" -> {"categoryCode": "laptop", "brand": null, "budgetMin": null, "budgetMax": 15000000, "target": "student", "requiredSpecs": {}, "weightPrice": 0.65, "weightRating": 0.15, "weightSpec": 0.20}
-                - "lap 15 củ học IT" -> {"categoryCode": "laptop", "brand": null, "budgetMin": null, "budgetMax": 15000000, "target": "developer", "requiredSpecs": {"ram": ">=16"}, "weightPrice": null, "weightRating": null, "weightSpec": null}
-                - "đt pin trâu dưới 10 chai" -> {"categoryCode": "phone", "brand": null, "budgetMin": null, "budgetMax": 10000000, "target": null, "requiredSpecs": {"battery": ">=5000"}, "weightPrice": null, "weightRating": null, "weightSpec": null}
+                - "lap 15 củ học IT" -> {"categoryCode": "laptop", "brand": null, "excludedBrands": [], "budgetMin": null, "budgetMax": 15000000, "target": "developer", "requiredSpecs": {"ram": ">=16"}, "weightPrice": null, "weightRating": null, "weightSpec": null}
+                - "Laptop lập trình dưới 25 triệu ngoại trừ Asus" -> {"categoryCode": "laptop", "brand": null, "excludedBrands": ["Asus"], "budgetMin": null, "budgetMax": 25000000, "target": "developer", "requiredSpecs": {"ram": ">=16"}, "weightPrice": null, "weightRating": null, "weightSpec": null}
+                - "đt pin trâu dưới 10 chai" -> {"categoryCode": "phone", "brand": null, "excludedBrands": [], "budgetMin": null, "budgetMax": 10000000, "target": null, "requiredSpecs": {"battery": ">=5000"}, "weightPrice": null, "weightRating": null, "weightSpec": null}
 
                 [CÂU HỎI THỰC TẾ]:
                 "%s"

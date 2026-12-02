@@ -840,6 +840,13 @@ export const SearchResultsPage: React.FC = () => {
                 </div>
               )}
 
+              {result.extractedCriteria?.excludedBrands && result.extractedCriteria.excludedBrands.length > 0 && (
+                <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-red-100 border-2 border-warm-border font-extrabold text-red-950 shadow-brutal-xs">
+                  <span className="text-warm-muted font-medium">Loại trừ hãng:</span>
+                  <span className="uppercase">{result.extractedCriteria.excludedBrands.join(', ')}</span>
+                </div>
+              )}
+
               {(result.extractedCriteria?.budgetMin || result.extractedCriteria?.budgetMax) && (
                 <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-100 border-2 border-warm-border font-extrabold text-emerald-950 shadow-brutal-xs">
                   <span className="text-warm-muted font-medium">Ngân sách:</span>

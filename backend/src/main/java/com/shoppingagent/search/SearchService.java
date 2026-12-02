@@ -69,47 +69,63 @@ public class SearchService {
         List<Product> candidates;
         if (criteria.getRequiredSpecs() != null && !criteria.getRequiredSpecs().isEmpty()) {
             // Có specs → dùng native SQL với GIN index để lọc tại DB level (kết hợp brand nếu có)
-            candidates = productSpecRepository.findCandidatesWithSpecs(
-                    categoryCode,
-                    criteria.getBrand(),
-                    criteria.getBudgetMin(),
-                    criteria.getBudgetMax(),
-                    criteria.getRequiredSpecs()
+            candidates = filterExcludedBrands(
+                    productSpecRepository.findCandidatesWithSpecs(
+                            categoryCode,
+                            criteria.getBrand(),
+                            criteria.getBudgetMin(),
+                            criteria.getBudgetMax(),
+                            criteria.getRequiredSpecs()
+                    ),
+                    criteria
             );
-            log.debug("[Search] Found {} candidates (GIN-filtered by specs: {}, brand: {})",
-                    candidates.size(), criteria.getRequiredSpecs().keySet(), criteria.getBrand());
+            log.debug("[Search] Found {} candidates (GIN-filtered by specs: {}, brand: {}, excludedBrands: {})",
+                    candidates.size(), criteria.getRequiredSpecs().keySet(), criteria.getBrand(), criteria.getExcludedBrands());
 
             // Fallback Relaxation: Nếu lọc cứng đồng thời cả specs lẫn budget ra 0 kết quả (Over-constrained query),
             // nới lỏng điều kiện lọc specs tại tầng DB và nới ngân sách tối đa 40% để tìm sản phẩm tiệm cận nhất.
             if (candidates.isEmpty()) {
                 log.info("[Search] 0 candidates with strict specs filter. Falling back to relaxed budget candidates for brand: {}...", criteria.getBrand());
                 Long relaxedMax = criteria.getBudgetMax() != null ? (long) (criteria.getBudgetMax() * 1.40) : null;
-                candidates = productRepository.findCandidates(
-                        categoryCode,
-                        criteria.getBrand(),
-                        criteria.getBudgetMin(),
-                        relaxedMax
+                candidates = filterExcludedBrands(
+                        productRepository.findCandidates(
+                                categoryCode,
+                                criteria.getBrand(),
+                                criteria.getBudgetMin(),
+                                relaxedMax
+                        ),
+                        criteria
                 );
             }
         } else {
             // Không có specs → query cơ bản (chỉ lọc category + brand + price)
-            candidates = productRepository.findCandidates(
-                    categoryCode,
-                    criteria.getBrand(),
-                    criteria.getBudgetMin(),
-                    criteria.getBudgetMax()
+            candidates = filterExcludedBrands(
+                    productRepository.findCandidates(
+                            categoryCode,
+                            criteria.getBrand(),
+                            criteria.getBudgetMin(),
+                            criteria.getBudgetMax()
+                    ),
+                    criteria
             );
-            log.debug("[Search] Found {} candidates (no spec filter, brand: {})", candidates.size(), criteria.getBrand());
+            log.debug("[Search] Found {} candidates (no spec filter, brand: {}, excludedBrands: {})",
+                    candidates.size(), criteria.getBrand(), criteria.getExcludedBrands());
         }
 
         // Nếu vẫn không có ứng viên nào (ngân sách quá thấp), fallback lấy toàn bộ sản phẩm cùng hãng, hoặc cùng ngành hàng
         if (candidates.isEmpty()) {
             log.info("[Search] Still 0 candidates. Falling back for brand: {} or category: {}", criteria.getBrand(), categoryCode);
             if (criteria.getBrand() != null && !criteria.getBrand().isBlank()) {
-                candidates = productRepository.findCandidates(categoryCode, criteria.getBrand(), null, null);
+                candidates = filterExcludedBrands(
+                        productRepository.findCandidates(categoryCode, criteria.getBrand(), null, null),
+                        criteria
+                );
             }
             if (candidates.isEmpty()) {
-                candidates = productRepository.findCandidates(categoryCode, null, null, null);
+                candidates = filterExcludedBrands(
+                        productRepository.findCandidates(categoryCode, null, null, null),
+                        criteria
+                );
             }
         }
 
@@ -121,13 +137,7 @@ public class SearchService {
                 candidates, criteria, weights, request.getTopK() + 5);
 
         List<RankedProduct> ranked;
-        boolean hasComplexNegation = request.getQueryText() != null && (
-                request.getQueryText().toLowerCase().contains("không phải")
-                || request.getQueryText().toLowerCase().contains("ngoại trừ")
-                || request.getQueryText().toLowerCase().contains("trừ ")
-                || request.getQueryText().toLowerCase().contains("loại trừ")
-                || request.getQueryText().toLowerCase().contains("so với")
-        );
+        boolean hasComplexNegation = shouldRerankWithLLM(request.getQueryText());
 
         if ((llmRerankingEnabled || hasComplexNegation) && baseRanked.size() > 1) {
             log.info("[Search] Running LLM reranking (enabled={}, hasComplexNegation={})",
@@ -166,12 +176,50 @@ public class SearchService {
 
     // ── Helpers ───────────────────────────────────────────────────────────────
 
+    private List<Product> filterExcludedBrands(List<Product> candidates, ExtractedCriteria criteria) {
+        if (candidates == null || candidates.isEmpty() || criteria == null
+                || criteria.getExcludedBrands() == null || criteria.getExcludedBrands().isEmpty()) {
+            return candidates != null ? candidates : List.of();
+        }
+        return candidates.stream()
+                .filter(product -> !isProductFromExcludedBrand(product, criteria.getExcludedBrands()))
+                .collect(Collectors.toList());
+    }
+
+    private boolean isProductFromExcludedBrand(Product product, List<String> excludedBrands) {
+        if (product == null) return false;
+        String pb = product.getBrand() != null ? product.getBrand().trim().toLowerCase() : "";
+        String pn = product.getName() != null ? product.getName().trim().toLowerCase() : "";
+        for (String excluded : excludedBrands) {
+            if (excluded == null || excluded.isBlank()) continue;
+            String ex = excluded.trim().toLowerCase();
+            if ("apple".equals(ex) || "macbook".equals(ex) || "mac".equals(ex)) {
+                if (pb.contains("macbook") || pb.contains("apple") || pn.contains("macbook")) {
+                    return true;
+                }
+            } else if ("iphone".equals(ex)) {
+                if (pb.contains("iphone") || pb.contains("apple") || pn.contains("iphone")) {
+                    return true;
+                }
+            } else {
+                if ((!pb.isEmpty() && (pb.equals(ex) || pb.contains(ex)))
+                        || (!pn.isEmpty() && pn.contains(ex))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private boolean shouldRerankWithLLM(String queryText) {
         if (queryText == null) return false;
         String lower = queryText.toLowerCase();
         return lower.contains("không phải") || lower.contains("không lấy")
-                || lower.contains("trừ hãng") || lower.contains("loại trừ")
-                || lower.contains("tốt hơn") || lower.contains("so với");
+                || lower.contains("không mua") || lower.contains("không thích")
+                || lower.contains("ngoại trừ") || lower.contains("trừ hãng")
+                || lower.contains("trừ ") || lower.contains("loại trừ")
+                || lower.contains("tránh") || lower.contains("tốt hơn")
+                || lower.contains("so với");
     }
 
     private String detectCategory(String queryText) {
@@ -196,6 +244,9 @@ public class SearchService {
         if (criteria != null) {
             if (criteria.getCategoryCode() != null) criteriaMap.put("categoryCode", criteria.getCategoryCode());
             if (criteria.getBrand() != null) criteriaMap.put("brand", criteria.getBrand());
+            if (criteria.getExcludedBrands() != null && !criteria.getExcludedBrands().isEmpty()) {
+                criteriaMap.put("excludedBrands", criteria.getExcludedBrands());
+            }
             if (criteria.getBudgetMin() != null) criteriaMap.put("budgetMin", criteria.getBudgetMin());
             if (criteria.getBudgetMax() != null) criteriaMap.put("budgetMax", criteria.getBudgetMax());
             if (criteria.getTarget() != null) criteriaMap.put("target", criteria.getTarget());

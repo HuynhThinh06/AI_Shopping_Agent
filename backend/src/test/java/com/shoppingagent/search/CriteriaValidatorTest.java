@@ -169,4 +169,66 @@ class CriteriaValidatorTest {
         assertThat(sum).isCloseTo(1.0, org.assertj.core.data.Offset.offset(0.01));
         assertThat(criteria.getWeightPrice()).isGreaterThan(criteria.getWeightSpec());
     }
+
+    @Test
+    @DisplayName("Phủ định hãng ('ngoại trừ Asus'): xóa brand nếu LLM gán nhầm Asus và đưa vào excludedBrands")
+    void shouldStripNegatedBrandAndPopulateExcludedBrandsWhenLlmSetsBrand() {
+        ExtractedCriteria criteria = new ExtractedCriteria();
+        criteria.setCategoryCode("laptop");
+        criteria.setBrand("Asus");
+
+        validatorService.validateAndNormalize(criteria, "Laptop lập trình dưới 25 triệu ngoại trừ Asus");
+
+        assertThat(criteria.getBrand()).isNull();
+        assertThat(criteria.getExcludedBrands()).containsExactly("Asus");
+    }
+
+    @Test
+    @DisplayName("Phủ định hãng ('không lấy Asus'): fallback không được phép tự gán brand='Asus'")
+    void shouldExtractExcludedBrandWithoutFallbackForKhongLayAsus() {
+        ExtractedCriteria criteria = new ExtractedCriteria();
+        criteria.setCategoryCode("laptop");
+        criteria.setBrand(null);
+
+        validatorService.validateAndNormalize(criteria, "Laptop không lấy Asus dưới 25 triệu");
+
+        assertThat(criteria.getBrand()).isNull();
+        assertThat(criteria.getExcludedBrands()).containsExactly("Asus");
+    }
+
+    @Test
+    @DisplayName("Phủ định nhiều hãng ('không lấy Acer và HP'): đưa đủ cả 2 hãng vào excludedBrands")
+    void shouldExtractMultipleExcludedBrands() {
+        ExtractedCriteria criteria = new ExtractedCriteria();
+        criteria.setCategoryCode("laptop");
+
+        validatorService.validateAndNormalize(criteria, "Laptop văn phòng không lấy Acer và HP dưới 20 triệu");
+
+        assertThat(criteria.getBrand()).isNull();
+        assertThat(criteria.getExcludedBrands()).containsExactly("Acer", "HP");
+    }
+
+    @Test
+    @DisplayName("Kết hợp hãng mong muốn và hãng loại trừ ('Laptop Dell dưới 25 triệu ngoại trừ Asus')")
+    void shouldKeepPositiveBrandWhenDifferentExcludedBrandSpecified() {
+        ExtractedCriteria criteria = new ExtractedCriteria();
+        criteria.setCategoryCode("laptop");
+
+        validatorService.validateAndNormalize(criteria, "Laptop Dell dưới 25 triệu ngoại trừ Asus");
+
+        assertThat(criteria.getBrand()).isEqualTo("Dell");
+        assertThat(criteria.getExcludedBrands()).containsExactly("Asus");
+    }
+
+    @Test
+    @DisplayName("Không nhận diện nhầm từ 'programming' thành dòng 'ROG' (Asus)")
+    void shouldNotMatchRogSubstringInsideProgrammingWord() {
+        ExtractedCriteria criteria = new ExtractedCriteria();
+        criteria.setCategoryCode("laptop");
+
+        validatorService.validateAndNormalize(criteria, "Laptop programming RAM 16GB");
+
+        assertThat(criteria.getBrand()).isNull();
+        assertThat(criteria.getExcludedBrands()).isEmpty();
+    }
 }

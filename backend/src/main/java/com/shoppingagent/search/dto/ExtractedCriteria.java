@@ -4,7 +4,9 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -30,6 +32,9 @@ public class ExtractedCriteria {
 
     /** Thương hiệu mong muốn: MacBook, Dell, Asus, HP, Lenovo, iPhone, Samsung... null nếu không chỉ định */
     private String brand;
+
+    /** Danh sách thương hiệu bị khách hàng loại trừ / phủ định (vd: "ngoại trừ Asus" -> ["Asus"]) */
+    private List<String> excludedBrands = new ArrayList<>();
 
     /**
      * Thông số kỹ thuật yêu cầu.
