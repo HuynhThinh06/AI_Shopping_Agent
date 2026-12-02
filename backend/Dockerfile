@@ -21,4 +21,4 @@ EXPOSE 8080
 # Alpine không có curl → dùng wget (busybox) cho healthcheck
 HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 \
   CMD wget -qO- http://localhost:8080/api/actuator/health || exit 1
-ENTRYPOINT ["java", "-Duser.timezone=Asia/Ho_Chi_Minh", "-XX:MaxRAMPercentage=75", "-jar", "app.jar"]
+ENTRYPOINT ["java", "-Duser.timezone=Asia/Ho_Chi_Minh", "-Djava.net.preferIPv4Stack=true", "-XX:MaxRAMPercentage=75", "-jar", "app.jar"]

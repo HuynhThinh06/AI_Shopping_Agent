@@ -9,18 +9,20 @@ import com.shoppingagent.search.dto.ExtractedCriteria;
 import com.shoppingagent.shared.entity.LlmRequestLog;
 import com.shoppingagent.shared.entity.SearchQuery;
 import jakarta.persistence.EntityManager;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientResponseException;
 
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Triển khai LlmClient dùng Google Gemini REST API.
@@ -29,13 +31,15 @@ import java.util.Set;
  */
 @Slf4j
 @Component
-@RequiredArgsConstructor
 public class GeminiClient implements LlmClient {
+
+    private static final String DEFAULT_MODEL = "gemini-3.5-flash-lite";
+    private static final Pattern KEY_QUERY_PARAM_PATTERN = Pattern.compile("(?i)(key=)[^&\\s\"']+");
 
     private final ObjectMapper objectMapper;
     private final EntityManager entityManager;
     private final LlmRequestLogRepository llmRequestLogRepository;
-    private final RestClient restClient = RestClient.create();
+    private final RestClient restClient;
 
     @Value("${llm.gemini.api-key}")
     private String apiKey;
@@ -45,6 +49,25 @@ public class GeminiClient implements LlmClient {
 
     @Value("${llm.gemini.max-retries:2}")
     private int maxRetries;
+
+    private long retryBackoffBaseMs = 1000L;
+
+    @Autowired
+    public GeminiClient(ObjectMapper objectMapper,
+                        EntityManager entityManager,
+                        LlmRequestLogRepository llmRequestLogRepository) {
+        this(objectMapper, entityManager, llmRequestLogRepository, RestClient.create());
+    }
+
+    GeminiClient(ObjectMapper objectMapper,
+                 EntityManager entityManager,
+                 LlmRequestLogRepository llmRequestLogRepository,
+                 RestClient restClient) {
+        this.objectMapper = objectMapper;
+        this.entityManager = entityManager;
+        this.llmRequestLogRepository = llmRequestLogRepository;
+        this.restClient = restClient;
+    }
 
     private static final List<String> DEFAULT_SPEC_KEYS = List.of(
             "ram", "storage", "battery", "weight", "screen_size",
@@ -180,8 +203,10 @@ public class GeminiClient implements LlmClient {
                                   Map<String, Object> responseSchema,
                                   String requestType,
                                   Long queryId) {
+        String resolvedModel = (model != null && !model.isBlank()) ? model.trim() : DEFAULT_MODEL;
+        String resolvedApiKey = apiKey != null ? apiKey.trim() : "";
         String endpoint = "https://generativelanguage.googleapis.com/v1beta/models/"
-                + model + ":generateContent";
+                + resolvedModel + ":generateContent";
 
         Map<String, Object> requestBody = buildRequestBody(prompt, responseSchema);
         String responseJson = null;
@@ -195,7 +220,7 @@ public class GeminiClient implements LlmClient {
                 String raw = restClient.post()
                         .uri(endpoint)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .header("x-goog-api-key", apiKey) // gửi key qua header, tránh lộ key trong URL/log
+                        .header("x-goog-api-key", resolvedApiKey) // gửi key qua header, tránh lộ key trong URL/log
                         .body(requestBody)
                         .retrieve()
                         .body(String.class);
@@ -215,16 +240,16 @@ public class GeminiClient implements LlmClient {
                 List<Map<String, Object>> parts =
                         (List<Map<String, Object>>) content.get("parts");
                 responseJson = (String) parts.get(0).get("text");
-                
+
                 // Strip markdown code blocks if AI wrapped it
                 if (responseJson != null) {
                     responseJson = responseJson.trim();
-                    if (responseJson.startsWith("`json")) {
+                    if (responseJson.startsWith("```json")) {
                         responseJson = responseJson.substring(7);
-                    } else if (responseJson.startsWith("`")) {
+                    } else if (responseJson.startsWith("```")) {
                         responseJson = responseJson.substring(3);
                     }
-                    if (responseJson.endsWith("`")) {
+                    if (responseJson.endsWith("```") && responseJson.length() >= 3) {
                         responseJson = responseJson.substring(0, responseJson.length() - 3);
                     }
                     responseJson = responseJson.trim();
@@ -239,20 +264,27 @@ public class GeminiClient implements LlmClient {
                 return responseJson;
 
             } catch (Exception e) {
-                log.warn("[GeminiClient] attempt {}/{} failed: {}", attempt + 1, maxRetries + 1, e.getMessage());
-                if (attempt == maxRetries) {
+                boolean retryable = isRetryableException(e);
+                String safeError = buildSafeErrorSummary(e, resolvedModel, resolvedApiKey);
+                log.warn("[GeminiClient] attempt {}/{} failed (retryable={}): {}",
+                        attempt + 1, maxRetries + 1, retryable, safeError);
+
+                if (!retryable || attempt == maxRetries) {
                     status = "failed";
                     int latencyMs = (int) (System.currentTimeMillis() - startMs);
-                    saveLog(requestType, prompt, null, status, (short) attempt, latencyMs, totalTokenCount, queryId);
-                    throw new LlmCallException("LLM call failed after " + (maxRetries + 1) + " attempts", e);
+                    saveLog(requestType, prompt, safeError, status, (short) attempt, latencyMs, totalTokenCount, queryId);
+                    throw new LlmCallException("LLM call failed after " + (attempt + 1) + " attempt(s): " + safeError, e);
                 }
 
                 // Task A4: Exponential Backoff (1s, 2s, 4s...)
                 try {
-                    long waitTime = (long) Math.pow(2, attempt) * 1000L;
+                    long waitTime = (long) Math.pow(2, attempt) * retryBackoffBaseMs;
                     Thread.sleep(waitTime);
                 } catch (InterruptedException ie) {
                     Thread.currentThread().interrupt();
+                    int latencyMs = (int) (System.currentTimeMillis() - startMs);
+                    saveLog(requestType, prompt, safeError, "failed", (short) attempt, latencyMs, totalTokenCount, queryId);
+                    throw new LlmCallException("LLM call interrupted after " + (attempt + 1) + " attempt(s): " + safeError, ie);
                 }
             }
         }
@@ -260,6 +292,37 @@ public class GeminiClient implements LlmClient {
         int latencyMs = (int) (System.currentTimeMillis() - startMs);
         saveLog(requestType, prompt, responseJson, status, (short) attempt, latencyMs, totalTokenCount, queryId);
         return responseJson;
+    }
+
+    static boolean isRetryableException(Exception e) {
+        if (e instanceof RestClientResponseException httpEx) {
+            int code = httpEx.getStatusCode().value();
+            return code == 408 || code == 429 || code >= 500;
+        }
+        return true;
+    }
+
+    static String buildSafeErrorSummary(Exception e, String resolvedModel, String resolvedApiKey) {
+        String detail;
+        if (e instanceof RestClientResponseException httpEx) {
+            int code = httpEx.getStatusCode().value();
+            String body = httpEx.getResponseBodyAsString();
+            detail = "HTTP " + code + (body != null && !body.isBlank() ? ": " + body.trim() : "");
+        } else {
+            String msg = e != null ? e.getMessage() : null;
+            String typeName = e != null ? e.getClass().getSimpleName() : "Exception";
+            detail = typeName + (msg != null && !msg.isBlank() ? ": " + msg : "");
+        }
+
+        if (resolvedApiKey != null && !resolvedApiKey.isBlank()) {
+            detail = detail.replace(resolvedApiKey, "[REDACTED]");
+        }
+        detail = KEY_QUERY_PARAM_PATTERN.matcher(detail).replaceAll("$1[REDACTED]");
+
+        if (detail.length() > 1000) {
+            detail = detail.substring(0, 1000) + "...";
+        }
+        return "[ERROR][model=" + resolvedModel + "] " + detail;
     }
 
     // ─── Prompt builders ──────────────────────────────────────────────────────
