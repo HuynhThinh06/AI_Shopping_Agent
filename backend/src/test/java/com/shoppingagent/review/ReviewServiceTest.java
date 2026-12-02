@@ -223,4 +223,40 @@ class ReviewServiceTest {
 
         assertThrows(ProductNotFoundException.class, () -> reviewService.createReview(2L, request, 1));
     }
+
+    @Test
+    @DisplayName("MEDIUM #5: listMyReviews trả đúng tên sản phẩm, trạng thái isSpam và isActive cho người dùng hiện tại")
+    void shouldReturnMyReviewsIncludingProductNameAndSpamStatus() {
+        Review validReview = Review.builder()
+                .id(301L)
+                .product(sampleProduct)
+                .reviewerName("QA User")
+                .content("Pin khỏe, màn hình đẹp và chạy rất êm.")
+                .rating((short) 5)
+                .isSpam(false)
+                .isActive(true)
+                .build();
+        Review spamReview = Review.builder()
+                .id(302L)
+                .product(sampleProduct)
+                .reviewerName("QA User")
+                .content("Giao hang nhanh, dong goi can than, shop uy tin")
+                .rating((short) 5)
+                .isSpam(true)
+                .isActive(false)
+                .build();
+
+        Pageable pageable = PageRequest.of(0, 20);
+        when(reviewRepository.findByUserIdOrderByCreatedAtDesc(18, pageable))
+                .thenReturn(new PageImpl<>(List.of(spamReview, validReview), pageable, 2));
+
+        Page<ReviewResponseDTO> mine = reviewService.listMyReviews(18, pageable);
+
+        assertEquals(2, mine.getTotalElements());
+        assertEquals("Laptop Dell Inspiron 15", mine.getContent().get(0).getProductName());
+        assertTrue(Boolean.TRUE.equals(mine.getContent().get(0).getIsSpam()));
+        assertFalse(Boolean.TRUE.equals(mine.getContent().get(0).getIsActive()));
+        assertFalse(Boolean.TRUE.equals(mine.getContent().get(1).getIsSpam()));
+        assertTrue(Boolean.TRUE.equals(mine.getContent().get(1).getIsActive()));
+    }
 }

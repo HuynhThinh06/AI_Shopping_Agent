@@ -623,6 +623,19 @@ public class AuthService {
         return toUserSummary(user);
     }
 
+    @Transactional
+    public AuthResponse.UserSummary updateProfile(Integer userId, String displayName) {
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new IllegalArgumentException("Không tìm thấy thông tin người dùng"));
+        if (displayName == null || displayName.trim().length() < 2) {
+            throw new IllegalArgumentException("Tên hiển thị phải có ít nhất 2 ký tự");
+        }
+        user.setDisplayName(displayName.trim());
+        User saved = userRepository.save(user);
+        log.info("[Auth] Profile updated for userId={}: displayName='{}'", userId, saved.getDisplayName());
+        return toUserSummary(saved);
+    }
+
     private void enforceOtpRateLimit(String prefix, String email, HttpServletRequest httpRequest) {
         if (rateLimiterService == null) return;
         String ipKey = prefix + ":ip:" + resolveClientIp(httpRequest);

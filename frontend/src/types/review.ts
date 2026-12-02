@@ -10,10 +10,12 @@ export interface SummaryDTO {
 export interface ReviewResponseDTO {
   id: number;
   productId: number;
+  productName?: string;
   reviewerName: string;
   content: string;
   rating: number;
   isSpam?: boolean;
+  isActive?: boolean;
   createdAt: string;
 }
 

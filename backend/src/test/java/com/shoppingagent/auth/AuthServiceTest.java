@@ -606,4 +606,28 @@ class AuthServiceTest {
                 .hasMessageContaining("45");
         verify(rateLimiterService, times(2)).tryConsume(eq("forgot_pwd:ip:203.0.113.10"), anyInt(), anyLong());
     }
+
+    @Test
+    @DisplayName("Cập nhật hồ sơ (updateProfile): lưu displayName hợp lệ và từ chối tên quá ngắn")
+    void shouldUpdateDisplayNameSuccessfullyAndRejectShortName() {
+        User user = User.builder()
+                .id(15)
+                .username("profile_user")
+                .email("profile@example.com")
+                .displayName("Old Name")
+                .role("user")
+                .isActive(true)
+                .build();
+
+        when(userRepository.findById(15)).thenReturn(Optional.of(user));
+        when(userRepository.save(any(User.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        AuthResponse.UserSummary updated = authService.updateProfile(15, "  New Display Name  ");
+        assertThat(updated.getDisplayName()).isEqualTo("New Display Name");
+        verify(userRepository, times(1)).save(user);
+
+        assertThatThrownBy(() -> authService.updateProfile(15, "A"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("2 ký tự");
+    }
 }

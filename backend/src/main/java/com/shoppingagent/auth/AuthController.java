@@ -148,6 +148,18 @@ public class AuthController {
         return ResponseEntity.ok(authService.getMe(principal.getUsername()));
     }
 
+    @PutMapping("/me")
+    @Operation(summary = "Cập nhật tên hiển thị cho tài khoản đang đăng nhập")
+    public ResponseEntity<AuthResponse.UserSummary> updateProfile(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @Valid @RequestBody UpdateProfileRequest request
+    ) {
+        if (principal == null) {
+            return ResponseEntity.status(401).build();
+        }
+        return ResponseEntity.ok(authService.updateProfile(principal.getId(), request.getDisplayName()));
+    }
+
     @GetMapping("/sessions")
     @Operation(summary = "Xem danh sách các thiết bị & phiên đăng nhập đang hoạt động")
     public ResponseEntity<List<UserSessionDTO>> getSessions(
