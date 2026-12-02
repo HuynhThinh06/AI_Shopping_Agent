@@ -78,16 +78,35 @@ class CriteriaValidatorTest {
         specs.put(" RAM ", " 16 GB ");
         specs.put("cpu", "");
         specs.put("   ", "validValue");
-        specs.put("storage", " 512 TB ");
+        specs.put("storage", " 1 TB ");
+        specs.put("battery", " 5000 mAh ");
         criteria.setRequiredSpecs(specs);
 
         validatorService.validateAndNormalize(criteria);
 
         assertThat(criteria.getRequiredSpecs())
                 .containsEntry("ram", "16")
-                .containsEntry("storage", "512")
+                .containsEntry("storage", "1024")
+                .containsEntry("battery", "5000")
                 .doesNotContainKey("cpu")
                 .doesNotContainKey("   ");
+    }
+
+    @Test
+    @DisplayName("HIGH #8: Quy đổi chính xác đơn vị TB sang GB cho storage (>=2 TB -> >=2048, 1.5TB -> 1536)")
+    void shouldConvertTerabyteStorageToGigabytes() {
+        ExtractedCriteria criteria = new ExtractedCriteria();
+        Map<String, String> specs = new HashMap<>();
+        specs.put("storage", ">= 2 TB");
+        criteria.setRequiredSpecs(specs);
+
+        validatorService.validateAndNormalize(criteria);
+        assertThat(criteria.getRequiredSpecs()).containsEntry("storage", ">=2048");
+
+        ExtractedCriteria decimalCriteria = new ExtractedCriteria();
+        decimalCriteria.setRequiredSpecs(new HashMap<>(Map.of("storage", "1.5TB")));
+        validatorService.validateAndNormalize(decimalCriteria);
+        assertThat(decimalCriteria.getRequiredSpecs()).containsEntry("storage", "1536");
     }
 
     @Test

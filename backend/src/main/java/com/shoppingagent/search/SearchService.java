@@ -65,7 +65,8 @@ public class SearchService {
             geminiClient.clearPendingLogs();
         }
 
-        // ── Bước 1: Xác định ngành hàng ──────────────────────────────────────
+        try {
+            // ── Bước 1: Xác định ngành hàng ──────────────────────────────────
         String categoryCode = detectCategory(request.getQueryText());
 
         // ── Bước 2: LLM trích xuất ràng buộc ──────────────────────────────────
@@ -171,6 +172,11 @@ public class SearchService {
                 .results(ranked)
                 .totalMatched(candidates.size())
                 .build();
+        } finally {
+            if (geminiClient != null) {
+                geminiClient.clearPendingLogs();
+            }
+        }
     }
 
     public SearchQuery persistSearchQueryAndResults(SearchRequest request, Long userId,

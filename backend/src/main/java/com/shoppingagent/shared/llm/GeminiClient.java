@@ -217,19 +217,7 @@ public class GeminiClient implements LlmClient {
                         (List<Map<String, Object>>) content.get("parts");
                 responseJson = (String) parts.get(0).get("text");
                 
-                // Strip markdown code blocks if AI wrapped it
-                if (responseJson != null) {
-                    responseJson = responseJson.trim();
-                    if (responseJson.startsWith("`json")) {
-                        responseJson = responseJson.substring(7);
-                    } else if (responseJson.startsWith("`")) {
-                        responseJson = responseJson.substring(3);
-                    }
-                    if (responseJson.endsWith("`")) {
-                        responseJson = responseJson.substring(0, responseJson.length() - 3);
-                    }
-                    responseJson = responseJson.trim();
-                }
+                responseJson = stripMarkdownCodeFence(responseJson);
 
                 // Kiểm tra output hợp lệ JSON
                 objectMapper.readTree(responseJson);
@@ -466,11 +454,35 @@ public class GeminiClient implements LlmClient {
         );
     }
 
+    static String stripMarkdownCodeFence(String raw) {
+        if (raw == null) return null;
+        String trimmed = raw.trim();
+        if (trimmed.startsWith("```")) {
+            int firstNewline = trimmed.indexOf('\n');
+            if (firstNewline != -1) {
+                trimmed = trimmed.substring(firstNewline + 1);
+            } else if (trimmed.length() >= 7 && trimmed.substring(0, 7).equalsIgnoreCase("```json")) {
+                trimmed = trimmed.substring(7);
+            } else {
+                trimmed = trimmed.substring(3);
+            }
+        }
+        trimmed = trimmed.trim();
+        if (trimmed.endsWith("```")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 3);
+        }
+        return trimmed.trim();
+    }
+
     private static final ThreadLocal<List<LlmRequestLog>> PENDING_QUERY_LOGS =
             ThreadLocal.withInitial(java.util.ArrayList::new);
 
     public void clearPendingLogs() {
-        PENDING_QUERY_LOGS.get().clear();
+        PENDING_QUERY_LOGS.remove();
+    }
+
+    List<LlmRequestLog> getPendingLogsSnapshot() {
+        return java.util.List.copyOf(PENDING_QUERY_LOGS.get());
     }
 
     public void bindLogsToSearchQuery(SearchQuery searchQuery) {
@@ -490,8 +502,8 @@ public class GeminiClient implements LlmClient {
         }
     }
 
-    private void saveLog(String requestType, String prompt, String response,
-                          String status, short retryCount, int latencyMs, int totalTokenCount, Long queryId) {
+    void saveLog(String requestType, String prompt, String response,
+                 String status, short retryCount, int latencyMs, int totalTokenCount, Long queryId) {
         try {
             int resolvedTokens = totalTokenCount;
             if (resolvedTokens <= 0 && prompt != null) {
@@ -513,7 +525,9 @@ public class GeminiClient implements LlmClient {
             }
 
             LlmRequestLog savedLog = llmRequestLogRepository.save(builder.build());
-            PENDING_QUERY_LOGS.get().add(savedLog);
+            if ("extract_query".equals(requestType) || "RERANK".equals(requestType)) {
+                PENDING_QUERY_LOGS.get().add(savedLog);
+            }
         } catch (Exception e) {
             // Log lỗi không được phép làm fail luồng chính
             GeminiClient.log.error("Failed to persist LLM log", e);

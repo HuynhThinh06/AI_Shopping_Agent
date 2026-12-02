@@ -80,7 +80,7 @@ public class ProductService {
 
     public ProductDetailDTO getById(Long id, boolean includeInactive) {
         ProductDetailDTO dto = getById(id);
-        if (!includeInactive && Boolean.FALSE.equals(dto.getIsActive())) {
+        if (!includeInactive && (Boolean.FALSE.equals(dto.getIsActive()) || Boolean.FALSE.equals(dto.getCategoryActive()))) {
             throw new ProductNotFoundException(id);
         }
         return dto;
@@ -116,7 +116,8 @@ public class ProductService {
             return Collections.emptyList();
         }
         List<Product> products = productRepository.findByIdIn(ids).stream()
-                .filter(p -> includeInactive || !Boolean.FALSE.equals(p.getIsActive()))
+                .filter(p -> includeInactive || (!Boolean.FALSE.equals(p.getIsActive())
+                        && (p.getCategory() == null || !Boolean.FALSE.equals(p.getCategory().getIsActive()))))
                 .collect(Collectors.toList());
         if (products.isEmpty()) return Collections.emptyList();
 
@@ -472,6 +473,7 @@ public class ProductService {
                 .priceUpdatedAt(p.getPriceUpdatedAt())
                 .stockQuantity(p.getStockQuantity())
                 .isActive(p.getIsActive())
+                .categoryActive(p.getCategory() != null ? p.getCategory().getIsActive() : null)
                 .productUrl(p.getProductUrl())
                 .avgRating(p.getAvgRating())
                 .reviewCount(p.getReviewCount())

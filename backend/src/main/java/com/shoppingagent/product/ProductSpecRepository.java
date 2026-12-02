@@ -74,6 +74,7 @@ public class ProductSpecRepository {
             SELECT p.* FROM products p
             JOIN categories c ON p.category_id = c.id
             WHERE LOWER(c.code) = LOWER(:categoryCode)
+              AND c.is_active = TRUE
               AND p.is_active = TRUE
             """);
 
@@ -168,9 +169,9 @@ public class ProductSpecRepository {
                     sql.append(" AND (jsonb_exists(p.specs, :").append(kl).append(") OR ")
                        .append("jsonb_exists(p.specs, :").append(ku).append(") OR ")
                        .append("jsonb_exists(p.specs, :").append(kc).append("))")
-                       .append(" AND NULLIF(REGEXP_REPLACE(REPLACE(COALESCE(p.specs->>:").append(kl)
+                       .append(" AND (REGEXP_MATCH(REPLACE(COALESCE(p.specs->>:").append(kl)
                        .append(", p.specs->>:").append(ku).append(", p.specs->>:").append(kc)
-                       .append("), ',', '.'), '[^0-9.]', '', 'g'), '')::numeric ").append(operator).append(" :").append(valParam);
+                       .append("), ',', '.'), '([0-9]+(\\.[0-9]+){0,1})'))[1]::numeric ").append(operator).append(" :").append(valParam);
                        
                     params.put(kl, specKey.toLowerCase());
                     params.put(ku, specKey.toUpperCase());
