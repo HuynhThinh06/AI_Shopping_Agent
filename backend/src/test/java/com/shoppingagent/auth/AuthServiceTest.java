@@ -260,6 +260,43 @@ class AuthServiceTest {
     }
 
     @Test
+    @DisplayName("Theft Detection Config: refreshToken() phải cấu hình noRollbackFor = SecurityException.class để không bị rollback lệnh thu hồi phiên")
+    void shouldConfigureNoRollbackForSecurityExceptionOnRefreshToken() throws NoSuchMethodException {
+        var method = AuthService.class.getDeclaredMethod("refreshToken", String.class, jakarta.servlet.http.HttpServletRequest.class);
+        var transactional = method.getAnnotation(org.springframework.transaction.annotation.Transactional.class);
+
+        assertThat(transactional).isNotNull();
+        assertThat(transactional.noRollbackFor()).contains(SecurityException.class);
+    }
+
+    @Test
+    @DisplayName("Expired Refresh Token: Đánh dấu isRevoked = true và lưu DB trước khi ném SecurityException")
+    void shouldRevokeExpiredSessionBeforeThrowingSecurityException() {
+        User user = User.builder()
+                .id(1)
+                .username("expired_user")
+                .build();
+
+        UserSession expiredSession = UserSession.builder()
+                .id(102L)
+                .user(user)
+                .tokenHash("expired-token-hash")
+                .isRevoked(false)
+                .expiresAt(LocalDateTime.now().minusMinutes(5))
+                .build();
+
+        when(jwtTokenProvider.hashToken("expired-token")).thenReturn("expired-token-hash");
+        when(userSessionRepository.findByTokenHash("expired-token-hash")).thenReturn(Optional.of(expiredSession));
+
+        assertThatThrownBy(() -> authService.refreshToken("expired-token", null))
+                .isInstanceOf(SecurityException.class)
+                .hasMessageContaining("Phiên đăng nhập đã hết hạn");
+
+        assertThat(expiredSession.getIsRevoked()).isTrue();
+        verify(userSessionRepository, times(1)).save(expiredSession);
+    }
+
+    @Test
     @DisplayName("Thu hồi phiên đăng nhập của chính mình thành công")
     void shouldRevokeOwnSessionSuccessfully() {
         User user = User.builder().id(7).build();

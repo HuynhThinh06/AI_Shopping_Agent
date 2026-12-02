@@ -314,8 +314,9 @@ public class AuthService {
      * Refresh Token Rotation (RTR):
      * Cấp Access Token mới (15 phút) và xoay vòng Refresh Token (hủy token cũ, tạo token mới).
      * Có cơ chế Theft Detection: Phát hiện token bị đánh cắp và hủy toàn bộ phiên.
+     * Lưu ý: noRollbackFor = SecurityException.class để đảm bảo việc thu hồi phiên được commit ngay cả khi ném ngoại lệ bảo mật.
      */
-    @Transactional
+    @Transactional(noRollbackFor = SecurityException.class)
     public AuthResponse refreshToken(String rawRefreshToken, HttpServletRequest httpRequest) {
         if (rawRefreshToken == null || rawRefreshToken.isBlank()) {
             throw new IllegalArgumentException("Refresh token không hợp lệ hoặc bị thiếu");
