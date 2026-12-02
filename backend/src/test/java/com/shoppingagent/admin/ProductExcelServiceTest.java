@@ -217,4 +217,135 @@ class ProductExcelServiceTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Định dạng file không hợp lệ");
     }
+
+    @Test
+    @DisplayName("HIGH #10a: Sản phẩm thêm mới không điền cột Đánh giá phải giữ avgRating = null (không gán 0)")
+    void shouldKeepAvgRatingNullForNewImportedProductWhenBlank() throws Exception {
+        Category laptopCat = Category.builder().code("laptop").name("Laptop").build();
+        when(categoryRepository.findByCode("laptop")).thenReturn(Optional.of(laptopCat));
+        when(productRepository.findBySku("NEW-NULL-RATING")).thenReturn(Optional.empty());
+        when(productRepository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        byte[] excelData;
+        try (Workbook wb = new XSSFWorkbook(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            Sheet sheet = wb.createSheet("Import");
+            Row h = sheet.createRow(0);
+            h.createCell(1).setCellValue("SKU");
+            h.createCell(2).setCellValue("Tên sản phẩm");
+            h.createCell(3).setCellValue("Ngành hàng");
+            h.createCell(6).setCellValue("Giá");
+
+            Row r1 = sheet.createRow(1);
+            r1.createCell(1).setCellValue("NEW-NULL-RATING");
+            r1.createCell(2).setCellValue("Laptop Mới Chưa Có Đánh Giá");
+            r1.createCell(3).setCellValue("laptop");
+            r1.createCell(6).setCellValue(19_000_000);
+            wb.write(out);
+            excelData = out.toByteArray();
+        }
+
+        MockMultipartFile file = new MockMultipartFile("file", "null_rating.xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", excelData);
+        productExcelService.importProductsFromExcel(file);
+
+        org.mockito.ArgumentCaptor<Product> captor = org.mockito.ArgumentCaptor.forClass(Product.class);
+        verify(productRepository).save(captor.capture());
+        assertThat(captor.getValue().getAvgRating()).isNull();
+    }
+
+    @Test
+    @DisplayName("HIGH #10b: Hỗ trợ cập nhật sản phẩm theo cột ID (cột 0) trong file Excel")
+    void shouldUpdateExistingProductByIdColumn() throws Exception {
+        Category laptopCat = Category.builder().code("laptop").name("Laptop").build();
+        Product existing = Product.builder()
+                .id(42L)
+                .sku("OLD-SKU-42")
+                .name("Old Laptop Name")
+                .category(laptopCat)
+                .price(15_000_000L)
+                .build();
+
+        when(categoryRepository.findByCode("laptop")).thenReturn(Optional.of(laptopCat));
+        when(productRepository.findById(42L)).thenReturn(Optional.of(existing));
+        when(productRepository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        byte[] excelData;
+        try (Workbook wb = new XSSFWorkbook(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            Sheet sheet = wb.createSheet("Import");
+            Row h = sheet.createRow(0);
+            h.createCell(0).setCellValue("ID");
+            h.createCell(2).setCellValue("Tên sản phẩm");
+            h.createCell(3).setCellValue("Ngành hàng");
+            h.createCell(6).setCellValue("Giá");
+
+            Row r1 = sheet.createRow(1);
+            r1.createCell(0).setCellValue(42);
+            r1.createCell(2).setCellValue("Updated Laptop 42");
+            r1.createCell(3).setCellValue("laptop");
+            r1.createCell(6).setCellValue(17_500_000);
+            wb.write(out);
+            excelData = out.toByteArray();
+        }
+
+        MockMultipartFile file = new MockMultipartFile("file", "update_by_id.xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", excelData);
+        ProductExcelImportResultDTO result = productExcelService.importProductsFromExcel(file);
+
+        assertThat(result.getUpdatedCount()).isEqualTo(1);
+        assertThat(result.getSuccessCount()).isEqualTo(1);
+        assertThat(result.getErrorCount()).isEqualTo(0);
+        assertThat(existing.getName()).isEqualTo("Updated Laptop 42");
+        assertThat(existing.getPrice()).isEqualTo(17_500_000L);
+        assertThat(existing.getSku()).isEqualTo("OLD-SKU-42");
+    }
+
+    @Test
+    @DisplayName("HIGH #10c: Một dòng lưu DB lỗi không làm rollback hay gián đoạn các dòng hợp lệ tiếp theo")
+    void shouldContinueImportingRemainingRowsWhenOneRowFailsSave() throws Exception {
+        Category laptopCat = Category.builder().code("laptop").name("Laptop").build();
+        when(categoryRepository.findByCode("laptop")).thenReturn(Optional.of(laptopCat));
+        when(productRepository.findBySku("FAIL-ROW")).thenReturn(Optional.empty());
+        when(productRepository.findBySku("OK-ROW")).thenReturn(Optional.empty());
+        when(productRepository.save(any(Product.class))).thenAnswer(inv -> {
+            Product p = inv.getArgument(0);
+            if ("FAIL-ROW".equals(p.getSku())) {
+                throw new RuntimeException("Simulated DB constraint violation");
+            }
+            return p;
+        });
+
+        byte[] excelData;
+        try (Workbook wb = new XSSFWorkbook(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            Sheet sheet = wb.createSheet("Import");
+            Row h = sheet.createRow(0);
+            h.createCell(1).setCellValue("SKU");
+            h.createCell(2).setCellValue("Tên");
+            h.createCell(3).setCellValue("Ngành");
+            h.createCell(6).setCellValue("Giá");
+
+            Row r1 = sheet.createRow(1);
+            r1.createCell(1).setCellValue("FAIL-ROW");
+            r1.createCell(2).setCellValue("Broken Laptop");
+            r1.createCell(3).setCellValue("laptop");
+            r1.createCell(6).setCellValue(10_000_000);
+
+            Row r2 = sheet.createRow(2);
+            r2.createCell(1).setCellValue("OK-ROW");
+            r2.createCell(2).setCellValue("Healthy Laptop");
+            r2.createCell(3).setCellValue("laptop");
+            r2.createCell(6).setCellValue(20_000_000);
+            wb.write(out);
+            excelData = out.toByteArray();
+        }
+
+        MockMultipartFile file = new MockMultipartFile("file", "partial_fail.xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", excelData);
+        ProductExcelImportResultDTO result = productExcelService.importProductsFromExcel(file);
+
+        assertThat(result.getTotalRows()).isEqualTo(2);
+        assertThat(result.getErrorCount()).isEqualTo(1);
+        assertThat(result.getSuccessCount()).isEqualTo(1);
+        assertThat(result.getCreatedCount()).isEqualTo(1);
+        assertThat(result.getUpdatedCount()).isEqualTo(0);
+    }
 }

@@ -19,7 +19,10 @@ import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.cache.CacheManager;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.ByteArrayOutputStream;
@@ -37,6 +40,9 @@ public class ProductExcelService {
     private final ObjectMapper objectMapper;
     private final CacheManager cacheManager;
     private final AuditLogService auditLogService;
+
+    @Autowired(required = false)
+    private PlatformTransactionManager transactionManager;
 
     @Autowired
     public ProductExcelService(ProductRepository productRepository,
@@ -351,9 +357,8 @@ public class ProductExcelService {
     }
 
     /**
-     * Nhập danh sách sản phẩm từ file Excel (.xlsx / .xls) với cơ chế Upsert và Validate chi tiết
+     * Nhập danh sách sản phẩm từ file Excel (.xlsx / .xls) với cơ chế Upsert (theo ID hoặc SKU) và cô lập transaction từng dòng.
      */
-    @Transactional
     public ProductExcelImportResultDTO importProductsFromExcel(MultipartFile file) throws IOException {
         if (file == null || file.isEmpty()) {
             throw new IllegalArgumentException("Vui lòng chọn file Excel để tải lên.");
@@ -371,6 +376,12 @@ public class ProductExcelService {
             int lastRowNum = sheet.getLastRowNum();
             log.info("[ProductExcel] Importing from file '{}', rows found: {}", filename, lastRowNum);
 
+            TransactionTemplate perRowTx = null;
+            if (transactionManager != null) {
+                perRowTx = new TransactionTemplate(transactionManager);
+                perRowTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            }
+
             for (int r = 1; r <= lastRowNum; r++) {
                 Row row = sheet.getRow(r);
                 if (row == null || isRowEmpty(row)) {
@@ -378,122 +389,21 @@ public class ProductExcelService {
                 }
 
                 result.setTotalRows(result.getTotalRows() + 1);
+                final int rowIndex = r;
                 int humanRowNum = r + 1; // Số dòng trên giao diện Excel (dòng 1 là tiêu đề)
 
                 try {
-                    String sku = getCellStringValue(row.getCell(1));
-                    String name = getCellStringValue(row.getCell(2));
-                    String categoryCode = getCellStringValue(row.getCell(3));
-                    String brand = getCellStringValue(row.getCell(5));
-                    Long price = getCellLongValue(row.getCell(6));
-                    Integer stock = getCellIntValue(row.getCell(7));
-                    Integer statusVal = getCellIntValue(row.getCell(8));
-                    BigDecimal avgRating = getCellBigDecimalValue(row.getCell(9));
-                    Integer reviewCount = getCellIntValue(row.getCell(10));
-                    String specsRaw = getCellStringValue(row.getCell(11));
-                    String imagesRaw = getCellStringValue(row.getCell(12));
-                    String productUrl = getCellStringValue(row.getCell(13));
-
-                    // ── 1. Validate các trường bắt buộc ────────────────────────
-                    if (name.isBlank()) {
-                        result.getErrors().add("Dòng " + humanRowNum + ": Tên sản phẩm không được để trống.");
-                        result.setErrorCount(result.getErrorCount() + 1);
-                        continue;
-                    }
-
-                    if (categoryCode.isBlank()) {
-                        result.getErrors().add("Dòng " + humanRowNum + ": Mã ngành hàng không được để trống.");
-                        result.setErrorCount(result.getErrorCount() + 1);
-                        continue;
-                    }
-
-                    Category category = categoryRepository.findByCode(categoryCode.toLowerCase().trim()).orElse(null);
-                    if (category == null) {
-                        result.getErrors().add("Dòng " + humanRowNum + ": Ngành hàng '" + categoryCode + "' không tồn tại trong hệ thống.");
-                        result.setErrorCount(result.getErrorCount() + 1);
-                        continue;
-                    }
-
-                    if (price == null || price <= 0) {
-                        result.getErrors().add("Dòng " + humanRowNum + ": Giá bán không hợp lệ (phải là số nguyên dương).");
-                        result.setErrorCount(result.getErrorCount() + 1);
-                        continue;
-                    }
-
-                    // Tự sinh SKU nếu dòng thiếu
-                    if (sku.isBlank()) {
-                        sku = "SKU-" + categoryCode.toUpperCase() + "-" + System.currentTimeMillis() + "-" + r;
-                        result.getWarnings().add("Dòng " + humanRowNum + ": Thiếu SKU, hệ thống tự cấp mã: " + sku);
-                    }
-
-                    // Parse specs
-                    Map<String, Object> specsMap = parseSpecs(specsRaw);
-
-                    // Parse images
-                    List<String> imageUrls = parseImageUrls(imagesRaw);
-
-                    // ── 2. Upsert Sản phẩm ─────────────────────────────────────
-                    Optional<Product> existingOpt = productRepository.findBySku(sku);
-                    Product product;
-                    boolean isUpdate = existingOpt.isPresent();
-
-                    if (isUpdate) {
-                        product = existingOpt.get();
-                        product.setName(name);
-                        product.setCategory(category);
-                        if (!brand.isBlank()) product.setBrand(brand);
-                        product.setPrice(price);
-                        if (stock != null) product.setStockQuantity(stock);
-                        if (statusVal != null) product.setIsActive(statusVal == 1);
-                        if (avgRating != null) product.setAvgRating(avgRating);
-                        if (reviewCount != null) product.setReviewCount(reviewCount);
-                        if (!productUrl.isBlank()) product.setProductUrl(productUrl);
-                        if (!specsMap.isEmpty()) product.setSpecs(specsMap);
-
-                        result.setUpdatedCount(result.getUpdatedCount() + 1);
+                    if (perRowTx != null) {
+                        perRowTx.executeWithoutResult(status -> processImportRow(row, rowIndex, humanRowNum, result));
                     } else {
-                        product = Product.builder()
-                                .sku(sku)
-                                .name(name)
-                                .category(category)
-                                .brand(!brand.isBlank() ? brand : "Khác")
-                                .price(price)
-                                .stockQuantity(stock != null ? stock : 10)
-                                .isActive(statusVal == null || statusVal == 1)
-                                .avgRating(avgRating != null ? avgRating : BigDecimal.ZERO)
-                                .reviewCount(reviewCount != null ? reviewCount : 0)
-                                .productUrl(!productUrl.isBlank() ? productUrl : null)
-                                .specs(specsMap)
-                                .build();
-
-                        result.setCreatedCount(result.getCreatedCount() + 1);
+                        processImportRow(row, rowIndex, humanRowNum, result);
                     }
-
-                    // Cập nhật danh sách ảnh
-                    if (!imageUrls.isEmpty()) {
-                        if (product.getImages() == null) {
-                            product.setImages(new ArrayList<>());
-                        } else {
-                            product.getImages().clear();
-                        }
-
-                        boolean isFirst = true;
-                        for (String url : imageUrls) {
-                            product.getImages().add(ProductImage.builder()
-                                    .product(product)
-                                    .imageUrl(url)
-                                    .isPrimary(isFirst)
-                                    .build());
-                            isFirst = false;
-                        }
-                    }
-
-                    productRepository.save(product);
-                    result.setSuccessCount(result.getSuccessCount() + 1);
-
                 } catch (Exception ex) {
                     log.error("[ProductExcel] Error importing row {}: {}", humanRowNum, ex.getMessage());
-                    result.getErrors().add("Dòng " + humanRowNum + ": Lỗi xử lý dữ liệu (" + ex.getMessage() + ")");
+                    String errMsg = ex.getMessage() != null ? ex.getMessage() : "Lỗi không xác định";
+                    result.getErrors().add(errMsg.startsWith("Dòng ")
+                            ? errMsg
+                            : ("Dòng " + humanRowNum + ": Lỗi xử lý dữ liệu (" + errMsg + ")"));
                     result.setErrorCount(result.getErrorCount() + 1);
                 }
             }
@@ -525,6 +435,136 @@ public class ProductExcelService {
         }
 
         return result;
+    }
+
+    private void processImportRow(Row row, int rowIndex, int humanRowNum, ProductExcelImportResultDTO result) {
+        Long rowId = getCellLongValue(row.getCell(0));
+        String sku = getCellStringValue(row.getCell(1));
+        String name = getCellStringValue(row.getCell(2));
+        String categoryCode = getCellStringValue(row.getCell(3));
+        String brand = getCellStringValue(row.getCell(5));
+        Long price = getCellLongValue(row.getCell(6));
+        Integer stock = getCellIntValue(row.getCell(7));
+        Integer statusVal = getCellIntValue(row.getCell(8));
+        BigDecimal avgRating = getCellBigDecimalValue(row.getCell(9));
+        Integer reviewCount = getCellIntValue(row.getCell(10));
+        String specsRaw = getCellStringValue(row.getCell(11));
+        String imagesRaw = getCellStringValue(row.getCell(12));
+        String productUrl = getCellStringValue(row.getCell(13));
+
+        // ── 1. Validate các trường bắt buộc ────────────────────────
+        if (name.isBlank()) {
+            result.getErrors().add("Dòng " + humanRowNum + ": Tên sản phẩm không được để trống.");
+            result.setErrorCount(result.getErrorCount() + 1);
+            return;
+        }
+
+        if (categoryCode.isBlank()) {
+            result.getErrors().add("Dòng " + humanRowNum + ": Mã ngành hàng không được để trống.");
+            result.setErrorCount(result.getErrorCount() + 1);
+            return;
+        }
+
+        Category category = categoryRepository.findByCode(categoryCode.toLowerCase().trim()).orElse(null);
+        if (category == null) {
+            result.getErrors().add("Dòng " + humanRowNum + ": Ngành hàng '" + categoryCode + "' không tồn tại trong hệ thống.");
+            result.setErrorCount(result.getErrorCount() + 1);
+            return;
+        }
+
+        if (price == null || price <= 0) {
+            result.getErrors().add("Dòng " + humanRowNum + ": Giá bán không hợp lệ (phải là số nguyên dương).");
+            result.setErrorCount(result.getErrorCount() + 1);
+            return;
+        }
+
+        Map<String, Object> specsMap = parseSpecs(specsRaw);
+        List<String> imageUrls = parseImageUrls(imagesRaw);
+
+        // ── 2. Upsert Sản phẩm (ưu tiên tìm theo cột ID nếu có, sau đó theo SKU) ──
+        Product product;
+        boolean isUpdate;
+
+        if (rowId != null && rowId > 0) {
+            product = productRepository.findById(rowId).orElse(null);
+            if (product == null) {
+                result.getErrors().add("Dòng " + humanRowNum + ": Không tìm thấy sản phẩm có ID = " + rowId + " để cập nhật.");
+                result.setErrorCount(result.getErrorCount() + 1);
+                return;
+            }
+            if (!sku.isBlank()) {
+                Optional<Product> skuOwner = productRepository.findBySku(sku);
+                if (skuOwner.isPresent() && !rowId.equals(skuOwner.get().getId())) {
+                    result.getErrors().add("Dòng " + humanRowNum + ": Mã SKU '" + sku + "' đã thuộc về sản phẩm khác (#" + skuOwner.get().getId() + ").");
+                    result.setErrorCount(result.getErrorCount() + 1);
+                    return;
+                }
+                product.setSku(sku);
+            }
+            isUpdate = true;
+        } else {
+            if (sku.isBlank()) {
+                sku = "SKU-" + categoryCode.toUpperCase() + "-" + System.currentTimeMillis() + "-" + rowIndex;
+                result.getWarnings().add("Dòng " + humanRowNum + ": Thiếu SKU, hệ thống tự cấp mã: " + sku);
+            }
+            Optional<Product> existingOpt = productRepository.findBySku(sku);
+            isUpdate = existingOpt.isPresent();
+            product = existingOpt.orElse(null);
+        }
+
+        if (isUpdate) {
+            product.setName(name);
+            product.setCategory(category);
+            if (!brand.isBlank()) product.setBrand(brand);
+            product.setPrice(price);
+            if (stock != null) product.setStockQuantity(stock);
+            if (statusVal != null) product.setIsActive(statusVal == 1);
+            if (avgRating != null) product.setAvgRating(avgRating);
+            if (reviewCount != null) product.setReviewCount(reviewCount);
+            if (!productUrl.isBlank()) product.setProductUrl(productUrl);
+            if (!specsMap.isEmpty()) product.setSpecs(specsMap);
+        } else {
+            product = Product.builder()
+                    .sku(sku)
+                    .name(name)
+                    .category(category)
+                    .brand(!brand.isBlank() ? brand : "Khác")
+                    .price(price)
+                    .stockQuantity(stock != null ? stock : 10)
+                    .isActive(statusVal == null || statusVal == 1)
+                    .avgRating(avgRating)
+                    .reviewCount(reviewCount != null ? reviewCount : 0)
+                    .productUrl(!productUrl.isBlank() ? productUrl : null)
+                    .specs(specsMap)
+                    .build();
+        }
+
+        if (!imageUrls.isEmpty()) {
+            if (product.getImages() == null) {
+                product.setImages(new ArrayList<>());
+            } else {
+                product.getImages().clear();
+            }
+
+            boolean isFirst = true;
+            for (String url : imageUrls) {
+                product.getImages().add(ProductImage.builder()
+                        .product(product)
+                        .imageUrl(url)
+                        .isPrimary(isFirst)
+                        .build());
+                isFirst = false;
+            }
+        }
+
+        productRepository.save(product);
+
+        if (isUpdate) {
+            result.setUpdatedCount(result.getUpdatedCount() + 1);
+        } else {
+            result.setCreatedCount(result.getCreatedCount() + 1);
+        }
+        result.setSuccessCount(result.getSuccessCount() + 1);
     }
 
     private void evictAllProductCaches() {
