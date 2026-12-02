@@ -1,5 +1,6 @@
 package com.shoppingagent.review;
 
+import com.shoppingagent.product.ProductNotFoundException;
 import com.shoppingagent.product.ProductRepository;
 import com.shoppingagent.review.dto.SummaryDTO;
 import com.shoppingagent.shared.entity.Product;
@@ -37,7 +38,7 @@ public class SummarizerService {
     @Transactional
     public SummaryDTO getSummary(Long productId) {
         Product product = productRepository.findById(productId)
-                .orElseThrow(() -> new RuntimeException("Product not found: " + productId));
+                .orElseThrow(() -> new ProductNotFoundException(productId));
 
         // 1. Lấy danh sách review hợp lệ
         List<Review> validReviews = reviewRepository.findValidReviews(productId);

@@ -11,6 +11,8 @@ RUN ./mvnw package -DskipTests -B
 # ─── Runtime stage ────────────────────────────────────────────
 FROM eclipse-temurin:21-jre-alpine
 WORKDIR /app
+RUN apk add --no-cache tzdata
+ENV TZ=Asia/Ho_Chi_Minh
 # Chạy bằng user không phải root
 RUN addgroup -S app && adduser -S app -G app
 COPY --from=builder /app/target/*.jar app.jar
@@ -19,4 +21,4 @@ EXPOSE 8080
 # Alpine không có curl → dùng wget (busybox) cho healthcheck
 HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 \
   CMD wget -qO- http://localhost:8080/api/actuator/health || exit 1
-ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-jar", "app.jar"]
+ENTRYPOINT ["java", "-Duser.timezone=Asia/Ho_Chi_Minh", "-XX:MaxRAMPercentage=75", "-jar", "app.jar"]

@@ -3,15 +3,22 @@ package com.shoppingagent.admin;
 import com.shoppingagent.admin.dto.*;
 import com.shoppingagent.audit.AuditLogDTO;
 import com.shoppingagent.audit.AuditLogService;
+import com.shoppingagent.product.DailyPriceAutoSyncService;
+import com.shoppingagent.product.ProductOfferService;
+import com.shoppingagent.product.dto.AutoPriceSyncStatusDTO;
+import com.shoppingagent.product.dto.ProductOfferDTO;
+import com.shoppingagent.product.dto.ProductOfferRequest;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDate;
@@ -19,6 +26,7 @@ import java.util.Map;
 
 @RestController
 @RequestMapping("/admin")
+@PreAuthorize("hasRole('ADMIN')")
 @RequiredArgsConstructor
 @Tag(name = "Admin & Benchmark", description = "Quản trị hệ thống, kiểm duyệt đánh giá, giám sát LLM, trọng số và đo đạc thực nghiệm GIN Index")
 public class AdminController {
@@ -26,6 +34,10 @@ public class AdminController {
     private final AdminService adminService;
     private final ProductExcelService productExcelService;
     private final AuditLogService auditLogService;
+    private final DailyPriceAutoSyncService dailyPriceAutoSyncService;
+
+    @Autowired(required = false)
+    private ProductOfferService productOfferService;
 
     // ── 1. Thống kê hệ thống & Dashboard ────────────────────────────────────
 
@@ -228,6 +240,53 @@ public class AdminController {
     @Operation(summary = "Thao tác hàng loạt với sản phẩm (activate | deactivate)")
     public ResponseEntity<BulkActionResultDTO> bulkUpdateProducts(@RequestBody BulkActionRequest request) {
         return ResponseEntity.ok(adminService.bulkUpdateProducts(request));
+    }
+
+    @GetMapping("/products/prices/auto-sync/status")
+    @Operation(summary = "Xem trạng thái bộ đồng bộ giá tự động theo lịch hằng ngày của server")
+    public ResponseEntity<AutoPriceSyncStatusDTO> getAutoPriceSyncStatus() {
+        return ResponseEntity.ok(dailyPriceAutoSyncService.getStatus());
+    }
+
+    @PostMapping("/products/prices/auto-sync/run")
+    @Operation(summary = "Kích hoạt chạy ngay tiến trình đồng bộ giá tự động từ productUrl trên server")
+    public ResponseEntity<AutoPriceSyncStatusDTO> triggerAutoPriceSync(
+            @RequestParam(required = false) Integer limit) {
+        return ResponseEntity.ok(dailyPriceAutoSyncService.triggerManualSyncAsync(limit));
+    }
+
+    // ── 7b. Quản lý Nơi bán & So sánh giá Đa sàn (Multi-Retailer Offers) ────
+
+    @GetMapping("/products/{productId}/offers")
+    @Operation(summary = "Lấy danh sách các nơi bán của một sản phẩm (kể cả đã ẩn)")
+    public ResponseEntity<java.util.List<ProductOfferDTO>> getProductOffers(@PathVariable Long productId) {
+        return ResponseEntity.ok(productOfferService.getOffersForProduct(productId, true));
+    }
+
+    @PostMapping("/products/{productId}/offers")
+    @Operation(summary = "Thêm nơi bán mới cho sản phẩm và tự động cập nhật giá tốt nhất")
+    public ResponseEntity<ProductOfferDTO> createProductOffer(
+            @PathVariable Long productId,
+            @RequestBody ProductOfferRequest request) {
+        return ResponseEntity.ok(productOfferService.createOffer(productId, request));
+    }
+
+    @PutMapping("/products/{productId}/offers/{offerId}")
+    @Operation(summary = "Cập nhật thông tin một nơi bán của sản phẩm")
+    public ResponseEntity<ProductOfferDTO> updateProductOffer(
+            @PathVariable Long productId,
+            @PathVariable Long offerId,
+            @RequestBody ProductOfferRequest request) {
+        return ResponseEntity.ok(productOfferService.updateOffer(productId, offerId, request));
+    }
+
+    @DeleteMapping("/products/{productId}/offers/{offerId}")
+    @Operation(summary = "Xóa một nơi bán khỏi sản phẩm và tính lại giá tốt nhất")
+    public ResponseEntity<Void> deleteProductOffer(
+            @PathVariable Long productId,
+            @PathVariable Long offerId) {
+        productOfferService.deleteOffer(productId, offerId);
+        return ResponseEntity.noContent().build();
     }
 
     // ── 8. Nhật ký thao tác Quản trị viên (Audit Logs) ──────────────────────

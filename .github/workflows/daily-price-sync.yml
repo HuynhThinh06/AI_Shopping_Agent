@@ -1,0 +1,169 @@
+name: Daily Product Price Sync
+
+on:
+  # Daily price sync runs from Vietnam local machine via Windows Task Scheduler (scripts/local_daily_price_sync.py)
+  # because thegioididong.com geo-blocks Render's foreign datacenter IP.
+  # Keep workflow_dispatch enabled for manual cloud runs (e.g. if PRICE_SYNC_PROXY_URL is configured).
+  # schedule:
+  #   - cron: '17 23 * * *'
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: 'Max products to sync (0 = use server default)'
+        required: false
+        default: '0'
+        type: string
+
+concurrency:
+  group: daily-price-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  wake-and-sync-prices:
+    name: Wake Render & Run Daily Price Auto-Sync
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Wake Render backend and trigger daily price auto-sync
+        env:
+          API_BASE_URL: ${{ secrets.BACKEND_API_URL }}
+          SYNC_ADMIN_USERNAME: ${{ secrets.SYNC_ADMIN_USERNAME }}
+          SYNC_ADMIN_PASSWORD: ${{ secrets.SYNC_ADMIN_PASSWORD }}
+          SYNC_LIMIT: ${{ github.event.inputs.limit || '0' }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+          import time
+          import urllib.error
+          import urllib.request
+
+          api_base = (os.environ.get("API_BASE_URL") or "").strip().rstrip("/")
+          username = (os.environ.get("SYNC_ADMIN_USERNAME") or "").strip()
+          password = os.environ.get("SYNC_ADMIN_PASSWORD") or ""
+          raw_limit = (os.environ.get("SYNC_LIMIT") or "0").strip()
+
+          if not api_base or not username or not password:
+              print("Skipping daily price sync: BACKEND_API_URL / SYNC_ADMIN_USERNAME / SYNC_ADMIN_PASSWORD secrets are not configured.")
+              sys.exit(0)
+
+          def http_json(method, path, body=None, token=None, timeout=30):
+              headers = {"Accept": "application/json"}
+              data = None
+              if body is not None:
+                  data = json.dumps(body).encode("utf-8")
+                  headers["Content-Type"] = "application/json"
+              if token:
+                  headers["Authorization"] = f"Bearer {token}"
+              req = urllib.request.Request(f"{api_base}{path}", data=data, headers=headers, method=method)
+              try:
+                  with urllib.request.urlopen(req, timeout=timeout) as resp:
+                      return resp.status, resp.read().decode("utf-8", errors="replace")
+              except urllib.error.HTTPError as e:
+                  return e.code, e.read().decode("utf-8", errors="replace")
+
+          # 1. Wake up Render instance (up to 3 minutes = 18 x 10s)
+          awake = False
+          for attempt in range(1, 19):
+              try:
+                  st, _ = http_json("GET", "/actuator/health", timeout=15)
+                  print(f"[Wakeup] Attempt {attempt}/18 -> HTTP {st}")
+                  if st == 200:
+                      awake = True
+                      break
+              except Exception as ex:
+                  print(f"[Wakeup] Attempt {attempt}/18 failed ({ex}); waiting 10s...")
+              time.sleep(10)
+
+          if not awake:
+              print("ERROR: Render backend did not become healthy within 3 minutes.", file=sys.stderr)
+              sys.exit(1)
+
+          # 2. Authenticate as Admin
+          st_login, txt_login = http_json(
+              "POST",
+              "/auth/login",
+              body={"usernameOrEmail": username, "password": password},
+              timeout=25,
+          )
+          if st_login != 200:
+              print(f"ERROR: Admin login failed with HTTP {st_login}: {txt_login[:300]}", file=sys.stderr)
+              sys.exit(1)
+
+          token = json.loads(txt_login).get("accessToken") or ""
+          if not token:
+              print("ERROR: Login succeeded but accessToken is missing.", file=sys.stderr)
+              sys.exit(1)
+
+          try:
+              # 3. Trigger built-in server auto-sync
+              run_path = "/admin/products/prices/auto-sync/run"
+              try:
+                  limit_val = int(raw_limit)
+                  if limit_val > 0:
+                      run_path = f"{run_path}?limit={limit_val}"
+              except ValueError:
+                  pass
+
+              st_run, txt_run = http_json("POST", run_path, body=None, token=token, timeout=25)
+              if st_run != 200:
+                  print(f"ERROR: Trigger auto-sync failed with HTTP {st_run}: {txt_run[:300]}", file=sys.stderr)
+                  sys.exit(1)
+
+              # 4. Poll status every 15s (keeps Render awake while scraping & syncing)
+              final_status = {}
+              for poll_idx in range(1, 61):
+                  time.sleep(15)
+                  st_poll, txt_poll = http_json("GET", "/admin/products/prices/auto-sync/status", token=token, timeout=25)
+                  if st_poll != 200:
+                      print(f"[Poll {poll_idx}] HTTP {st_poll}, retrying...")
+                      continue
+                  final_status = json.loads(txt_poll)
+                  print(
+                      f"[Poll {poll_idx}] running={final_status.get('running')} "
+                      f"progress={final_status.get('processedCount')}/{final_status.get('totalTargets')} "
+                      f"scraped={final_status.get('scrapedCount')} updated={final_status.get('updatedCount')}"
+                  )
+                  if not final_status.get("running"):
+                      break
+
+              if final_status.get("running"):
+                  print("WARNING: Auto-sync is still running on server after 15 minutes polling.")
+
+              warnings = final_status.get("recentWarnings") or []
+              if warnings:
+                  print("Warnings reported by server:")
+                  for w in warnings:
+                      print(f"  - {w}")
+
+              summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+              if summary_path:
+                  with open(summary_path, "a", encoding="utf-8") as sf:
+                      sf.write("### Daily Product Price Auto-Sync Summary\n\n")
+                      sf.write(f"- **Schedule:** {final_status.get('scheduleDescription')}\n")
+                      sf.write(f"- **Trigger:** {final_status.get('triggerType')}\n")
+                      sf.write(f"- **Processed:** {final_status.get('processedCount')}/{final_status.get('totalTargets')}\n")
+                      sf.write(f"- **Scraped:** {final_status.get('scrapedCount')}\n")
+                      sf.write(f"- **Updated:** {final_status.get('updatedCount')} | **Unchanged:** {final_status.get('unchangedCount')}\n")
+                      sf.write(f"- **Skipped Anomaly:** {final_status.get('skippedAnomalyCount')} | **Failed:** {final_status.get('failedCount')}\n")
+                      sf.write(f"- **Message:** {final_status.get('lastMessage')}\n")
+                      if warnings:
+                          sf.write(f"- **Warnings:** {'; '.join(str(w) for w in warnings)}\n")
+
+              if final_status.get("scrapedCount", 0) == 0 and final_status.get("failedCount", 0) > 0:
+                  print(
+                      "ERROR: Auto-sync scraped 0 products (retail source unreachable/blocked from Render). "
+                      "Configure PRICE_SYNC_PROXY_URL on Render or run scripts/local_daily_price_sync.py from Vietnam.",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+          finally:
+              try:
+                  http_json("POST", "/auth/logout", body={}, token=token, timeout=10)
+              except Exception:
+                  pass
+          PY

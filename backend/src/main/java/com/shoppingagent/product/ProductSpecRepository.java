@@ -80,19 +80,35 @@ public class ProductSpecRepository {
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("categoryCode", categoryCode);
 
-        // ── Lọc thương hiệu (Brand) & Dòng sản phẩm (Product Line) ───────────
+        // ── Lọc thương hiệu (Brand) & Dòng sản phẩm (Product Line, hỗ trợ nhiều hãng phân tách dấu phẩy) ──
         if (brand != null && !brand.isBlank()) {
-            String b = brand.trim().toLowerCase();
-            if (b.equals("apple")) {
-                sql.append(" AND LOWER(p.brand) = 'apple'");
-            } else if (b.equals("macbook") || b.equals("mac")) {
-                sql.append(" AND (LOWER(p.brand) IN ('macbook', 'apple')) AND LOWER(p.name) LIKE '%macbook%'");
-            } else if (b.equals("iphone")) {
-                sql.append(" AND (LOWER(p.brand) IN ('iphone', 'apple')) AND LOWER(p.name) LIKE '%iphone%'");
-            } else {
-                sql.append(" AND (LOWER(p.brand) = LOWER(:brand) OR LOWER(p.name) LIKE LOWER(:brandPattern))");
-                params.put("brand", brand.trim());
-                params.put("brandPattern", "%" + brand.trim().toLowerCase() + "%");
+            String[] brandTokens = java.util.Arrays.stream(brand.split(","))
+                    .map(String::trim)
+                    .filter(s -> !s.isEmpty())
+                    .toArray(String[]::new);
+
+            if (brandTokens.length > 0) {
+                sql.append(" AND (");
+                for (int i = 0; i < brandTokens.length; i++) {
+                    if (i > 0) sql.append(" OR ");
+                    String rawTok = brandTokens[i];
+                    String b = rawTok.toLowerCase();
+                    if (b.equals("apple")) {
+                        sql.append("LOWER(p.brand) = 'apple'");
+                    } else if (b.equals("macbook") || b.equals("mac")) {
+                        sql.append("((LOWER(p.brand) IN ('macbook', 'apple')) AND LOWER(p.name) LIKE '%macbook%')");
+                    } else if (b.equals("iphone")) {
+                        sql.append("((LOWER(p.brand) IN ('iphone', 'apple')) AND LOWER(p.name) LIKE '%iphone%')");
+                    } else {
+                        String bp = "brand" + i;
+                        String bpp = "brandPattern" + i;
+                        sql.append("(LOWER(p.brand) = LOWER(:").append(bp)
+                           .append(") OR LOWER(p.name) LIKE LOWER(:").append(bpp).append("))");
+                        params.put(bp, rawTok);
+                        params.put(bpp, "%" + b + "%");
+                    }
+                }
+                sql.append(")");
             }
         }
 
@@ -178,7 +194,7 @@ public class ProductSpecRepository {
             }
         }
 
-        sql.append(" ORDER BY p.avg_rating DESC NULLS LAST");
+        sql.append(" ORDER BY p.avg_rating DESC NULLS LAST, p.id ASC");
 
         log.debug("[ProductSpecRepo] Native SQL: {}", sql);
         log.debug("[ProductSpecRepo] Params: {}", params);

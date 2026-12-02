@@ -1,13 +1,15 @@
 package com.shoppingagent.review;
 
+import com.shoppingagent.admin.UserRepository;
 import com.shoppingagent.product.ProductNotFoundException;
 import com.shoppingagent.product.ProductRepository;
 import com.shoppingagent.review.dto.ReviewCreateRequest;
 import com.shoppingagent.review.dto.ReviewResponseDTO;
 import com.shoppingagent.shared.entity.Product;
 import com.shoppingagent.shared.entity.Review;
-import lombok.RequiredArgsConstructor;
+import com.shoppingagent.shared.entity.User;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
@@ -16,17 +18,6 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 
-/**
- * Service xử lý nghiệp vụ Review.
- *
- * Hai chức năng chính:
- *  1. listReviews()  — lấy danh sách review có phân trang
- *  2. createReview() — thêm review mới + cập nhật thống kê sản phẩm
- *
- * Tại sao cần cập nhật product.reviewCount sau mỗi review mới?
- *  → SummarizerService so sánh product.reviewCount với review_summaries.review_count_at_generate.
- *  → Nếu reviewCount không tăng, cache không bao giờ hết hạn → LLM không được gọi lại.
- */
 @Slf4j
 @Service
 public class ReviewService {
@@ -35,22 +26,18 @@ public class ReviewService {
     private final ProductRepository productRepository;
     private final ReviewFilterService reviewFilterService;
 
-    @org.springframework.beans.factory.annotation.Autowired
+    @Autowired(required = false)
+    private UserRepository userRepository;
+
+    @Autowired
     public ReviewService(ReviewRepository reviewRepository,
                          ProductRepository productRepository,
-                         @org.springframework.beans.factory.annotation.Autowired(required = false) ReviewFilterService reviewFilterService) {
+                         @Autowired(required = false) ReviewFilterService reviewFilterService) {
         this.reviewRepository = reviewRepository;
         this.productRepository = productRepository;
         this.reviewFilterService = reviewFilterService;
     }
 
-    // ── Public API ───────────────────────────────────────────────────────────
-
-    /**
-     * Lấy danh sách review của sản phẩm, phân trang.
-     * Chỉ lấy review active (is_active = TRUE).
-     * Thứ tự sắp xếp do Pageable quyết định — Controller mặc định: createdAt DESC.
-     */
     @Transactional(readOnly = true)
     public Page<ReviewResponseDTO> listReviews(Long productId, Pageable pageable) {
         return reviewRepository
@@ -58,57 +45,60 @@ public class ReviewService {
                 .map(this::toDTO);
     }
 
-    /**
-     * Thêm review mới cho sản phẩm.
-     * Sau khi lưu: tự động tính lại avg_rating và review_count cho sản phẩm.
-     *
-     * @param productId ID sản phẩm cần đánh giá
-     * @param req       Nội dung review từ client (đã qua @Valid ở Controller)
-     * @return ReviewResponseDTO của review vừa tạo
-     * @throws ProductNotFoundException nếu productId không tồn tại trong DB
-     */
     @Transactional
-    @org.springframework.cache.annotation.CacheEvict(value = {"productDetails", "featuredProducts"}, allEntries = true)
+    @org.springframework.cache.annotation.CacheEvict(value = {"productDetails", "featuredProducts", "productCatalog"}, allEntries = true)
     public ReviewResponseDTO createReview(Long productId, ReviewCreateRequest req) {
-        // Kiểm tra sản phẩm tồn tại
+        return createReview(productId, req, null);
+    }
+
+    @Transactional
+    @org.springframework.cache.annotation.CacheEvict(value = {"productDetails", "featuredProducts", "productCatalog"}, allEntries = true)
+    public ReviewResponseDTO createReview(Long productId, ReviewCreateRequest req, Integer userId) {
         Product product = productRepository.findById(productId)
+                .filter(p -> !Boolean.FALSE.equals(p.getIsActive()))
                 .orElseThrow(() -> new ProductNotFoundException(productId));
 
-        // Tự động kiểm tra Spam ngay tại thời điểm đăng
+        User author = null;
+        String resolvedReviewerName = (req.getReviewerName() != null && !req.getReviewerName().isBlank())
+                ? req.getReviewerName().trim()
+                : "Khách hàng ẩn danh";
+
+        if (userId != null && userRepository != null) {
+            author = userRepository.findById(userId)
+                    .orElseThrow(() -> new IllegalArgumentException("Không tìm thấy tài khoản người dùng"));
+            if (author.getDisplayName() != null && !author.getDisplayName().isBlank()) {
+                resolvedReviewerName = author.getDisplayName().trim();
+            } else if (author.getUsername() != null && !author.getUsername().isBlank()) {
+                resolvedReviewerName = author.getUsername().trim();
+            }
+        }
+
         boolean isSpamDetected = reviewFilterService != null && !reviewFilterService.isValid(req.getContent());
 
-        // Xây dựng entity Review
         Review review = Review.builder()
                 .product(product)
-                .reviewerName(req.getReviewerName() != null && !req.getReviewerName().isBlank()
-                        ? req.getReviewerName().trim()
-                        : "Khách hàng ẩn danh")
+                .user(author)
+                .reviewerName(resolvedReviewerName)
                 .content(req.getContent().trim())
                 .rating(req.getRating())
                 .isSpam(isSpamDetected)
-                .isActive(!isSpamDetected) // Nếu là spam, cách ly ngay lập tức (không hiển thị ra catalog)
+                .isActive(!isSpamDetected)
                 .build();
 
         reviewRepository.save(review);
 
         if (isSpamDetected) {
-            log.warn("[ReviewService] Detected and quarantined spam review for product #{}: '{}'",
-                    productId, req.getContent());
+            log.warn("[ReviewService] Detected and quarantined spam review for product #{} by userId={}",
+                    productId, userId);
         } else {
-            log.info("[ReviewService] Review mới hợp lệ: productId={}, rating={}", productId, req.getRating());
-            // Chỉ cập nhật thống kê sản phẩm khi review là hợp lệ
+            log.info("[ReviewService] Review mới hợp lệ: productId={}, userId={}, rating={}",
+                    productId, userId, req.getRating());
             refreshProductStats(product);
         }
 
         return toDTO(review);
     }
 
-    // ── Private helpers ──────────────────────────────────────────────────────
-
-    /**
-     * Tính lại avg_rating và review_count từ DB, lưu vào bảng products.
-     * Gọi sau mỗi thao tác thay đổi tập review (thêm mới, soft-delete, mark spam...).
-     */
     private void refreshProductStats(Product product) {
         long count  = reviewRepository.countByProductIdAndIsActiveTrue(product.getId());
         Double avg  = reviewRepository.calculateAvgRating(product.getId());
@@ -116,12 +106,9 @@ public class ReviewService {
         product.setReviewCount((int) count);
 
         if (avg != null) {
-            // Làm tròn 2 chữ số thập phân theo quy tắc HALF_UP
-            // VD: 4.333... → 4.33 | 4.666... → 4.67
             product.setAvgRating(BigDecimal.valueOf(avg)
                     .setScale(2, RoundingMode.HALF_UP));
         } else {
-            // Chưa có review active nào → reset về null
             product.setAvgRating(null);
         }
 
@@ -130,7 +117,6 @@ public class ReviewService {
                 product.getId(), count, product.getAvgRating());
     }
 
-    /** Chuyển entity Review → ReviewResponseDTO trả về client */
     private ReviewResponseDTO toDTO(Review r) {
         return ReviewResponseDTO.builder()
                 .id(r.getId())

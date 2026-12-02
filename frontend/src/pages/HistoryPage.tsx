@@ -2,6 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { getSearchHistory, clearSearchHistory, getAuthUser, type SearchHistoryItem } from '../utils/storage';
 import { apiClient } from '../api/client';
+import { formatCategoryLabel, formatTargetLabel } from '../utils/specFormatter';
+import { formatVnDateTime } from '../utils/dateFormat';
 import { History, Trash2, Search, ArrowRight, Sparkles, Clock } from 'lucide-react';
 
 export const HistoryPage: React.FC = () => {
@@ -15,7 +17,7 @@ export const HistoryPage: React.FC = () => {
 
     const user = getAuthUser();
     if (user?.email) {
-      apiClient.get<any[]>('/search/history', { params: { userEmail: user.email } })
+      apiClient.get<any[]>('/search/history')
         .then((res) => {
           if (Array.isArray(res.data) && res.data.length > 0) {
             const backendItems: SearchHistoryItem[] = res.data.map((d) => ({
@@ -118,12 +120,12 @@ export const HistoryPage: React.FC = () => {
             >
               <div className="space-y-2">
                 <div className="flex items-center gap-2">
-                  <span className="px-2 py-0.5 rounded-md bg-warm-pastel-amber border border-warm-text text-[10px] font-mono font-black text-warm-secondary-text uppercase">
-                    {item.categoryCode || 'laptop'}
+                  <span className="px-2 py-0.5 rounded-md bg-warm-pastel-amber border border-warm-text text-[10px] font-black text-warm-secondary-text">
+                    {formatCategoryLabel(item.categoryCode || 'laptop')}
                   </span>
                   <div className="flex items-center gap-1 text-[11px] font-medium text-warm-muted">
                     <Clock className="w-3 h-3" />
-                    <span>{new Date(item.timestamp).toLocaleString('vi-VN')}</span>
+                    <span>{formatVnDateTime(item.timestamp)}</span>
                   </div>
                 </div>
 
@@ -139,7 +141,7 @@ export const HistoryPage: React.FC = () => {
                   )}
                   {item.target && (
                     <span className="px-2 py-0.5 rounded bg-warm-bg border border-warm-text/20 text-[11px] text-warm-muted font-bold">
-                      Đối tượng: {item.target}
+                      Đối tượng: {formatTargetLabel(item.target)}
                     </span>
                   )}
                   {item.totalMatched !== undefined && (

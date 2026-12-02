@@ -1,8 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { getAuthUser, toggleCompareId, getCompareIds } from '../utils/storage';
+import { getAuthUser, getAuthToken, toggleCompareId, getCompareIds, type AuthUser } from '../utils/storage';
+import { formatCategoryLabel, formatRatingDisplay, formatSpecValue } from '../utils/specFormatter';
 import { productApi } from '../api/productApi';
 import { apiClient } from '../api/client';
+import { queryCache } from '../utils/queryCache';
 import type { ProductDetailDTO } from '../types/product';
 import {
   Sparkles,
@@ -19,6 +21,7 @@ import {
   Scale,
   Loader2,
   Layers,
+  RefreshCw,
 } from 'lucide-react';
 
 const SAMPLE_PROMPTS = [
@@ -33,46 +36,107 @@ interface CategoryItem {
   code: string;
   name: string;
   description?: string;
+  productCount?: number;
 }
+
+const HOME_FEATURED_CACHE_KEY = 'home_featured_products_6';
+const HOME_CATEGORIES_CACHE_KEY = 'home_categories_active';
 
 export const HomePage: React.FC = () => {
   const [query, setQuery] = useState('');
-  const [featuredProducts, setFeaturedProducts] = useState<ProductDetailDTO[]>([]);
-  const [categories, setCategories] = useState<CategoryItem[]>([]);
-  const [loadingFeatured, setLoadingFeatured] = useState<boolean>(true);
+  const [featuredProducts, setFeaturedProducts] = useState<ProductDetailDTO[]>(
+    () => queryCache.getPersistent<ProductDetailDTO[]>(HOME_FEATURED_CACHE_KEY) || []
+  );
+  const [categories, setCategories] = useState<CategoryItem[]>(
+    () => queryCache.getPersistent<CategoryItem[]>(HOME_CATEGORIES_CACHE_KEY) || []
+  );
+  const [loadingFeatured, setLoadingFeatured] = useState<boolean>(
+    () => !(queryCache.getPersistent<ProductDetailDTO[]>(HOME_FEATURED_CACHE_KEY)?.length)
+  );
+  const [featuredError, setFeaturedError] = useState<boolean>(false);
+  const [retryingWakeup, setRetryingWakeup] = useState<boolean>(false);
   const [compares, setCompares] = useState<number[]>(() => getCompareIds());
+  const [user, setUser] = useState<AuthUser | null>(() => getAuthUser());
   const navigate = useNavigate();
-  const user = getAuthUser();
 
   useEffect(() => {
-    const handleCompareUpdate = () => {
+    const handleStorageUpdate = () => {
       setCompares(getCompareIds());
+      setUser(getAuthUser());
     };
-    window.addEventListener('compare-updated', handleCompareUpdate);
-    window.addEventListener('auth-updated', handleCompareUpdate);
+    window.addEventListener('compare-updated', handleStorageUpdate);
+    window.addEventListener('auth-updated', handleStorageUpdate);
     return () => {
-      window.removeEventListener('compare-updated', handleCompareUpdate);
-      window.removeEventListener('auth-updated', handleCompareUpdate);
+      window.removeEventListener('compare-updated', handleStorageUpdate);
+      window.removeEventListener('auth-updated', handleStorageUpdate);
     };
   }, []);
 
-  useEffect(() => {
+  const laptopCategoryCount = categories.find((c) => c.code?.toLowerCase() === 'laptop')?.productCount;
+  const phoneCategoryCount = categories.find((c) => c.code?.toLowerCase() === 'phone')?.productCount;
+
+  const fetchHomeData = (retryAttempt = 0, isMounted: () => boolean = () => true, timers: number[] = []) => {
+    if (retryAttempt > 0) {
+      setRetryingWakeup(true);
+    }
+
     // 1. Tải danh sách sản phẩm nổi bật qua GET /api/products/featured
     productApi
       .getFeaturedProducts(6)
-      .then((data) => setFeaturedProducts(data || []))
-      .catch((err) => console.error('Lỗi khi tải sản phẩm nổi bật:', err))
-      .finally(() => setLoadingFeatured(false));
+      .then((data) => {
+        if (!isMounted()) return;
+        const list = data || [];
+        setFeaturedProducts(list);
+        if (list.length > 0) {
+          queryCache.setPersistent(HOME_FEATURED_CACHE_KEY, list, 15 * 60 * 1000);
+        }
+        setFeaturedError(false);
+        setRetryingWakeup(false);
+        setLoadingFeatured(false);
+      })
+      .catch((err) => {
+        if (!isMounted()) return;
+        console.warn('Lỗi khi tải sản phẩm nổi bật:', err);
+        const hasCached = (queryCache.getPersistent<ProductDetailDTO[]>(HOME_FEATURED_CACHE_KEY) || []).length > 0;
+        if (!hasCached) {
+          setFeaturedError(true);
+        }
+        setLoadingFeatured(false);
+        setRetryingWakeup(false);
+
+        // Tự động thử lại tối đa 2 lần (6s, 14s) khi Render Free Tier đang khởi động từ cold start
+        if (retryAttempt < 2) {
+          const delayMs = retryAttempt === 0 ? 6000 : 14000;
+          const timerId = window.setTimeout(() => {
+            if (isMounted()) {
+              fetchHomeData(retryAttempt + 1, isMounted, timers);
+            }
+          }, delayMs);
+          timers.push(timerId);
+        }
+      });
 
     // 2. Tải danh mục ngành hàng qua GET /api/categories
     apiClient
       .get<CategoryItem[]>('/categories')
       .then((res) => {
+        if (!isMounted()) return;
         if (res.data && res.data.length > 0) {
           setCategories(res.data);
+          queryCache.setPersistent(HOME_CATEGORIES_CACHE_KEY, res.data, 15 * 60 * 1000);
         }
       })
       .catch((err) => console.warn('Không thể tải categories từ API:', err));
+  };
+
+  useEffect(() => {
+    let active = true;
+    const timers: number[] = [];
+    fetchHomeData(0, () => active, timers);
+    return () => {
+      active = false;
+      timers.forEach((id) => window.clearTimeout(id));
+    };
   }, []);
 
   const handleSearch = (e: React.FormEvent) => {
@@ -174,7 +238,7 @@ export const HomePage: React.FC = () => {
                 <Laptop className="w-7 h-7 text-amber-900" />
               </div>
               <span className="text-xs font-extrabold px-3 py-1 rounded-full border border-warm-border bg-warm-surface shadow-brutal-xs">
-                Trọng số: Spec 45% • Giá 35%
+                {laptopCategoryCount != null ? `${laptopCategoryCount} sản phẩm đang bán` : 'Phân tích Spec & Giá AI'}
               </span>
             </div>
             <h3 className="font-extrabold text-2xl text-warm-text mt-4">Laptop &amp; Máy tính xách tay</h3>
@@ -196,7 +260,7 @@ export const HomePage: React.FC = () => {
                 <Smartphone className="w-7 h-7 text-sky-900" />
               </div>
               <span className="text-xs font-extrabold px-3 py-1 rounded-full border border-warm-border bg-warm-surface shadow-brutal-xs">
-                Trọng số: Spec 40% • Giá 30%
+                {phoneCategoryCount != null ? `${phoneCategoryCount} sản phẩm đang bán` : 'Pin, Camera & Hiệu năng'}
               </span>
             </div>
             <h3 className="font-extrabold text-2xl text-warm-text mt-4">Điện Thoại Thông Minh</h3>
@@ -237,6 +301,28 @@ export const HomePage: React.FC = () => {
             <Loader2 className="w-5 h-5 animate-spin text-amber-500" />
             <span className="text-xs font-bold">Đang tải danh sách thiết bị nổi bật...</span>
           </div>
+        ) : featuredError && featuredProducts.length === 0 ? (
+          <div className="brutal-card p-8 text-center bg-amber-50 border-amber-400 space-y-3">
+            <div className="flex items-center justify-center gap-2 text-amber-900 font-extrabold text-sm">
+              <Loader2 className={`w-4 h-4 ${retryingWakeup ? 'animate-spin' : ''}`} />
+              <span>Máy chủ Cloud đang khởi động lại, hệ thống đang tự thử kết nối...</span>
+            </div>
+            <p className="text-xs text-amber-800 max-w-lg mx-auto">
+              Lần truy cập đầu sau thời gian nghỉ có thể mất vài chục giây để đánh thức máy chủ Backend.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setLoadingFeatured(true);
+                setFeaturedError(false);
+                fetchHomeData(0);
+              }}
+              className="brutal-btn px-4 py-2 text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Thử tải lại ngay</span>
+            </button>
+          </div>
         ) : featuredProducts.length === 0 ? (
           <div className="brutal-card p-8 text-center bg-warm-surface text-warm-muted text-xs font-bold">
             Chưa có sản phẩm nổi bật nào trong cơ sở dữ liệu.
@@ -246,10 +332,12 @@ export const HomePage: React.FC = () => {
             {featuredProducts.map((p) => {
               const specs = p.specs || {};
               const cpu = specs.cpu || specs.chipset || specs.CPU || '';
-              const ram = specs.ram || specs.RAM ? `${specs.ram || specs.RAM}GB RAM` : '';
-              const storage = specs.storage ? `${specs.storage}GB` : '';
-              const screen = specs.screen_size ? `${specs.screen_size}"` : '';
+              const rawRam = specs.ram || specs.RAM;
+              const ram = rawRam ? `${formatSpecValue('ram', rawRam, p.categoryCode)} RAM` : '';
+              const storage = specs.storage ? formatSpecValue('storage', specs.storage, p.categoryCode) : '';
+              const screen = specs.screen_size ? formatSpecValue('screen_size', specs.screen_size, p.categoryCode) : '';
               const specSummary = [cpu, ram, storage, screen].filter(Boolean).join(' • ');
+              const ratingDisplay = formatRatingDisplay(p.avgRating, p.reviewCount);
 
               return (
                 <div
@@ -263,14 +351,14 @@ export const HomePage: React.FC = () => {
                         <span className="px-2.5 py-0.5 rounded-lg border border-warm-border bg-amber-100 text-amber-950 font-black text-[11px] uppercase">
                           {p.brand}
                         </span>
-                        <span className="px-2 py-0.5 rounded-lg border border-warm-border bg-sky-100 text-sky-950 font-bold text-[10px] uppercase">
-                          {p.categoryCode}
+                        <span className="px-2 py-0.5 rounded-lg border border-warm-border bg-sky-100 text-sky-950 font-bold text-[10px]">
+                          {formatCategoryLabel(p.categoryCode)}
                         </span>
                       </div>
 
                       <div className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 font-black text-xs">
-                        <Star className="w-3.5 h-3.5 fill-current text-amber-500" />
-                        <span>{p.avgRating ? Number(p.avgRating).toFixed(1) : '5.0'}</span>
+                        <Star className={`w-3.5 h-3.5 ${ratingDisplay.hasRating ? 'fill-current text-amber-500' : 'text-warm-muted'}`} />
+                        <span>{ratingDisplay.text}</span>
                       </div>
                     </div>
 
@@ -280,6 +368,7 @@ export const HomePage: React.FC = () => {
                         <img
                           src={p.imageUrls[0]}
                           alt={p.name}
+                          loading="lazy"
                           className="max-h-full max-w-full object-contain"
                           onError={(e) => {
                             (e.target as any).src = 'https://images.unsplash.com/photo-1517336714731-489689fd1ca8?w=300';
@@ -302,9 +391,34 @@ export const HomePage: React.FC = () => {
 
                     {/* Price */}
                     <div>
-                      <div className="text-[11px] font-bold text-warm-muted">Giá niêm yết:</div>
-                      <div className="text-xl font-black text-amber-700">
-                        {formatVnd(p.price)}
+                      <div className="text-[11px] font-bold text-warm-muted flex flex-wrap items-center gap-1.5">
+                        <span>
+                          {(p.offerCount ?? 0) > 1
+                            ? `Giá tốt nhất (${p.offerCount} nơi bán):`
+                            : p.originalPrice && p.originalPrice > p.price
+                            ? 'Giá ưu đãi hôm nay:'
+                            : 'Giá bán hiện tại:'}
+                        </span>
+                        {p.originalPrice && p.originalPrice > p.price && (
+                          <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-300 text-[10px] font-black">
+                            -{p.discountPercent || Math.round(((p.originalPrice - p.price) / p.originalPrice) * 100)}%
+                          </span>
+                        )}
+                        {(p.offerCount ?? 0) > 1 && (
+                          <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 border border-indigo-300 text-[10px] font-black">
+                            So sánh {p.offerCount} nơi bán
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-baseline gap-2">
+                        <span className="text-xl font-black text-amber-700">
+                          {formatVnd(p.price)}
+                        </span>
+                        {p.originalPrice && p.originalPrice > p.price && (
+                          <span className="text-xs font-bold text-warm-muted line-through">
+                            {formatVnd(p.originalPrice)}
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -392,8 +506,8 @@ export const HomePage: React.FC = () => {
           </div>
         </div>
 
-        {/* Admin Quick Shortcuts (Chỉ hiển thị cho Quản trị viên) */}
-        {user && user.role?.toLowerCase().includes('admin') && (
+        {/* Admin Quick Shortcuts (Chỉ hiển thị cho Quản trị viên đã xác thực phiên) */}
+        {user && getAuthToken() && user.role?.toLowerCase().includes('admin') && (
           <div className="mt-6 pt-4 border-t border-warm-border/10 flex flex-wrap items-center justify-center gap-3 text-xs font-bold text-warm-muted">
             <span className="text-[10px] font-black uppercase tracking-wider text-amber-900 bg-amber-200 px-2 py-0.5 rounded-md border border-amber-300">
               Admin Shortcuts:

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
 import { apiClient } from '../api/client';
 import type { ProductDetailDTO } from '../types/product';
@@ -15,6 +15,11 @@ import {
   type CompareCategory,
   type CompareBuckets,
 } from '../utils/storage';
+import {
+  formatSpecLabel,
+  formatSpecValue,
+  formatRatingDisplay,
+} from '../utils/specFormatter';
 import {
   Scale,
   Trash2,
@@ -150,8 +155,11 @@ export const ComparePage: React.FC = () => {
   const [loading, setLoading] = useState<boolean>(true);
   const [showOnlyDifferences, setShowOnlyDifferences] = useState<boolean>(false);
   const [selectedIntent, setSelectedIntent] = useState<string>('all');
+  const loadSeqRef = useRef(0);
+  const ignoreNextCompareEventRef = useRef(false);
 
   const loadComparedProducts = async () => {
+    const seq = ++loadSeqRef.current;
     const currentUser = getAuthUser();
     if (!currentUser) {
       setItems([]);
@@ -184,6 +192,7 @@ export const ComparePage: React.FC = () => {
       const pRes = await apiClient.get<ProductDetailDTO[]>('/products/by-ids', {
         params: { ids: ids.join(',') },
       });
+      if (seq !== loadSeqRef.current) return;
       const prodList = pRes.data || [];
 
       // 2. Tự động kiểm tra và sắp xếp lại sản phẩm vào đúng bucket thực tế (Self-Healing)
@@ -222,6 +231,7 @@ export const ComparePage: React.FC = () => {
         })
       );
 
+      if (seq !== loadSeqRef.current) return;
       setItems(validItems);
 
       // Nếu truyền idsParam qua URL, cập nhật activeCategory đồng bộ
@@ -234,9 +244,13 @@ export const ComparePage: React.FC = () => {
         setActiveCategory(firstCat);
       }
     } catch (err) {
-      console.error('Failed to load compare items:', err);
+      if (seq === loadSeqRef.current) {
+        console.error('Failed to load compare items:', err);
+      }
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -247,6 +261,11 @@ export const ComparePage: React.FC = () => {
   useEffect(() => {
     const handleUpdate = () => {
       setUser(getAuthUser());
+      if (ignoreNextCompareEventRef.current) {
+        ignoreNextCompareEventRef.current = false;
+        setBuckets(getCompareBuckets());
+        return;
+      }
       const b = getCompareBuckets();
       setBuckets(b);
       loadComparedProducts();
@@ -257,7 +276,7 @@ export const ComparePage: React.FC = () => {
       window.removeEventListener('auth-updated', handleUpdate);
       window.removeEventListener('compare-updated', handleUpdate);
     };
-  }, [activeCategory]);
+  }, [activeCategory, searchParams]);
 
   // Phát hiện danh mục chéo nếu có URL params can thiệp
   const distinctCategories = useMemo(() => {
@@ -281,27 +300,39 @@ export const ComparePage: React.FC = () => {
   }, [items, activeCategory]);
 
   const handleRemove = (id: number) => {
+    loadSeqRef.current += 1;
+    ignoreNextCompareEventRef.current = true;
     toggleCompareId(id, activeCategory);
     const remaining = items.filter((x) => x.product.id !== id);
     setItems(remaining);
     setBuckets(getCompareBuckets());
     if (searchParams.get('ids')) {
-      setSearchParams({ ids: remaining.map((x) => x.product.id).join(','), category: activeCategory });
+      if (remaining.length > 0) {
+        setSearchParams({ ids: remaining.map((x) => x.product.id).join(','), category: activeCategory }, { replace: true });
+      } else {
+        setSearchParams({ category: activeCategory }, { replace: true });
+      }
     }
   };
 
   const handleClearCategory = () => {
+    loadSeqRef.current += 1;
+    ignoreNextCompareEventRef.current = true;
     clearCompare(activeCategory as CompareCategory);
     setItems([]);
     setBuckets(getCompareBuckets());
-    setSearchParams({ category: activeCategory });
+    setLoading(false);
+    setSearchParams({ category: activeCategory }, { replace: true });
   };
 
   const handleClearAll = () => {
+    loadSeqRef.current += 1;
+    ignoreNextCompareEventRef.current = true;
     clearCompare('all');
     setItems([]);
     setBuckets({ laptop: [], phone: [] });
-    setSearchParams({});
+    setLoading(false);
+    setSearchParams({}, { replace: true });
   };
 
   const handleKeepOnlyCategory = (catToKeep: string) => {
@@ -324,6 +355,52 @@ export const ComparePage: React.FC = () => {
     return new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(price);
   };
 
+  const parseFirstNumber = (raw: unknown): number => {
+    if (raw === null || raw === undefined) return 0;
+    const match = String(raw).replace(',', '.').match(/(\d+(?:\.\d+)?)/);
+    return match ? parseFloat(match[1]) : 0;
+  };
+
+  const parseStorageGb = (raw: unknown): number => {
+    if (!raw) return 0;
+    const text = String(raw).toLowerCase();
+    const tbMatch = text.match(/(\d+(?:\.\d+)?)\s*tb/);
+    if (tbMatch) return parseFloat(tbMatch[1]) * 1024;
+    const gbMatch = text.match(/(\d+(?:\.\d+)?)\s*gb/);
+    if (gbMatch) return parseFloat(gbMatch[1]);
+    const n = parseFirstNumber(text);
+    return n > 0 && n <= 8 ? n * 1024 : n;
+  };
+
+  const parseWeightKg = (raw: unknown): number => {
+    if (!raw) return 99;
+    const text = String(raw).toLowerCase();
+    const kgMatch = text.match(/(\d+(?:\.\d+)?)\s*kg/);
+    if (kgMatch) return parseFloat(kgMatch[1]);
+    const gMatch = text.match(/(\d+(?:\.\d+)?)\s*g/);
+    if (gMatch) return parseFloat(gMatch[1]) / 1000;
+    const n = parseFirstNumber(text);
+    if (n <= 0) return 99;
+    return n > 10 ? n / 1000 : n;
+  };
+
+  const getChipTierScore = (specs: Record<string, any>, nameStr: string): number => {
+    const cpuText = `${specs.cpu || specs.chipset || ''} ${nameStr}`.toLowerCase();
+    if (/(apple\s*(a18\s*pro|m4\s*(pro|max|ultra)|m3\s*(pro|max|ultra))|snapdragon\s*8\s*(elite|gen\s*[34])|dimensity\s*9[34]\d\d|core\s*(ultra\s*9|i9)|ryzen\s*9)/.test(cpuText)) {
+      return 36;
+    }
+    if (/(apple\s*(a18|a17\s*pro|m4|m3|m2)|snapdragon\s*8\s*(gen\s*[12]|s)|dimensity\s*9[0-2]\d\d|tensor\s*g[34]|core\s*(ultra\s*7|i7)|ryzen\s*7)/.test(cpuText)) {
+      return 28;
+    }
+    if (/(apple\s*(a16|a15|m1)|snapdragon\s*7\s*(gen|\+)|dimensity\s*8\d{3}|exynos\s*1[45]\d\d|core\s*(ultra\s*5|i5)|ryzen\s*5)/.test(cpuText)) {
+      return 18;
+    }
+    if (/(snapdragon\s*[46]\d\d|helio\s*g\d+|dimensity\s*[67]\d{3}|core\s*i3|ryzen\s*3|celeron|pentium)/.test(cpuText)) {
+      return 8;
+    }
+    return 12;
+  };
+
   // Collect unique spec keys for active items
   const allSpecKeys = useMemo(() => {
     return Array.from(
@@ -333,16 +410,20 @@ export const ComparePage: React.FC = () => {
 
   const isSpecDifferent = (key: string) => {
     if (activeItems.length <= 1) return false;
-    const firstVal = String(activeItems[0]?.product.specs?.[key] ?? '').trim().toLowerCase();
+    const firstVal = formatSpecValue(key, activeItems[0]?.product.specs?.[key], activeCategory)
+      .trim()
+      .toLowerCase();
     return activeItems.some(
-      (item) => String(item.product.specs?.[key] ?? '').trim().toLowerCase() !== firstVal
+      (item) =>
+        formatSpecValue(key, item.product.specs?.[key], activeCategory).trim().toLowerCase() !==
+        firstVal
     );
   };
 
   const visibleSpecKeys = useMemo(() => {
     if (!showOnlyDifferences) return allSpecKeys;
     return allSpecKeys.filter(isSpecDifferent);
-  }, [allSpecKeys, showOnlyDifferences, activeItems]);
+  }, [allSpecKeys, showOnlyDifferences, activeItems, activeCategory]);
 
   const minPrice = useMemo(() => {
     if (activeItems.length === 0) return 0;
@@ -371,84 +452,97 @@ export const ComparePage: React.FC = () => {
 
       let score = 50;
 
-      // Base price score
       const priceRatio = minPrice / (p.price || 1);
-      const rating = p.avgRating || 4.5;
+      const hasReviews = (p.reviewCount || 0) > 0 && p.avgRating != null;
+      const effectiveRating = hasReviews ? Number(p.avgRating) : 3.8;
+      const ramGb =
+        parseFirstNumber(specs.ram) ||
+        (nameStr.includes('32gb') ? 32 : nameStr.includes('16gb') ? 16 : nameStr.includes('12gb') ? 12 : nameStr.includes('8gb') ? 8 : 0);
+      const storageGb = parseStorageGb(specs.storage || specs.ssd || specs.rom);
+      const batteryVal = parseFirstNumber(specs.battery || specs.pin);
+      const chargingW = parseFirstNumber(specs.charging || specs.fast_charging);
+      const screenHz = parseFirstNumber(specs.refresh_rate || specs.screen || specs.display);
+      const weightKg = parseWeightKg(specs.weight);
+      const chipScore = getChipTierScore(specs, nameStr);
+      const cameraStr = `${specs.rear_camera || ''} ${specs.camera || ''}`.toLowerCase();
+      const cameraMp = parseFirstNumber(specs.rear_camera || specs.camera);
 
       // Context-aware scoring weights based on user intent
       if (selectedIntent === 'developer_it') {
-        // High RAM & CPU priority
-        if (specsStr.includes('32gb') || nameStr.includes('32gb')) score += 35;
-        else if (specsStr.includes('16gb') || nameStr.includes('16gb')) score += 25;
-        else if (specsStr.includes('8gb')) score -= 15;
+        if (ramGb >= 32) score += 35;
+        else if (ramGb >= 16) score += 25;
+        else if (ramGb > 0 && ramGb <= 8) score -= 12;
 
-        if (specsStr.includes('i7') || specsStr.includes('ultra 7') || specsStr.includes('ryzen 7')) score += 20;
-        else if (specsStr.includes('i5') || specsStr.includes('ultra 5') || specsStr.includes('ryzen 5')) score += 12;
-
-        if (specsStr.includes('1tb')) score += 15;
-        else if (specsStr.includes('512gb')) score += 10;
-
-        score += priceRatio * 10; // lower price weight
-        score += (rating / 5) * 10;
-      } else if (selectedIntent === 'student_office' || selectedIntent === 'budget_daily') {
-        // Maximum budget / savings priority
-        score += priceRatio * 45;
-        score += (rating / 5) * 20;
-
-        const weightMatch = specsStr.match(/(\d+\.?\d*)\s*(kg|g)/);
-        if (weightMatch && weightMatch[2] === 'kg' && parseFloat(weightMatch[1]) <= 1.5) score += 15;
-        if (specsStr.includes('512gb')) score += 10;
-      } else if (selectedIntent === 'designer_creator') {
-        // Display & GPU priority
-        if (specsStr.includes('oled') || specsStr.includes('amoled') || specsStr.includes('retina')) score += 35;
-        if (specsStr.includes('100% srgb') || specsStr.includes('dci-p3')) score += 20;
-        if (specsStr.includes('rtx') || specsStr.includes('gtx') || specsStr.includes('geforce')) score += 25;
-        if (specsStr.includes('16gb') || specsStr.includes('32gb')) score += 15;
+        score += chipScore * 0.75;
+        if (storageGb >= 1000) score += 15;
+        else if (storageGb >= 512) score += 10;
 
         score += priceRatio * 10;
-        score += (rating / 5) * 10;
-      } else if (selectedIntent === 'business_mobility') {
-        // Portability & Battery priority
-        const weightMatch = specsStr.match(/(\d+\.?\d*)\s*(kg|g)/);
-        if (weightMatch && weightMatch[2] === 'kg') {
-          const w = parseFloat(weightMatch[1]);
-          if (w <= 1.3) score += 35;
-          else if (w <= 1.5) score += 20;
-        }
-        if (specsStr.includes('wh') || specsStr.includes('pin')) score += 15;
-        if (p.brand === 'Apple' || p.brand === 'Lenovo' || p.brand === 'HP') score += 10;
+        score += (effectiveRating / 5) * 10;
+      } else if (selectedIntent === 'student_office' || selectedIntent === 'budget_daily') {
+        score += priceRatio * 42;
+        score += (effectiveRating / 5) * 16;
+        if (weightKg <= 1.5 || (activeCategory === 'phone' && weightKg <= 0.21)) score += 12;
+        if (storageGb >= 512) score += 10;
+        else if (storageGb >= 256) score += 6;
+        score += chipScore * 0.25;
+      } else if (selectedIntent === 'designer_creator') {
+        if (/oled|amoled|retina|ltpo|mini-led/.test(specsStr)) score += 28;
+        if (/100%\s*srgb|dci-p3|pantone|oled/.test(specsStr)) score += 16;
+        if (/rtx|gtx|geforce|radeon|apple\s*m[234]\s*(pro|max)?/.test(specsStr + ' ' + nameStr)) score += 24;
+        if (ramGb >= 16) score += 15;
 
+        score += priceRatio * 10;
+        score += (effectiveRating / 5) * 10;
+      } else if (selectedIntent === 'business_mobility') {
+        if (weightKg <= 1.3) score += 32;
+        else if (weightKg <= 1.5) score += 20;
+        if (batteryVal >= 55) score += 15;
+        if (/apple|lenovo|hp|lg|asus/.test(p.brand.toLowerCase())) score += 8;
+
+        score += chipScore * 0.35;
         score += priceRatio * 15;
-        score += (rating / 5) * 15;
+        score += (effectiveRating / 5) * 12;
       } else if (selectedIntent === 'camera_photo') {
-        // Phone Camera priority
-        if (specsStr.includes('200 mp') || specsStr.includes('108 mp') || specsStr.includes('50 mp')) score += 35;
-        if (specsStr.includes('ois') || specsStr.includes('chống rung')) score += 20;
-        if (specsStr.includes('4k') || specsStr.includes('8k')) score += 15;
-        score += priceRatio * 15;
-        score += (rating / 5) * 15;
+        if (cameraMp >= 200) score += 22;
+        else if (cameraMp >= 48) score += 16;
+        else if (cameraMp >= 12) score += 10;
+
+        if (/ois|chống rung|tele|periscope|zeiss|leica|pro|ultra/.test(cameraStr + ' ' + nameStr)) score += 18;
+        if (/4k|8k|dolby|prores|log/.test(cameraStr + ' ' + specsStr)) score += 10;
+        score += chipScore * 0.65;
+        score += priceRatio * 10;
+        score += (effectiveRating / 5) * 14;
       } else if (selectedIntent === 'gaming_perf') {
-        // Phone Gaming priority
-        if (specsStr.includes('144hz') || specsStr.includes('165hz') || specsStr.includes('120hz')) score += 25;
-        if (specsStr.includes('snapdragon 8') || specsStr.includes('dimensity 9') || specsStr.includes('bionic')) score += 35;
-        if (specsStr.includes('12gb') || specsStr.includes('16gb')) score += 15;
-        score += priceRatio * 15;
-        score += (rating / 5) * 10;
+        if (screenHz >= 144) score += 22;
+        else if (screenHz >= 120) score += 16;
+        score += chipScore * 0.95;
+        if (ramGb >= 12) score += 15;
+        else if (ramGb >= 8) score += 8;
+        score += priceRatio * 12;
+        score += (effectiveRating / 5) * 10;
       } else if (selectedIntent === 'battery_durability') {
-        // Phone Battery priority
-        if (specsStr.includes('6000 mah') || specsStr.includes('5000 mah')) score += 30;
-        if (specsStr.includes('67w') || specsStr.includes('120w') || specsStr.includes('68w')) score += 20;
-        if (specsStr.includes('ip68') || specsStr.includes('ip65')) score += 20;
-        score += priceRatio * 15;
-        score += (rating / 5) * 15;
+        if (batteryVal >= 6000) score += 30;
+        else if (batteryVal >= 5000) score += 24;
+        else if (batteryVal >= 4500) score += 18;
+        else if (batteryVal >= 4000) score += 12;
+
+        if (chargingW >= 80) score += 20;
+        else if (chargingW >= 45) score += 14;
+        else if (chargingW >= 25) score += 8;
+
+        if (/ip6[789]/.test(specsStr)) score += 18;
+        else if (/ip6[45]/.test(specsStr)) score += 12;
+        score += priceRatio * 14;
+        score += (effectiveRating / 5) * 12;
       } else {
-        // Default Balanced
-        score += priceRatio * 25;
-        score += (rating / 5) * 15;
-        if (specsStr.includes('16gb') || specsStr.includes('32gb')) score += 8;
-        if (specsStr.includes('1tb')) score += 10;
-        else if (specsStr.includes('512gb')) score += 6;
-        if (specsStr.includes('oled') || specsStr.includes('amoled')) score += 8;
+        score += priceRatio * 24;
+        score += (effectiveRating / 5) * 14;
+        score += chipScore * 0.45;
+        if (ramGb >= 16) score += 10;
+        else if (ramGb >= 12) score += 7;
+        if (storageGb >= 512) score += 8;
+        if (/oled|amoled|retina|ltpo/.test(specsStr)) score += 8;
       }
 
       return { item, score };
@@ -457,45 +551,54 @@ export const ComparePage: React.FC = () => {
     scores.sort((a, b) => b.score - a.score);
     const topScorer = scores[0];
 
-    // Build context-specific trade-off summary
     const sortedByPrice = [...activeItems].sort((a, b) => a.product.price - b.product.price);
     const cheapest = sortedByPrice[0];
     const mostExpensive = sortedByPrice[sortedByPrice.length - 1];
     const priceDiff = mostExpensive.product.price - cheapest.product.price;
+    const winnerRatingText = formatRatingDisplay(
+      topScorer.item.product.avgRating,
+      topScorer.item.product.reviewCount
+    );
 
     let tradeOff = '';
     let winnerReason = '';
 
     if (selectedIntent === 'developer_it') {
-      winnerReason = `${topScorer.item.product.name} là lựa chọn số 1 cho Lập trình viên & IT nhờ cấu hình RAM và vi xử lý vượt trội, hạn chế tối đa nghẽn bộ nhớ khi chạy Docker/IDE.`;
+      winnerReason = `${topScorer.item.product.name} là lựa chọn số 1 cho Lập trình viên & IT nhờ sự kết hợp tối ưu giữa RAM (${formatSpecValue('ram', topScorer.item.product.specs?.ram, activeCategory)}) và vi xử lý (${formatSpecValue('cpu', topScorer.item.product.specs?.cpu || topScorer.item.product.specs?.chipset, activeCategory)}).`;
       tradeOff =
         priceDiff > 0
-          ? `Mức chênh lệch ${formatPrice(priceDiff)} là khoản đầu tư hoàn toàn xứng đáng cho công việc lập trình: đổi lấy dung lượng RAM lớn hơn và chip xử lý đa nhiệm khỏe hơn, tiết kiệm thời gian chờ biên dịch code mỗi ngày.`
-          : `Các máy có mức giá tương đương nhau, nhưng ${topScorer.item.product.name} dẫn đầu về sự tối ưu cho môi trường phát triển phần mềm.`;
+          ? `Mức chênh lệch ${formatPrice(priceDiff)} giữa ${cheapest.product.name} và ${mostExpensive.product.name} đổi lấy dung lượng bộ nhớ và hiệu năng biên dịch code lâu dài hơn.`
+          : `Các máy có mức giá tương đương nhau, nhưng ${topScorer.item.product.name} dẫn đầu về cấu hình cho môi trường phát triển phần mềm.`;
     } else if (selectedIntent === 'student_office' || selectedIntent === 'budget_daily') {
-      winnerReason = `${topScorer.item.product.name} tối ưu chi phí tuyệt đối cho Học tập & Văn phòng, đáp ứng mượt mà nhu cầu soạn thảo, học tập online với mức giá tiết kiệm nhất.`;
-      tradeOff = `Lựa chọn ${cheapest.product.name} giúp bạn giữ lại được ${formatPrice(priceDiff)} ngân sách để chi tiêu cho các mục đích khác, trong khi hiệu năng văn phòng hoàn toàn đáp ứng trọn vẹn.`;
-    } else if (selectedIntent === 'designer_creator') {
-      winnerReason = `${topScorer.item.product.name} dẫn đầu cho tác vụ Đồ họa & Sáng tạo nhờ màn hình hiển thị xuất sắc, độ chuẩn màu cao và năng lực xử lý hình ảnh ổn định.`;
-      tradeOff = `Đối với công việc sáng tạo hình ảnh/video, chất lượng tấm nền màn hình và độ chuẩn màu quan trọng hơn vài triệu đồng chênh lệch ban đầu.`;
-    } else if (selectedIntent === 'business_mobility') {
-      winnerReason = `${topScorer.item.product.name} tối ưu nhất cho người hay di chuyển nhờ trọng lượng mỏng nhẹ, pin làm việc bền bỉ và độ hoàn thiện cao cấp.`;
-      tradeOff = `Sự gọn nhẹ và tính cơ động linh hoạt mang lại trải nghiệm làm việc thoải mái khi công tác, cà phê hay di chuyển liên tục.`;
-    } else if (selectedIntent === 'camera_photo') {
-      winnerReason = `${topScorer.item.product.name} là lựa chọn xuất sắc cho nhu cầu quay chụp nhờ cụm camera sắc nét, chống rung và khả năng xử lý thuật toán hình ảnh tốt.`;
-      tradeOff = `Chất lượng camera vượt trội giúp bạn có được những bức ảnh và video sắc nét, hạn chế rung nhòe trong mọi điều kiện ánh sáng.`;
-    } else {
-      winnerReason = `Sản phẩm dẫn đầu với sự cân đối xuất sắc giữa chi phí (${formatPrice(topScorer.item.product.price)}), thông số kỹ thuật và độ hài lòng của cộng đồng (${topScorer.item.product.avgRating?.toFixed(1) || '5.0'}★).`;
+      winnerReason = `${topScorer.item.product.name} tối ưu chi phí (${formatPrice(topScorer.item.product.price)}) cho Học tập, Văn phòng & Dùng hàng ngày với hiệu năng ổn định.`;
       tradeOff =
         priceDiff > 0
-          ? `Mức chênh lệch ngân sách giữa các tùy chọn là ${formatPrice(priceDiff)}. Nếu chọn ${cheapest.product.name}, bạn tiết kiệm được chi phí ban đầu; chi thêm cho ${mostExpensive.product.name} sẽ giúp bạn có phần cứng dồi dào hơn và vòng đời sử dụng lâu dài hơn.`
-          : `Các sản phẩm có mức giá tương đương nhau. Điểm quyết định nằm ở sự khác biệt về cấu hình cụ thể và đánh giá thực tế từ người dùng.`;
+          ? `Chọn máy tiết kiệm hơn (${cheapest.product.name}) giúp giữ lại tới ${formatPrice(priceDiff)} ngân sách, trong khi tác vụ cơ bản vẫn mượt mà.`
+          : `Mức giá gần như tương đồng, ${topScorer.item.product.name} nổi bật hơn về tỷ lệ hiệu năng/giá.`;
+    } else if (selectedIntent === 'designer_creator') {
+      winnerReason = `${topScorer.item.product.name} dẫn đầu cho tác vụ Đồ họa & Sáng tạo nhờ chất lượng màn hình và năng lực xử lý hình ảnh vượt trội.`;
+      tradeOff = `Đối với công việc sáng tạo hình ảnh/video, chất lượng tấm nền màn hình và GPU/NPU quan trọng hơn khoản chênh lệch chi phí ban đầu.`;
+    } else if (selectedIntent === 'business_mobility') {
+      winnerReason = `${topScorer.item.product.name} tối ưu cho người hay di chuyển nhờ trọng lượng gọn nhẹ (${formatSpecValue('weight', topScorer.item.product.specs?.weight, activeCategory)}), pin bền bỉ và hoàn thiện cao cấp.`;
+      tradeOff = `Sự gọn nhẹ và tính cơ động linh hoạt mang lại trải nghiệm làm việc thoải mái khi công tác hay di chuyển liên tục.`;
+    } else if (selectedIntent === 'camera_photo') {
+      winnerReason = `${topScorer.item.product.name} là lựa chọn nổi bật cho nhu cầu quay chụp nhờ cảm biến camera (${formatSpecValue('rear_camera', topScorer.item.product.specs?.rear_camera || topScorer.item.product.specs?.camera, activeCategory)}) kết hợp bộ xử lý ảnh mạnh mẽ.`;
+      tradeOff = `Thuật toán xử lý ISP trên chipset cao cấp và ống kính chống rung giúp ảnh đêm, chân dung và video sắc nét vượt trội so với thông số megapixel thuần túy.`;
+    } else {
+      const ratingSnippet = winnerRatingText.hasRating
+        ? ` và đánh giá cộng đồng (${winnerRatingText.text}★)`
+        : '';
+      winnerReason = `${topScorer.item.product.name} dẫn đầu nhờ sự cân đối giữa mức giá ${formatPrice(topScorer.item.product.price)}, thông số phần cứng thực tế${ratingSnippet}.`;
+      tradeOff =
+        priceDiff > 0
+          ? `Mức chênh lệch ngân sách giữa các tùy chọn là ${formatPrice(priceDiff)}. Nếu chọn ${cheapest.product.name}, bạn tiết kiệm được chi phí ban đầu; chi thêm cho ${mostExpensive.product.name} sẽ giúp bạn có phần cứng dồi dào hơn.`
+          : `Các sản phẩm có mức giá tương đương nhau. Điểm quyết định nằm ở sự khác biệt về thông số phần cứng và đánh giá thực tế.`;
     }
 
-    // Build Recommendations
+    // Build Recommendations with real product specs
     const recommendations: ProductRecommendation[] = activeItems.map((item) => {
       const p = item.product;
-      const specsStr = JSON.stringify(p.specs || {}).toLowerCase();
+      const specs = p.specs || {};
       const isCheapest = p.price === minPrice;
       const isWinner = p.id === topScorer.item.product.id;
 
@@ -507,29 +610,41 @@ export const ComparePage: React.FC = () => {
       if (isWinner) {
         badge = `Top 1 cho ${currentIntentObj.label}`;
         badgeColor = 'bg-amber-100 text-amber-900 border-amber-400';
-        idealFor = `Lý tưởng nhất cho nhu cầu ${currentIntentObj.label.toLowerCase()} của bạn theo phân tích thuật toán.`;
+        idealFor = `Lý tưởng nhất cho nhu cầu ${currentIntentObj.label.toLowerCase()} của bạn dựa trên đối chiếu thông số thực tế.`;
       } else if (isCheapest) {
         badge = 'Tối ưu ngân sách (Best Budget)';
         badgeColor = 'bg-emerald-100 text-emerald-800 border-emerald-400';
-        idealFor = 'Người dùng ưu tiên tối đa việc tiết kiệm chi phí ban đầu.';
-        highlights.push(`Mức giá mềm nhất trong nhóm so sánh (${formatPrice(p.price)})`);
+        idealFor = 'Người dùng ưu tiên tiết kiệm chi phí đầu tư ban đầu.';
+        highlights.push(`Mức giá mềm nhất nhóm so sánh (${formatPrice(p.price)})`);
       } else {
-        badge = 'Phương án dự phòng';
+        badge = 'Phương án thay thế';
         badgeColor = 'bg-stone-100 text-stone-800 border-stone-300';
-        idealFor = 'Người dùng có cảm tình với thương hiệu hoặc kiểu dáng riêng của máy này.';
+        idealFor = `Phù hợp nếu bạn ưa thích hệ sinh thái hoặc thiết kế của ${p.brand}.`;
       }
 
-      if (specsStr.includes('oled') || specsStr.includes('amoled')) {
-        highlights.push('Màn hình OLED màu sắc sống động, độ tương phản cao');
+      const cpuVal = formatSpecValue('cpu', specs.cpu || specs.chipset, activeCategory);
+      const ramVal = formatSpecValue('ram', specs.ram, activeCategory);
+      const storageVal = formatSpecValue('storage', specs.storage || specs.ssd || specs.rom, activeCategory);
+      const screenVal = formatSpecValue('screen', specs.screen || specs.display, activeCategory);
+      const batterySpecVal = formatSpecValue('battery', specs.battery || specs.pin, activeCategory);
+
+      if (cpuVal && cpuVal !== '—') {
+        highlights.push(`Vi xử lý: ${cpuVal}`);
       }
-      if (specsStr.includes('16gb') || specsStr.includes('32gb')) {
-        highlights.push('RAM dồi dào (16GB+), đa nhiệm mượt không giật lag');
+      if (ramVal && ramVal !== '—' && storageVal && storageVal !== '—') {
+        highlights.push(`Bộ nhớ: RAM ${ramVal} • Lưu trữ ${storageVal}`);
+      } else if (ramVal && ramVal !== '—') {
+        highlights.push(`RAM: ${ramVal}`);
       }
-      if (specsStr.includes('1tb')) {
-        highlights.push('Ổ cứng 1TB rộng rãi, lưu dữ liệu thoải mái');
+      if (screenVal && screenVal !== '—') {
+        highlights.push(`Màn hình: ${screenVal}`);
+      } else if (batterySpecVal && batterySpecVal !== '—') {
+        highlights.push(`Pin: ${batterySpecVal}`);
       }
-      if (p.avgRating && p.avgRating >= 4.7 && (p.reviewCount || 0) > 0) {
-        highlights.push(`Đánh giá thực tế rất cao (${p.avgRating.toFixed(1)}/5★ từ cộng đồng)`);
+
+      const itemRating = formatRatingDisplay(p.avgRating, p.reviewCount);
+      if (itemRating.hasRating && Number(p.avgRating) >= 4.5) {
+        highlights.push(`Đánh giá cộng đồng cao (${itemRating.text}/5★ từ ${p.reviewCount} lượt)`);
       }
 
       if (highlights.length === 0) {
@@ -542,7 +657,7 @@ export const ComparePage: React.FC = () => {
         badge,
         badgeColor,
         idealFor,
-        highlights,
+        highlights: highlights.slice(0, 4),
       };
     });
 
@@ -554,7 +669,7 @@ export const ComparePage: React.FC = () => {
       intentLabel: currentIntentObj.label,
       recommendations,
     };
-  }, [activeItems, selectedIntent, minPrice, maxRating, currentIntentObj]);
+  }, [activeItems, selectedIntent, minPrice, currentIntentObj, activeCategory]);
 
   if (!user) {
     return (
@@ -1020,7 +1135,7 @@ export const ComparePage: React.FC = () => {
               <table className="w-full text-left text-xs border-collapse">
                 <thead>
                   <tr className="bg-warm-bg border-b-2 border-warm-text">
-                    <th className="p-4 w-48 font-black uppercase text-[11px] text-warm-muted align-middle">
+                    <th className="p-3 sm:p-4 w-36 sm:w-48 font-black uppercase text-[11px] text-warm-muted align-middle">
                       <div>
                         <span>Tiêu chí đối chiếu</span>
                         {showOnlyDifferences && (
@@ -1034,9 +1149,10 @@ export const ComparePage: React.FC = () => {
                       const isCheapest = item.product.price === minPrice;
                       const isTopRated = (item.product.avgRating || 0) === maxRating;
                       const isWinner = item.product.id === verdict?.winnerId;
+                      const itemRatingDisplay = formatRatingDisplay(item.product.avgRating, item.product.reviewCount);
 
                       return (
-                        <th key={item.product.id} className="p-4 min-w-[280px] align-top bg-warm-surface">
+                        <th key={item.product.id} className="p-3 sm:p-4 min-w-[200px] sm:min-w-[260px] align-top bg-warm-surface">
                           <div className="space-y-3">
                             {/* Product Image Thumbnail */}
                             <div className="w-full h-36 bg-warm-bg border-2 border-warm-text rounded-xl overflow-hidden relative group flex items-center justify-center shadow-brutal-xs">
@@ -1065,6 +1181,7 @@ export const ComparePage: React.FC = () => {
                                 onClick={() => handleRemove(item.product.id)}
                                 className="absolute top-2 right-2 w-6 h-6 rounded-lg bg-warm-surface/90 hover:bg-rose-100 text-rose-700 font-black text-xs border border-warm-text shadow-brutal-xs flex items-center justify-center cursor-pointer"
                                 title="Xóa sản phẩm này"
+                                aria-label={`Xóa ${item.product.name} khỏi danh sách so sánh`}
                               >
                                 ✕
                               </button>
@@ -1099,12 +1216,12 @@ export const ComparePage: React.FC = () => {
                               </div>
 
                               <div className="flex items-center gap-1 text-xs">
-                                <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-500" />
-                                <span className="font-bold">
-                                  {item.product.avgRating ? item.product.avgRating.toFixed(1) : '5.0'}
+                                <Star className={`w-3.5 h-3.5 ${itemRatingDisplay.hasRating ? 'text-amber-500 fill-amber-500' : 'text-stone-300'}`} />
+                                <span className={`font-bold ${itemRatingDisplay.hasRating ? 'text-warm-text' : 'text-warm-muted'}`}>
+                                  {itemRatingDisplay.text}
                                 </span>
                                 <span className="text-[10px] text-warm-muted">
-                                  ({item.product.reviewCount} đánh giá)
+                                  ({item.product.reviewCount ?? 0} đánh giá)
                                 </span>
                               </div>
 
@@ -1125,42 +1242,46 @@ export const ComparePage: React.FC = () => {
 
                 <tbody className="divide-y-2 divide-warm-border-subtle font-medium">
                   {/* AI Review Summary Pros */}
+                  {activeItems.some((item) => Boolean(item.summary?.pros?.trim())) && (
                   <tr className="bg-emerald-50/50">
-                    <td className="p-4 font-black text-emerald-900 flex items-center gap-1.5">
+                    <td className="p-3 sm:p-4 font-black text-emerald-900 flex items-center gap-1.5">
                       <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
                       <span>Ưu điểm AI tóm tắt</span>
                     </td>
                     {activeItems.map((item) => (
-                      <td key={item.product.id} className="p-4 align-top text-xs text-warm-text leading-relaxed">
+                      <td key={item.product.id} className="p-3 sm:p-4 align-top text-xs text-warm-text leading-relaxed">
                         {item.summary?.pros ? (
                           <div className="whitespace-pre-line text-emerald-950 font-semibold bg-emerald-100/60 p-2.5 rounded-lg border border-emerald-300">
                             {item.summary.pros}
                           </div>
                         ) : (
-                          <span className="text-warm-muted italic">Đang tổng hợp đánh giá người dùng...</span>
+                          <span className="text-warm-muted italic">Chưa có đủ đánh giá để tóm tắt.</span>
                         )}
                       </td>
                     ))}
                   </tr>
+                  )}
 
                   {/* AI Review Summary Cons */}
+                  {activeItems.some((item) => Boolean(item.summary?.cons?.trim())) && (
                   <tr className="bg-rose-50/50">
-                    <td className="p-4 font-black text-rose-900 flex items-center gap-1.5">
+                    <td className="p-3 sm:p-4 font-black text-rose-900 flex items-center gap-1.5">
                       <XCircle className="w-4 h-4 text-rose-700 shrink-0" />
                       <span>Nhược điểm AI tóm tắt</span>
                     </td>
                     {activeItems.map((item) => (
-                      <td key={item.product.id} className="p-4 align-top text-xs text-warm-text leading-relaxed">
+                      <td key={item.product.id} className="p-3 sm:p-4 align-top text-xs text-warm-text leading-relaxed">
                         {item.summary?.cons ? (
                           <div className="whitespace-pre-line text-rose-950 font-semibold bg-rose-100/60 p-2.5 rounded-lg border border-rose-300">
                             {item.summary.cons}
                           </div>
                         ) : (
-                          <span className="text-warm-muted italic">Chưa ghi nhận điểm trừ đáng kể.</span>
+                          <span className="text-warm-muted italic">Chưa có đủ đánh giá để tóm tắt.</span>
                         )}
                       </td>
                     ))}
                   </tr>
+                  )}
 
                   {/* Specs Rows */}
                   {visibleSpecKeys.length === 0 ? (
@@ -1179,23 +1300,24 @@ export const ComparePage: React.FC = () => {
                             isDiff ? 'bg-amber-50/20 hover:bg-amber-50/40' : 'hover:bg-warm-bg/60'
                           }`}
                         >
-                          <td className="p-4 font-mono font-bold text-xs text-warm-muted uppercase">
+                          <td className="p-3 sm:p-4 font-bold text-xs text-warm-muted">
                             <div className="flex items-center gap-1.5">
-                              {isDiff && <span className="w-1.5 h-1.5 rounded-full bg-amber-500" title="Thông số khác nhau" />}
-                              <span>{key}</span>
+                              {isDiff && <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" title="Thông số khác nhau" />}
+                              <span>{formatSpecLabel(key)}</span>
                             </div>
                           </td>
                           {activeItems.map((item) => {
                             const val = item.product.specs?.[key];
+                            const formattedVal = formatSpecValue(key, val, activeCategory);
                             return (
                               <td
                                 key={item.product.id}
-                                className={`p-4 font-bold text-xs ${
+                                className={`p-3 sm:p-4 font-bold text-xs ${
                                   isDiff ? 'text-warm-text font-black' : 'text-warm-muted'
                                 }`}
                               >
-                                {val !== undefined && val !== null && String(val).trim() !== '' ? (
-                                  String(val)
+                                {formattedVal !== '—' ? (
+                                  formattedVal
                                 ) : (
                                   <span className="text-warm-muted font-normal">-</span>
                                 )}

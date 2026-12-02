@@ -6,11 +6,13 @@ import type { SearchResponse, RankedProduct, CategoryFacetDTO, FacetOptionDTO } 
 import {
   addSearchHistory,
   getAuthUser,
+  getAuthToken,
   toggleCompareId,
   getCompareIds,
   clearCompare,
   detectProductCategory,
 } from '../utils/storage';
+import { formatSpecLabel, formatSpecValue, formatTargetLabel } from '../utils/specFormatter';
 import {
   Sparkles,
   Search,
@@ -65,10 +67,21 @@ export const testFacetOptionMatch = (
   if (opt.queryPattern) {
     try {
       const reg = new RegExp(opt.queryPattern, 'i');
-      const cpuStr = ((specs.cpu || specs.chipset || '') + ' ' + pName).toLowerCase();
-      const specsStr = (JSON.stringify(specs) + ' ' + pName).toLowerCase();
-      if (reg.test(cpuStr) || reg.test(specsStr)) {
-        return true;
+      const isChipFilter =
+        opt.specKey === 'cpu' ||
+        opt.specKey === 'chipset' ||
+        /^(apple_a|apple_m|snapdragon|dimensity|exynos|intel_|amd_)/.test(opt.id || '');
+      const cpuOnly = String(specs.cpu || specs.chipset || '').trim();
+      if (isChipFilter && cpuOnly) {
+        if (reg.test(cpuOnly.toLowerCase())) {
+          return true;
+        }
+      } else {
+        const cpuStr = (cpuOnly + ' ' + pName).toLowerCase();
+        const specsStr = (JSON.stringify(specs) + ' ' + pName).toLowerCase();
+        if (reg.test(cpuStr) || reg.test(specsStr)) {
+          return true;
+        }
       }
     } catch {
       // bỏ qua nếu pattern không hợp lệ
@@ -121,7 +134,7 @@ export const getDefaultFacets = (categoryCode: string): CategoryFacetDTO[] => {
         groupLabel: 'Thế hệ Chip xử lý',
         filterType: 'multiselect',
         options: [
-          { id: 'apple_a', label: 'Apple A-Series Bionic', queryPattern: 'apple|bionic|a15|a16|a17|a18' },
+          { id: 'apple_a', label: 'Apple A-Series Bionic', queryPattern: 'apple\\s*a\\d+|bionic|\\ba1[5-9]\\s*(?:pro|bionic)\\b' },
           { id: 'snapdragon', label: 'Snapdragon (Qualcomm)', queryPattern: 'snapdragon|qualcomm|8 gen|7 gen|778|695|870|888' },
           { id: 'dimensity', label: 'MediaTek Dimensity / Helio', queryPattern: 'dimensity|helio|mediatek|mtk' },
           { id: 'exynos', label: 'Samsung Exynos', queryPattern: 'exynos' },
@@ -174,7 +187,7 @@ export const getDefaultFacets = (categoryCode: string): CategoryFacetDTO[] => {
         { id: 'intel_core_i5', label: 'Intel Core i5 / Core 5', queryPattern: 'i5|core 5|13420|13450|13500|12450|12500|1334u' },
         { id: 'intel_core_i3', label: 'Intel Core i3 / Core 3', queryPattern: 'i3|core 3|1215u|1315u' },
         { id: 'amd_ryzen', label: 'AMD Ryzen (5 / 7 / 8000 Series)', queryPattern: 'ryzen|amd|7535|7735|7840|8845' },
-        { id: 'apple_m', label: 'Apple Silicon (M1 / M2 / M3 / M4)', queryPattern: 'apple|m1|m2|m3|m4' },
+        { id: 'apple_m', label: 'Apple Silicon (M1 / M2 / M3 / M4)', queryPattern: 'apple\\s*m\\d|\\bm[1-5]\\s*(?:pro|max|ultra)?\\b' },
         { id: 'snapdragon', label: 'Snapdragon X Elite / Plus', queryPattern: 'snapdragon|x elite|x plus' },
       ],
     },
@@ -209,7 +222,7 @@ export const SearchResultsPage: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const queryParam = searchParams.get('q') || '';
-  const user = getAuthUser();
+  const [user, setUser] = useState(getAuthUser());
 
   const [queryInput, setQueryInput] = useState(queryParam);
   const [loading, setLoading] = useState(false);
@@ -243,6 +256,9 @@ export const SearchResultsPage: React.FC = () => {
   const [editRam, setEditRam] = useState<string>('');
   const [editTarget, setEditTarget] = useState<string>('');
   const [editScreenHz, setEditScreenHz] = useState<string>('');
+  const [editBattery, setEditBattery] = useState<string>('');
+  const [editCamera, setEditCamera] = useState<string>('');
+  const [editWeight, setEditWeight] = useState<string>('');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   // Deduplication guard against React 18 StrictMode duplicate invocations
@@ -252,11 +268,15 @@ export const SearchResultsPage: React.FC = () => {
     const handleCompareUpdate = () => {
       setCompareIds(getCompareIds());
     };
+    const handleAuthUpdate = () => {
+      setUser(getAuthUser());
+      setCompareIds(getCompareIds());
+    };
     window.addEventListener('compare-updated', handleCompareUpdate);
-    window.addEventListener('auth-updated', handleCompareUpdate);
+    window.addEventListener('auth-updated', handleAuthUpdate);
     return () => {
       window.removeEventListener('compare-updated', handleCompareUpdate);
-      window.removeEventListener('auth-updated', handleCompareUpdate);
+      window.removeEventListener('auth-updated', handleAuthUpdate);
     };
   }, []);
 
@@ -281,6 +301,9 @@ export const SearchResultsPage: React.FC = () => {
         setEditRam(data.extractedCriteria.requiredSpecs?.ram || '');
         setEditTarget(data.extractedCriteria.target || '');
         setEditScreenHz(data.extractedCriteria.requiredSpecs?.refresh_rate || '');
+        setEditBattery(data.extractedCriteria.requiredSpecs?.battery || '');
+        setEditCamera(data.extractedCriteria.requiredSpecs?.camera || data.extractedCriteria.requiredSpecs?.rear_camera || '');
+        setEditWeight(data.extractedCriteria.requiredSpecs?.weight || '');
       }
 
       // Add to search history
@@ -494,17 +517,16 @@ export const SearchResultsPage: React.FC = () => {
   const processedProducts = useMemo(() => {
     if (!result?.results || result.results.length === 0) return [];
 
-    // 1. Min / Max price across all items for normalization
-    let allMinPrice = Infinity;
-    let allMaxPrice = -Infinity;
+    // 1. Inverse price Min / Max across valid items for normalization (matching Backend RankingService)
+    let minInv = Infinity;
+    let maxInv = -Infinity;
     result.results.forEach((item) => {
-      if (item.price != null) {
-        if (item.price < allMinPrice) allMinPrice = item.price;
-        if (item.price > allMaxPrice) allMaxPrice = item.price;
+      if (item.price != null && item.price > 0) {
+        const inv = 1.0 / item.price;
+        if (inv < minInv) minInv = inv;
+        if (inv > maxInv) maxInv = inv;
       }
     });
-    if (allMinPrice === Infinity) allMinPrice = 0;
-    if (allMaxPrice === -Infinity) allMaxPrice = 50000000;
 
     // 2. Filter items by facets
     const filtered = result.results.filter((item) => {
@@ -565,50 +587,84 @@ export const SearchResultsPage: React.FC = () => {
     });
 
     // 3. Score items with SAW / MCDM
+    const computeHardwareStrength = (item: RankedProduct): number => {
+      const sp = getSpecs(item);
+      const nameStr = getProductName(item).toLowerCase();
+      const cpuStr = `${sp.cpu || sp.chipset || ''} ${nameStr}`.toLowerCase();
+      const ramMatch = String(sp.ram || nameStr).match(/(\d+)\s*gb/i);
+      const ramVal = ramMatch ? parseInt(ramMatch[1], 10) : 0;
+      const ramScore = ramVal >= 32 ? 1.0 : ramVal >= 16 ? 0.85 : ramVal >= 12 ? 0.72 : ramVal >= 8 ? 0.55 : 0.35;
+
+      const storageRaw = String(sp.storage || sp.ssd || sp.rom || nameStr).toLowerCase();
+      const tbMatch = storageRaw.match(/(\d+)\s*tb/);
+      const gbMatch = storageRaw.match(/(256|512|128|64)\s*gb/);
+      const storageScore = tbMatch ? 1.0 : gbMatch && parseInt(gbMatch[1], 10) >= 512 ? 0.85 : gbMatch && parseInt(gbMatch[1], 10) >= 256 ? 0.65 : 0.45;
+
+      let chipScore = 0.5;
+      if (/(a18\s*pro|m4|m3\s*pro|snapdragon\s*8\s*(elite|gen\s*[34])|ultra\s*9|i9|ryzen\s*9)/.test(cpuStr)) chipScore = 1.0;
+      else if (/(a18|a17|m3|m2|snapdragon\s*8|dimensity\s*9|ultra\s*7|i7|ryzen\s*7)/.test(cpuStr)) chipScore = 0.85;
+      else if (/(a16|m1|snapdragon\s*7|ultra\s*5|i5|ryzen\s*5)/.test(cpuStr)) chipScore = 0.68;
+
+      const hzMatch = String(sp.refresh_rate || sp.screen || sp.display || '').match(/(\d+)\s*hz/i);
+      const hzScore = hzMatch && parseInt(hzMatch[1], 10) >= 120 ? 0.9 : 0.55;
+
+      return 0.35 * ramScore + 0.35 * chipScore + 0.15 * storageScore + 0.15 * hzScore;
+    };
+
     const scored = filtered.map((item) => {
-      const rawSpecScore = item.specMatchScore != null ? item.specMatchScore : (item.score || 0.85);
-      const sSpec = Math.max(0.1, Math.min(1.0, rawSpecScore));
+      const backendSpecScore = Math.max(0.0, Math.min(1.0, item.specMatchScore ?? item.score ?? 0));
+      const hwStrength = computeHardwareStrength(item);
+      const sSpec = algoPreset === 'spec'
+        ? Math.max(0.0, Math.min(1.0, 0.55 * backendSpecScore + 0.45 * hwStrength))
+        : backendSpecScore;
 
-      let sPrice = 0.5;
+      let sPrice = 0.0;
       const price = item.price || 0;
-      if (allMaxPrice > allMinPrice) {
-        const rawNorm = (allMaxPrice - price) / (allMaxPrice - allMinPrice);
-        sPrice = algoPreset === 'price' ? rawNorm : (0.25 + 0.75 * rawNorm);
-        sPrice = Math.max(0.0, Math.min(1.0, sPrice));
-      } else {
-        sPrice = 1.0;
-      }
-
-      const rating = item.avgRating ? Number(item.avgRating) : 5.0;
-      const sRating = Math.max(0.0, Math.min(1.0, rating / 5.0));
-
-      let wSpec = 0.40, wPrice = 0.35, wRating = 0.25;
-      if (algoPreset === 'spec') {
-        wSpec = 0.60; wPrice = 0.20; wRating = 0.20;
-      } else if (algoPreset === 'price') {
-        wSpec = 0.20; wPrice = 0.60; wRating = 0.20;
-      } else if (algoPreset === 'review') {
-        wSpec = 0.25; wPrice = 0.25; wRating = 0.50;
-      }
-
-      const composite = (wSpec * sSpec) + (wPrice * sPrice) + (wRating * sRating);
-      const score100 = Math.min(99, Math.max(65, Math.round(composite * 100)));
-
-      let reasoning = item.reasoning;
-      if (algoPreset === 'price') {
-        if (sPrice >= 0.95 && rating < 4.2) {
-          reasoning = `Mức giá ${formatVnd(price)} tiết kiệm chi phí hàng đầu (tối ưu giá ${Math.round(sPrice * 100)}%). Xếp sau top 1 do điểm đánh giá thực tế đạt ${rating.toFixed(1)}/5 sao, thuật toán cân đối để tránh đánh đổi độ bền.`;
-        } else if (sPrice >= 0.85) {
-          reasoning = `Mức giá ${formatVnd(price)} cực kỳ mềm và tối ưu chi phí, đạt điểm tương thích giá ${Math.round(sPrice * 100)}% trong phân khúc.`;
+      if (price > 0 && Number.isFinite(minInv) && Number.isFinite(maxInv)) {
+        if (maxInv === minInv) {
+          sPrice = 1.0;
         } else {
-          reasoning = `Mức giá ${formatVnd(price)} hợp lý, đạt điểm giá ${Math.round(sPrice * 100)}% cùng độ hài lòng ${rating.toFixed(1)}/5 sao.`;
+          const inv = 1.0 / price;
+          sPrice = Math.max(0.0, Math.min(1.0, (inv - minInv) / (maxInv - minInv)));
         }
-      } else if (algoPreset === 'spec') {
-        reasoning = `Cấu hình phần cứng tối ưu hiệu năng với điểm kỹ thuật ${Math.round(sSpec * 100)}%, đáp ứng tác vụ chuyên sâu.`;
-      } else if (algoPreset === 'review') {
-        reasoning = `Đánh giá thực tế từ người dùng đạt ${rating.toFixed(1)}/5 sao, bảo đảm độ tin cậy và trải nghiệm ổn định.`;
+      }
+
+      const hasRating = item.avgRating != null;
+      const ratingNum = hasRating ? Number(item.avgRating) : null;
+      const sRating = ratingNum != null ? Math.max(0.0, Math.min(1.0, ratingNum / 5.0)) : 0.5;
+
+      let composite: number;
+      let score100: number;
+      let reasoning = item.reasoning;
+
+      if (algoPreset === 'balanced') {
+        composite = item.score != null ? Number(item.score) : 0;
+        score100 = Math.max(0, Math.min(100, Math.round(composite * 100)));
+        reasoning = reasoning || 'Đề xuất tối ưu theo điểm tổng hợp đa tiêu chí MCDM từ hệ thống.';
       } else {
-        reasoning = reasoning || 'Cân bằng xuất sắc giữa cấu hình phần cứng, tầm giá đầu tư và mức độ hài lòng của cộng đồng.';
+        let wSpec = 0.60, wPrice = 0.20, wRating = 0.20;
+        if (algoPreset === 'price') {
+          wSpec = 0.20; wPrice = 0.60; wRating = 0.20;
+        } else if (algoPreset === 'review') {
+          wSpec = 0.25; wPrice = 0.25; wRating = 0.50;
+        }
+        composite = (wSpec * sSpec) + (wPrice * sPrice) + (wRating * sRating);
+        score100 = Math.max(0, Math.min(100, Math.round(composite * 100)));
+
+        const ratingLabel = ratingNum != null ? `${ratingNum.toFixed(1)}/5 sao` : 'Chưa có đánh giá';
+        if (algoPreset === 'price') {
+          if (sPrice >= 0.95 && ratingNum != null && ratingNum < 4.2) {
+            reasoning = `Mức giá ${formatVnd(price)} tiết kiệm chi phí hàng đầu (tối ưu giá ${Math.round(sPrice * 100)}%). Điểm đánh giá thực tế đạt ${ratingLabel}, thuật toán cân đối để tránh đánh đổi độ bền.`;
+          } else if (sPrice >= 0.85) {
+            reasoning = `Mức giá ${formatVnd(price)} cực kỳ mềm và tối ưu chi phí, đạt điểm tương thích giá ${Math.round(sPrice * 100)}% trong phân khúc.`;
+          } else {
+            reasoning = `Mức giá ${formatVnd(price)} hợp lý, đạt điểm giá ${Math.round(sPrice * 100)}% cùng độ hài lòng ${ratingLabel}.`;
+          }
+        } else if (algoPreset === 'spec') {
+          reasoning = `Cấu hình phần cứng tối ưu hiệu năng với điểm kỹ thuật ${Math.round(sSpec * 100)}%, đáp ứng tác vụ chuyên sâu.`;
+        } else {
+          reasoning = `Đánh giá thực tế từ người dùng: ${ratingLabel}, bảo đảm độ tin cậy và trải nghiệm ổn định.`;
+        }
       }
 
       return {
@@ -624,7 +680,15 @@ export const SearchResultsPage: React.FC = () => {
 
     // 4. Sort
     if (sortOrder === 'score') {
-      scored.sort((a, b) => b.calculatedComposite - a.calculatedComposite);
+      if (algoPreset === 'balanced') {
+        scored.sort(
+          (a, b) =>
+            (a.rankPosition ?? Number.MAX_SAFE_INTEGER) - (b.rankPosition ?? Number.MAX_SAFE_INTEGER) ||
+            b.calculatedComposite - a.calculatedComposite
+        );
+      } else {
+        scored.sort((a, b) => b.calculatedComposite - a.calculatedComposite);
+      }
     } else if (sortOrder === 'price_asc') {
       scored.sort((a, b) => (a.price || 0) - (b.price || 0));
     } else if (sortOrder === 'price_desc') {
@@ -688,6 +752,9 @@ export const SearchResultsPage: React.FC = () => {
     }
     if (editRam) newQueryTerms.push(`RAM ${editRam}`);
     if (editScreenHz) newQueryTerms.push(editScreenHz);
+    if (editBattery) newQueryTerms.push(`pin ${editBattery}`);
+    if (category === 'phone' && editCamera) newQueryTerms.push(`camera ${editCamera}`);
+    if (category === 'laptop' && editWeight) newQueryTerms.push(`nặng ${editWeight}`);
 
     const generatedQuery = newQueryTerms.join(', ');
     setIsEditModalOpen(false);
@@ -773,7 +840,7 @@ export const SearchResultsPage: React.FC = () => {
             </div>
 
             <div className="flex items-center gap-3 text-xs">
-              {user && user.role?.toLowerCase().includes('admin') && (
+              {user && getAuthToken() && user.role?.toLowerCase().includes('admin') && (
                 <Link
                   to="/admin/llm-logs"
                   className="text-xs font-bold text-amber-700 hover:underline flex items-center gap-1"
@@ -869,7 +936,7 @@ export const SearchResultsPage: React.FC = () => {
               {result.extractedCriteria?.target && (
                 <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-purple-100 border-2 border-warm-border font-extrabold text-purple-950 shadow-brutal-xs">
                   <span className="text-warm-muted font-medium">Đối tượng:</span>
-                  <span className="capitalize">{result.extractedCriteria.target}</span>
+                  <span>{formatTargetLabel(result.extractedCriteria.target)}</span>
                 </div>
               )}
 
@@ -879,8 +946,8 @@ export const SearchResultsPage: React.FC = () => {
                     key={k}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-100 border-2 border-warm-border font-extrabold text-amber-950 shadow-brutal-xs"
                   >
-                    <span className="text-warm-muted font-medium">{k.toUpperCase()}:</span>
-                    <span>{String(v)}</span>
+                    <span className="text-warm-muted font-medium">{formatSpecLabel(k)}:</span>
+                    <span>{formatSpecValue(k, v, category)}</span>
                     <button
                       type="button"
                       onClick={() => setIsEditModalOpen(true)}
@@ -909,6 +976,7 @@ export const SearchResultsPage: React.FC = () => {
                 type="button"
                 onClick={() => {
                   setAlgoPreset('balanced');
+                  setSortOrder('score');
                   setDisplayedCount(6);
                 }}
                 className={`px-3 py-1.5 rounded-xl border-2 border-warm-border font-extrabold text-xs shadow-brutal-xs cursor-pointer transition-all ${
@@ -924,6 +992,7 @@ export const SearchResultsPage: React.FC = () => {
                 type="button"
                 onClick={() => {
                   setAlgoPreset('spec');
+                  setSortOrder('score');
                   setDisplayedCount(6);
                 }}
                 className={`px-3 py-1.5 rounded-xl border-2 border-warm-border font-extrabold text-xs shadow-brutal-xs cursor-pointer transition-all ${
@@ -939,6 +1008,7 @@ export const SearchResultsPage: React.FC = () => {
                 type="button"
                 onClick={() => {
                   setAlgoPreset('price');
+                  setSortOrder('score');
                   setDisplayedCount(6);
                 }}
                 className={`px-3 py-1.5 rounded-xl border-2 border-warm-border font-extrabold text-xs shadow-brutal-xs cursor-pointer transition-all ${
@@ -954,6 +1024,7 @@ export const SearchResultsPage: React.FC = () => {
                 type="button"
                 onClick={() => {
                   setAlgoPreset('review');
+                  setSortOrder('score');
                   setDisplayedCount(6);
                 }}
                 className={`px-3 py-1.5 rounded-xl border-2 border-warm-border font-extrabold text-xs shadow-brutal-xs cursor-pointer transition-all ${
@@ -986,7 +1057,7 @@ export const SearchResultsPage: React.FC = () => {
             )}
             {algoPreset === 'balanced' && (
               <span>
-                Được sắp xếp tự động theo thuật toán chấm điểm đa tiêu chí SAW cân bằng (40% Cấu hình + 35% Giá + 25% Đánh giá).
+                Giữ nguyên thứ tự và điểm tổng hợp MCDM từ Backend (theo trọng số ngành hàng trong CSDL / ý định AI kết hợp LLM Reranking nếu có).
               </span>
             )}
           </div>
@@ -1206,7 +1277,7 @@ export const SearchResultsPage: React.FC = () => {
           </aside>
 
           {/* Right Area: Results List & Toolbar */}
-          <main className="lg:col-span-8 space-y-5">
+          <div className="lg:col-span-8 space-y-5">
             {/* Toolbar */}
             <div className="brutal-card p-4 bg-warm-surface flex flex-wrap items-center justify-between gap-3">
               <div>
@@ -1294,6 +1365,7 @@ export const SearchResultsPage: React.FC = () => {
                             <img
                               src={product.primaryImageUrl}
                               alt={getProductName(product)}
+                              loading="lazy"
                               className="w-full h-full object-contain"
                               onError={(e) => {
                                 (e.target as any).src = 'https://images.unsplash.com/photo-1517336714731-489689fd1ca8?w=300';
@@ -1323,7 +1395,7 @@ export const SearchResultsPage: React.FC = () => {
                           <div className="flex items-center gap-3 text-xs font-bold text-warm-muted">
                             <div className="flex items-center gap-1 text-amber-600">
                               <Star className="w-3.5 h-3.5 fill-current" />
-                              <span>{product.avgRating ? Number(product.avgRating).toFixed(1) : '4.5'}</span>
+                              <span>{product.avgRating != null ? Number(product.avgRating).toFixed(1) : 'Chưa có'}</span>
                             </div>
                             <span>•</span>
                             <span>{product.reviewCount || 0} đánh giá</span>
@@ -1341,7 +1413,7 @@ export const SearchResultsPage: React.FC = () => {
                             <div className="flex flex-wrap gap-1.5 pt-1 text-[11px] font-semibold text-warm-muted">
                               {Object.entries(getSpecs(product)).slice(0, 4).map(([k, v]) => (
                                 <span key={k} className="px-2 py-0.5 rounded bg-warm-bg border border-warm-border/20">
-                                  {k.toUpperCase()}: {typeof v === 'object' ? JSON.stringify(v) : String(v)}
+                                  {formatSpecLabel(k)}: {formatSpecValue(k, v, category)}
                                 </span>
                               ))}
                             </div>
@@ -1358,9 +1430,34 @@ export const SearchResultsPage: React.FC = () => {
                         } flex flex-col justify-between shrink-0 space-y-3`}
                       >
                         <div>
-                          <div className="text-xs text-warm-muted font-bold">Giá bán tham khảo:</div>
-                          <div className="text-xl sm:text-2xl font-black text-amber-700">
-                            {formatVnd(product.price)}
+                          <div className="text-xs text-warm-muted font-bold flex flex-wrap items-center gap-1.5">
+                            <span>
+                              {(product.offerCount ?? 0) > 1
+                                ? `Giá tốt nhất (${product.offerCount} nơi bán):`
+                                : product.originalPrice && product.originalPrice > product.price
+                                ? 'Giá ưu đãi hôm nay:'
+                                : 'Giá bán tham khảo:'}
+                            </span>
+                            {product.originalPrice && product.originalPrice > product.price && (
+                              <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-300 text-[10px] font-black">
+                                -{product.discountPercent || Math.round(((product.originalPrice - product.price) / product.originalPrice) * 100)}%
+                              </span>
+                            )}
+                            {(product.offerCount ?? 0) > 1 && (
+                              <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 border border-indigo-300 text-[10px] font-black">
+                                So sánh {product.offerCount} nơi bán
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-baseline gap-2">
+                            <span className="text-xl sm:text-2xl font-black text-amber-700">
+                              {formatVnd(product.price)}
+                            </span>
+                            {product.originalPrice && product.originalPrice > product.price && (
+                              <span className="text-xs font-bold text-warm-muted line-through">
+                                {formatVnd(product.originalPrice)}
+                              </span>
+                            )}
                           </div>
 
                           {/* Score metrics box */}
@@ -1445,7 +1542,7 @@ export const SearchResultsPage: React.FC = () => {
                 ✓ Đã hiển thị toàn bộ {processedProducts.length} sản phẩm phù hợp
               </div>
             )}
-          </main>
+          </div>
         </div>
       )}
 
@@ -1460,7 +1557,7 @@ export const SearchResultsPage: React.FC = () => {
               {compareIds.length}
             </span>
             <div className="text-xs">
-              <strong className="text-warm-text block">Đã chọn {compareIds.length} / 4 sản phẩm</strong>
+              <strong className="text-warm-text block">Đã chọn {compareIds.length} sản phẩm (tối đa 3/ngành hàng)</strong>
               <span className="text-warm-muted text-[11px]">Sẵn sàng so sánh thông số đối đầu</span>
             </div>
           </div>
@@ -1489,8 +1586,8 @@ export const SearchResultsPage: React.FC = () => {
 
       {/* 6. Edit Criteria Modal */}
       {isEditModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="brutal-card p-6 bg-warm-surface w-full max-w-lg space-y-4">
+        <div className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+          <div className="brutal-card p-6 bg-warm-surface w-full max-w-lg space-y-4 my-auto">
             <div className="flex items-center justify-between pb-3 border-b-2 border-warm-border/10">
               <h3 className="text-base font-extrabold text-warm-text flex items-center gap-2">
                 <Edit3 className="w-4 h-4 text-amber-600" />
@@ -1571,6 +1668,49 @@ export const SearchResultsPage: React.FC = () => {
                 />
               </div>
 
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-warm-text mb-1">
+                    Dung lượng Pin tối thiểu:
+                  </label>
+                  <input
+                    type="text"
+                    value={editBattery}
+                    onChange={(e) => setEditBattery(e.target.value)}
+                    placeholder={category === 'phone' ? 'Ví dụ: 5000 mAh' : 'Ví dụ: 60 Wh'}
+                    className="w-full bg-warm-bg border-2 border-warm-border rounded-xl px-3 py-2 font-bold text-xs"
+                  />
+                </div>
+
+                {category === 'phone' ? (
+                  <div>
+                    <label className="block font-bold text-warm-text mb-1">
+                      Camera mong muốn:
+                    </label>
+                    <input
+                      type="text"
+                      value={editCamera}
+                      onChange={(e) => setEditCamera(e.target.value)}
+                      placeholder="Ví dụ: 50 MP, chống rung OIS"
+                      className="w-full bg-warm-bg border-2 border-warm-border rounded-xl px-3 py-2 font-bold text-xs"
+                    />
+                  </div>
+                ) : (
+                  <div>
+                    <label className="block font-bold text-warm-text mb-1">
+                      Trọng lượng tối đa:
+                    </label>
+                    <input
+                      type="text"
+                      value={editWeight}
+                      onChange={(e) => setEditWeight(e.target.value)}
+                      placeholder="Ví dụ: dưới 1.5 kg"
+                      className="w-full bg-warm-bg border-2 border-warm-border rounded-xl px-3 py-2 font-bold text-xs"
+                    />
+                  </div>
+                )}
+              </div>
+
               <div className="pt-3 flex items-center justify-end gap-2 border-t border-warm-border/10">
                 <button
                   type="button"
@@ -1640,10 +1780,10 @@ export const SearchResultsPage: React.FC = () => {
                       setQueryInput(item.query);
                       setSearchParams({ q: item.query });
                     }}
-                    className="p-3 rounded-xl border-2 border-warm-border bg-warm-bg hover:bg-warm-secondary hover:-translate-y-0.5 text-warm-text shadow-brutal-xs transition-all text-left flex items-center justify-between group cursor-pointer"
+                    className="w-full min-w-0 overflow-hidden p-3 rounded-xl border-2 border-warm-border bg-warm-bg hover:bg-warm-secondary hover:-translate-y-0.5 text-warm-text shadow-brutal-xs transition-all text-left flex items-center justify-between group cursor-pointer"
                   >
-                    <div className="flex flex-col">
-                      <span className="text-xs font-extrabold group-hover:text-warm-primary transition-colors">
+                    <div className="flex flex-col min-w-0 flex-1">
+                      <span className="text-xs font-extrabold group-hover:text-warm-primary transition-colors truncate">
                         {item.title}
                       </span>
                       <span className="text-[11px] text-warm-muted truncate mt-0.5">

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { AdminNav } from '../../components/admin/AdminNav';
 import { getLlmLogs, getSystemStats } from '../../api/adminApi';
+import { formatVnDateTime } from '../../utils/dateFormat';
 import type { LlmLogItem, SystemStatsDTO } from '../../types/admin';
 import {
   Activity,
@@ -23,30 +24,56 @@ export const AdminLlmLogsPage: React.FC = () => {
   const [totalElements, setTotalElements] = useState(0);
   const [loading, setLoading] = useState(false);
   const [filterType, setFilterType] = useState<string>('ALL');
+  const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [selectedLog, setSelectedLog] = useState<LlmLogItem | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
 
-  const loadData = async (pageIdx = page, currentType = filterType) => {
+  const loadStats = () => {
+    getSystemStats()
+      .then(setStats)
+      .catch((err) => console.error('Failed to load LLM stats:', err));
+  };
+
+  const loadLogs = async (pageIdx = page, currentType = filterType, currentStatus = statusFilter, isCancelled?: () => boolean) => {
     setLoading(true);
     try {
-      const [statsData, logsData] = await Promise.all([
-        getSystemStats(),
-        getLlmLogs(pageIdx, 15, currentType),
-      ]);
-      setStats(statsData);
+      const logsData = await getLlmLogs(
+        pageIdx,
+        15,
+        currentType === 'ALL' ? undefined : currentType,
+        currentStatus === 'ALL' ? undefined : currentStatus
+      );
+      if (isCancelled?.()) return;
       setLogs(logsData.content);
       setTotalPages(logsData.totalPages);
       setTotalElements(logsData.totalElements);
     } catch (err) {
-      console.error('Failed to load LLM logs:', err);
+      if (!isCancelled?.()) {
+        console.error('Failed to load LLM logs:', err);
+      }
     } finally {
-      setLoading(false);
+      if (!isCancelled?.()) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    loadData(page, filterType);
-  }, [page, filterType]);
+    loadStats();
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    loadLogs(page, filterType, statusFilter, () => cancelled);
+    return () => {
+      cancelled = true;
+    };
+  }, [page, filterType, statusFilter]);
+
+  const loadData = async (pageIdx = page, currentType = filterType, currentStatus = statusFilter) => {
+    loadStats();
+    await loadLogs(pageIdx, currentType, currentStatus);
+  };
 
   const handleCopyText = (text: string, field: string) => {
     navigator.clipboard.writeText(text);
@@ -67,7 +94,7 @@ export const AdminLlmLogsPage: React.FC = () => {
               Giám Sát Nhật Ký LLM & Chi Phí Token
             </h1>
             <span className="px-2.5 py-0.5 rounded-full bg-warm-secondary border border-warm-text text-warm-secondary-text text-xs font-black">
-              {totalElements} bản ghi (`llm_request_logs`)
+              {totalElements} bản ghi LLM
             </span>
           </div>
           <p className="text-xs sm:text-sm text-warm-muted font-medium mt-1">
@@ -77,7 +104,7 @@ export const AdminLlmLogsPage: React.FC = () => {
 
         <button
           type="button"
-          onClick={() => loadData(page, filterType)}
+          onClick={() => loadData(page, filterType, statusFilter)}
           disabled={loading}
           className="px-4 py-2 rounded-xl bg-warm-surface hover:bg-warm-bg text-warm-text font-bold text-xs border-2 border-warm-text shadow-brutal-xs flex items-center gap-1.5 cursor-pointer shrink-0 disabled:opacity-60"
         >
@@ -144,14 +171,15 @@ export const AdminLlmLogsPage: React.FC = () => {
       </div>
 
       {/* Filter Toolbar */}
-      <div className="bg-warm-surface border-2 border-warm-text rounded-2xl p-4 shadow-brutal mb-6 flex flex-wrap items-center justify-between gap-3">
+      <div className="bg-warm-surface border-2 border-warm-text rounded-2xl p-4 shadow-brutal mb-6 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-bold text-warm-muted">Loại Request (Lọc từ Server):</span>
+          <span className="text-xs font-bold text-warm-muted">Loại Request:</span>
           {[
             { id: 'ALL', label: 'Tất cả' },
-            { id: 'extract', label: 'extract_query' },
-            { id: 'summarize', label: 'summarize_review' },
-            { id: 'rerank', label: 'RERANK' },
+            { id: 'extract', label: 'Trích xuất truy vấn' },
+            { id: 'summarize', label: 'Tóm tắt đánh giá' },
+            { id: 'ask_product_ai', label: 'Hỏi AI sản phẩm' },
+            { id: 'rerank', label: 'Xếp hạng LLM' },
           ].map((item) => (
             <button
               key={item.id}
@@ -160,13 +188,39 @@ export const AdminLlmLogsPage: React.FC = () => {
                 setFilterType(item.id);
                 setPage(0);
               }}
-              className={`px-3 py-1 rounded-xl text-xs font-black border border-warm-text transition-all cursor-pointer ${
+              className={`px-3 py-1 rounded-xl text-xs font-black border border-warm-text transition-all cursor-pointer whitespace-nowrap ${
                 filterType === item.id
                   ? 'bg-warm-primary text-warm-primary-text shadow-brutal-xs'
                   : 'bg-white hover:bg-warm-secondary text-warm-text'
               }`}
             >
               {item.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-bold text-warm-muted">Trạng thái:</span>
+          {[
+            { id: 'ALL', label: 'Tất cả' },
+            { id: 'success', label: 'Thành công' },
+            { id: 'retried', label: 'Retry' },
+            { id: 'failed', label: 'Thất bại' },
+          ].map((st) => (
+            <button
+              key={st.id}
+              type="button"
+              onClick={() => {
+                setStatusFilter(st.id);
+                setPage(0);
+              }}
+              className={`px-3 py-1 rounded-xl text-xs font-black border border-warm-text transition-all cursor-pointer whitespace-nowrap ${
+                statusFilter === st.id
+                  ? 'bg-amber-400 text-stone-900 shadow-brutal-xs'
+                  : 'bg-white hover:bg-warm-secondary text-warm-text'
+              }`}
+            >
+              {st.label}
             </button>
           ))}
         </div>
@@ -178,14 +232,14 @@ export const AdminLlmLogsPage: React.FC = () => {
           <table className="w-full text-left text-xs">
             <thead className="bg-warm-bg border-b-2 border-warm-text text-warm-text font-black uppercase text-[10px] tracking-wider">
               <tr>
-                <th className="py-3 px-3">Log ID</th>
-                <th className="py-3 px-3">Thời gian</th>
-                <th className="py-3 px-3">Loại Request</th>
-                <th className="py-3 px-3">Trạng thái</th>
-                <th className="py-3 px-3">Latency</th>
-                <th className="py-3 px-3">Tokens & Chi phí</th>
-                <th className="py-3 px-3">Prompt tóm tắt</th>
-                <th className="py-3 px-3 text-right">Chi tiết</th>
+                <th className="py-3 px-2.5">Log ID</th>
+                <th className="py-3 px-2.5 hidden sm:table-cell">Thời gian</th>
+                <th className="py-3 px-2.5">Loại Request</th>
+                <th className="py-3 px-2.5">Trạng thái</th>
+                <th className="py-3 px-2.5">Latency</th>
+                <th className="py-3 px-2.5 hidden md:table-cell">Tokens &amp; Chi phí</th>
+                <th className="py-3 px-2.5 hidden xl:table-cell">Prompt tóm tắt</th>
+                <th className="py-3 px-2.5 text-right">Chi tiết</th>
               </tr>
             </thead>
             <tbody className="divide-y-2 divide-warm-border-subtle font-medium">
@@ -204,39 +258,39 @@ export const AdminLlmLogsPage: React.FC = () => {
               ) : (
                 logs.map((log) => (
                   <tr key={log.id} className="hover:bg-warm-bg/70 transition-colors">
-                    <td className="py-3.5 px-3 font-mono font-bold text-warm-text">
+                    <td className="py-3.5 px-2.5 font-mono font-bold text-warm-text">
                       <div>#{log.id}</div>
                       {log.queryId && (
                         <div className="text-[10px] text-warm-muted">Query #{log.queryId}</div>
                       )}
                     </td>
-                    <td className="py-3.5 px-3 font-mono text-warm-muted whitespace-nowrap">
-                      {new Date(log.createdAt).toLocaleString('vi-VN')}
+                    <td className="py-3.5 px-2.5 font-mono text-warm-muted whitespace-nowrap hidden sm:table-cell">
+                      {formatVnDateTime(log.createdAt)}
                     </td>
-                    <td className="py-3.5 px-3">
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-warm-pastel-amber border border-warm-text text-warm-secondary-text">
+                    <td className="py-3.5 px-2.5">
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-warm-pastel-amber border border-warm-text text-warm-secondary-text whitespace-nowrap">
                         {log.requestType}
                       </span>
                     </td>
-                    <td className="py-3.5 px-3">
+                    <td className="py-3.5 px-2.5">
                       {log.status === 'success' ? (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold text-[10px]">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold text-[10px] whitespace-nowrap">
                           <CheckCircle2 className="w-2.5 h-2.5" /> Thành công
                         </span>
                       ) : log.status === 'retried' ? (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300 font-bold text-[10px]">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300 font-bold text-[10px] whitespace-nowrap">
                           <AlertTriangle className="w-2.5 h-2.5" /> Retry ({log.retryCount})
                         </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-100 text-red-800 border border-red-300 font-bold text-[10px]">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-100 text-red-800 border border-red-300 font-bold text-[10px] whitespace-nowrap">
                           <XCircle className="w-2.5 h-2.5" /> Thất bại
                         </span>
                       )}
                     </td>
-                    <td className="py-3.5 px-3 font-mono font-bold text-emerald-700 whitespace-nowrap">
+                    <td className="py-3.5 px-2.5 font-mono font-bold text-emerald-700 whitespace-nowrap">
                       {log.latencyMs != null ? `${log.latencyMs} ms` : '-'}
                     </td>
-                    <td className="py-3.5 px-3 font-mono whitespace-nowrap">
+                    <td className="py-3.5 px-2.5 font-mono whitespace-nowrap hidden md:table-cell">
                       {log.tokensUsed != null ? (
                         <div>
                           <div className="font-bold text-warm-text">
@@ -250,7 +304,7 @@ export const AdminLlmLogsPage: React.FC = () => {
                         '-'
                       )}
                     </td>
-                    <td className="py-3.5 px-3 max-w-xs truncate text-warm-muted">
+                    <td className="py-3.5 px-2.5 max-w-[220px] truncate text-warm-muted hidden xl:table-cell">
                       {log.promptExcerpt || '-'}
                     </td>
                     <td className="py-3.5 px-3 text-right">
@@ -300,7 +354,7 @@ export const AdminLlmLogsPage: React.FC = () => {
 
       {/* Payload Modal / Drawer */}
       {selectedLog && (
-        <div className="fixed inset-0 z-50 bg-warm-text/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[60] bg-warm-text/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-warm-surface border-2 border-warm-text rounded-2xl p-6 shadow-brutal max-w-3xl w-full max-h-[88vh] overflow-y-auto space-y-4">
             <div className="flex items-center justify-between pb-3 border-b-2 border-warm-border-subtle">
               <div>
@@ -309,7 +363,7 @@ export const AdminLlmLogsPage: React.FC = () => {
                 </h3>
                 <span className="text-[11px] text-warm-muted font-mono">
                   {selectedLog.requestType} • {selectedLog.latencyMs}ms • {selectedLog.tokensUsed} tokens •{' '}
-                  {new Date(selectedLog.createdAt).toLocaleString('vi-VN')}
+                  {formatVnDateTime(selectedLog.createdAt)}
                 </span>
               </div>
               <button

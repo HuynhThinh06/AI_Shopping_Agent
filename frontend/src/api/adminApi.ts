@@ -4,6 +4,7 @@ import type {
   LlmLogItem,
   GinBenchmarkRequest,
   GinBenchmarkResult,
+  BenchmarkStats,
   AdminReviewDTO,
   CategoryOption,
   AuditLogDTO,
@@ -81,8 +82,15 @@ export async function updateCategoryWeights(
   return res.data;
 }
 
+export async function getBenchmarkStats(): Promise<BenchmarkStats> {
+  const res = await apiClient.get<BenchmarkStats>('/admin/benchmark');
+  return res.data;
+}
+
 export async function runGinBenchmark(req?: GinBenchmarkRequest): Promise<GinBenchmarkResult> {
-  const res = await apiClient.post<GinBenchmarkResult>('/admin/benchmark', req || {});
+  const res = await apiClient.post<GinBenchmarkResult>('/admin/benchmark', req || {}, {
+    timeout: 60000,
+  });
   return res.data;
 }
 
@@ -190,5 +198,48 @@ export async function getDashboardTrends(days: 7 | 14 | 30 | 90 = 14): Promise<D
     params: { days },
   });
   return res.data;
+}
+
+export async function getAutoPriceSyncStatus(): Promise<import('../types/product').AutoPriceSyncStatusDTO> {
+  const res = await apiClient.get<import('../types/product').AutoPriceSyncStatusDTO>(
+    '/admin/products/prices/auto-sync/status'
+  );
+  return res.data;
+}
+
+export async function getProductOffers(
+  productId: number
+): Promise<import('../types/product').ProductOfferDTO[]> {
+  const res = await apiClient.get<import('../types/product').ProductOfferDTO[]>(
+    `/admin/products/${productId}/offers`
+  );
+  return res.data;
+}
+
+export async function createProductOffer(
+  productId: number,
+  payload: import('../types/product').ProductOfferRequest
+): Promise<import('../types/product').ProductOfferDTO> {
+  const res = await apiClient.post<import('../types/product').ProductOfferDTO>(
+    `/admin/products/${productId}/offers`,
+    payload
+  );
+  return res.data;
+}
+
+export async function updateProductOffer(
+  productId: number,
+  offerId: number,
+  payload: import('../types/product').ProductOfferRequest
+): Promise<import('../types/product').ProductOfferDTO> {
+  const res = await apiClient.put<import('../types/product').ProductOfferDTO>(
+    `/admin/products/${productId}/offers/${offerId}`,
+    payload
+  );
+  return res.data;
+}
+
+export async function deleteProductOffer(productId: number, offerId: number): Promise<void> {
+  await apiClient.delete(`/admin/products/${productId}/offers/${offerId}`);
 }
 

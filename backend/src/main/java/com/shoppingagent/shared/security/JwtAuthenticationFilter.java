@@ -24,16 +24,24 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private final JwtTokenProvider tokenProvider;
     private final UserAuthCacheService userAuthCacheService;
+    private final SessionAuthCacheService sessionAuthCacheService;
 
     @Autowired
     public JwtAuthenticationFilter(JwtTokenProvider tokenProvider,
-                                   @Autowired(required = false) UserAuthCacheService userAuthCacheService) {
+                                   @Autowired(required = false) UserAuthCacheService userAuthCacheService,
+                                   @Autowired(required = false) SessionAuthCacheService sessionAuthCacheService) {
         this.tokenProvider = tokenProvider;
         this.userAuthCacheService = userAuthCacheService;
+        this.sessionAuthCacheService = sessionAuthCacheService;
+    }
+
+    public JwtAuthenticationFilter(JwtTokenProvider tokenProvider,
+                                   UserAuthCacheService userAuthCacheService) {
+        this(tokenProvider, userAuthCacheService, null);
     }
 
     public JwtAuthenticationFilter(JwtTokenProvider tokenProvider) {
-        this(tokenProvider, null);
+        this(tokenProvider, null, null);
     }
 
     @Override
@@ -48,6 +56,16 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 String role = claims.get("role", String.class);
                 Integer userId = claims.get("userId", Integer.class);
                 String email = claims.get("email", String.class);
+                Number sidNumber = claims.get("sid", Number.class);
+                Long sessionId = sidNumber != null ? sidNumber.longValue() : null;
+
+                if (sessionAuthCacheService != null && sessionId != null
+                        && !sessionAuthCacheService.isSessionActive(sessionId)) {
+                    log.warn("[JWT Filter] Rejected token for revoked/expired session: sessionId={}, username={}",
+                            sessionId, username);
+                    filterChain.doFilter(request, response);
+                    return;
+                }
 
                 if (userAuthCacheService != null) {
                     UserAuthCacheService.UserAuthSnapshot snapshot = (userId != null)
@@ -80,6 +98,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                         .username(username)
                         .email(email)
                         .role(role)
+                        .sessionId(sessionId)
                         .build();
 
                 UsernamePasswordAuthenticationToken authentication =

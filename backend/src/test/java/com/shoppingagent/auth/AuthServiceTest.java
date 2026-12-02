@@ -7,6 +7,7 @@ import com.shoppingagent.shared.entity.User;
 import com.shoppingagent.shared.entity.UserSession;
 import com.shoppingagent.shared.security.JwtTokenProvider;
 import com.shoppingagent.shared.security.RateLimiterService;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -22,6 +23,9 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
@@ -54,6 +58,11 @@ class AuthServiceTest {
 
     @InjectMocks
     private AuthService authService;
+
+    @BeforeEach
+    void setUpMocks() {
+        lenient().when(rateLimiterService.tryConsume(anyString(), anyInt(), anyLong())).thenReturn(true);
+    }
 
     @Test
     @DisplayName("Đăng nhập thành công với username và password chính xác")
@@ -129,6 +138,7 @@ class AuthServiceTest {
                 .build();
 
         when(userRepository.findByUsername("spambot")).thenReturn(Optional.of(user));
+        when(passwordEncoder.matches("password123", "$2a$10$hashedPassword")).thenReturn(true);
 
         LoginRequest request = LoginRequest.builder()
                 .usernameOrEmail("spambot")
@@ -141,61 +151,113 @@ class AuthServiceTest {
     }
 
     @Test
-    @DisplayName("Đăng ký tài khoản mới thành công")
-    void shouldRegisterNewUserSuccessfully() {
-        RegisterRequest request = RegisterRequest.builder()
-                .username("newuser")
-                .email("newuser@example.com")
-                .password("secret123")
-                .displayName("New Member")
+    @DisplayName("Bảo mật: resendRegistrationOtp chặn spam bằng lastSentAt ngay cả khi createdAt đã quá 60s")
+    void shouldRejectResendOtpWithinCooldownBasedOnLastSentAt() {
+        ResendOtpRequest request = ResendOtpRequest.builder()
+                .email("otp_user@example.com")
                 .build();
 
-        when(userRepository.findByUsername("newuser")).thenReturn(Optional.empty());
-        when(userRepository.findByEmail("newuser@example.com")).thenReturn(Optional.empty());
-        when(passwordEncoder.encode("secret123")).thenReturn("$2a$10$encodedSecret");
-
-        User savedUser = User.builder()
-                .id(10)
-                .username("newuser")
-                .email("newuser@example.com")
-                .displayName("New Member")
-                .passwordHash("$2a$10$encodedSecret")
-                .role("user")
-                .isActive(true)
+        EmailVerification verification = EmailVerification.builder()
+                .id(1L)
+                .email("otp_user@example.com")
+                .otpHash("old-hmac-hash")
+                .type("REGISTRATION")
+                .createdAt(LocalDateTime.now().minusMinutes(3))
+                .lastSentAt(LocalDateTime.now().minusSeconds(15))
+                .resendCount(1)
+                .attempts(0)
+                .isUsed(false)
                 .build();
 
-        when(userRepository.save(any(User.class))).thenReturn(savedUser);
-        when(jwtTokenProvider.generateToken(savedUser)).thenReturn("registered-jwt-token");
-        when(jwtTokenProvider.generateRefreshToken()).thenReturn("mock-refresh-token");
-        when(jwtTokenProvider.hashToken("mock-refresh-token")).thenReturn("mock-token-hash");
-        when(jwtTokenProvider.getJwtExpirationMs()).thenReturn(900000L);
+        when(emailVerificationRepository.findTopByEmailAndTypeAndIsUsedFalseOrderByCreatedAtDesc("otp_user@example.com", "REGISTRATION"))
+                .thenReturn(Optional.of(verification));
 
-        AuthResponse response = authService.register(request, null);
-
-        assertThat(response).isNotNull();
-        assertThat(response.getToken()).isEqualTo("registered-jwt-token");
-        assertThat(response.getAccessToken()).isEqualTo("registered-jwt-token");
-        assertThat(response.getRefreshToken()).isEqualTo("mock-refresh-token");
-        assertThat(response.getUser().getUsername()).isEqualTo("newuser");
-        assertThat(response.getUser().getRole()).isEqualTo("user");
-        verify(userSessionRepository, times(1)).save(any(UserSession.class));
+        assertThatThrownBy(() -> authService.resendRegistrationOtp(request))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("60 giây");
+        verify(emailService, never()).sendOtpEmail(anyString(), anyString(), anyString());
     }
 
     @Test
-    @DisplayName("Đăng ký thất bại khi tên đăng nhập đã trùng lặp")
-    void shouldFailRegisterWhenUsernameExists() {
-        RegisterRequest request = RegisterRequest.builder()
-                .username("existinguser")
-                .email("unique@example.com")
-                .password("secret123")
+    @DisplayName("Bảo mật: resendRegistrationOtp chặn khi vượt quá tối đa 3 lần gửi lại")
+    void shouldRejectResendOtpWhenExceedingMaxResendCount() {
+        ResendOtpRequest request = ResendOtpRequest.builder()
+                .email("otp_user@example.com")
                 .build();
 
-        when(userRepository.findByUsername("existinguser"))
-                .thenReturn(Optional.of(User.builder().id(5).build()));
+        EmailVerification verification = EmailVerification.builder()
+                .id(1L)
+                .email("otp_user@example.com")
+                .otpHash("old-hmac-hash")
+                .type("REGISTRATION")
+                .createdAt(LocalDateTime.now().minusMinutes(4))
+                .lastSentAt(LocalDateTime.now().minusSeconds(90))
+                .resendCount(3)
+                .attempts(0)
+                .isUsed(false)
+                .build();
 
-        assertThatThrownBy(() -> authService.register(request, null))
+        when(emailVerificationRepository.findTopByEmailAndTypeAndIsUsedFalseOrderByCreatedAtDesc("otp_user@example.com", "REGISTRATION"))
+                .thenReturn(Optional.of(verification));
+
+        assertThatThrownBy(() -> authService.resendRegistrationOtp(request))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("Tên đăng nhập đã tồn tại");
+                .hasMessageContaining("vượt quá số lần gửi lại");
+    }
+
+    @Test
+    @DisplayName("Bảo mật: Đổi mật khẩu thành công và thu hồi toàn bộ các phiên đăng nhập khác")
+    void shouldChangePasswordAndRevokeOtherSessions() {
+        User user = User.builder()
+                .id(12)
+                .username("member")
+                .passwordHash("$2a$10$currentHash")
+                .isActive(true)
+                .build();
+
+        when(userRepository.findById(12)).thenReturn(Optional.of(user));
+        when(passwordEncoder.matches("OldPass123", "$2a$10$currentHash")).thenReturn(true);
+        when(passwordEncoder.matches("NewPass123", "$2a$10$currentHash")).thenReturn(false);
+        when(passwordEncoder.encode("NewPass123")).thenReturn("$2a$10$newHash");
+
+        authService.changePassword(12, 55L, new ChangePasswordRequest("OldPass123", "NewPass123"));
+
+        assertThat(user.getPasswordHash()).isEqualTo("$2a$10$newHash");
+        verify(userRepository).save(user);
+        verify(userSessionRepository).revokeAllOtherSessions(12, 55L);
+    }
+
+    @Test
+    @DisplayName("Bảo mật: Đặt lại mật khẩu qua OTP hợp lệ và thu hồi toàn bộ phiên cũ")
+    void shouldResetPasswordAndRevokeAllSessions() {
+        EmailVerification verification = EmailVerification.builder()
+                .id(9L)
+                .email("user@example.com")
+                .otpHash("otp-hash")
+                .type("FORGOT_PASSWORD")
+                .expiresAt(LocalDateTime.now().plusMinutes(4))
+                .attempts(0)
+                .isUsed(false)
+                .build();
+
+        User user = User.builder()
+                .id(20)
+                .email("user@example.com")
+                .passwordHash("$2a$10$oldHash")
+                .isActive(true)
+                .build();
+
+        when(emailVerificationRepository.findTopByEmailAndTypeAndIsUsedFalseOrderByCreatedAtDesc("user@example.com", "FORGOT_PASSWORD"))
+                .thenReturn(Optional.of(verification));
+        when(jwtTokenProvider.verifyOtp("654321", "otp-hash")).thenReturn(true);
+        when(userRepository.findByEmail("user@example.com")).thenReturn(Optional.of(user));
+        when(passwordEncoder.encode("NewStrongPass1")).thenReturn("$2a$10$resetHash");
+
+        authService.resetPassword(new ResetPasswordRequest("user@example.com", "654321", "NewStrongPass1"));
+
+        assertThat(verification.getIsUsed()).isTrue();
+        assertThat(user.getPasswordHash()).isEqualTo("$2a$10$resetHash");
+        verify(userSessionRepository).revokeAllByUserId(20);
     }
 
     @Test
@@ -448,5 +510,80 @@ class AuthServiceTest {
         verify(jwtTokenProvider, times(1)).hashOtp(anyString());
         verify(emailVerificationRepository, times(1)).save(verification);
         verify(emailService, times(1)).sendOtpEmail(eq("otp_user@example.com"), anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("RTR Grace Window (10s): Request refresh đồng thời với token vừa rotate trả lại response cũ, không revoke phiên")
+    void shouldServeRecentlyRotatedTokenWithinGraceWindow() {
+        User user = User.builder()
+                .id(7)
+                .username("concurrent_user")
+                .email("concurrent@example.com")
+                .role("user")
+                .isActive(true)
+                .build();
+
+        UserSession activeSession = UserSession.builder()
+                .id(77L)
+                .user(user)
+                .tokenHash("hash-raw-1")
+                .isRevoked(false)
+                .expiresAt(LocalDateTime.now().plusDays(7))
+                .build();
+
+        when(jwtTokenProvider.hashToken("raw-refresh-1")).thenReturn("hash-raw-1");
+        when(userSessionRepository.findByTokenHash("hash-raw-1")).thenReturn(Optional.of(activeSession));
+        when(jwtTokenProvider.generateToken(user)).thenReturn("rotated-jwt-token");
+        when(jwtTokenProvider.generateRefreshToken()).thenReturn("rotated-refresh-2");
+        when(jwtTokenProvider.hashToken("rotated-refresh-2")).thenReturn("hash-rotated-2");
+        when(jwtTokenProvider.getJwtExpirationMs()).thenReturn(900000L);
+
+        AuthResponse first = authService.refreshToken("raw-refresh-1", null);
+        // Lần gọi thứ 2 gần như đồng thời (trong 10s grace window) vẫn dùng raw-refresh-1
+        AuthResponse concurrentSecond = authService.refreshToken("raw-refresh-1", null);
+
+        assertThat(first.getAccessToken()).isEqualTo("rotated-jwt-token");
+        assertThat(concurrentSecond).isSameAs(first);
+        verify(userSessionRepository, never()).revokeAllByUserId(any());
+        // Session cũ chỉ query findByTokenHash đúng 1 lần (lần 2 hit grace window cache)
+        verify(userSessionRepository, times(1)).findByTokenHash("hash-raw-1");
+    }
+
+    @Test
+    @DisplayName("RefreshToken rỗng hoặc null ném SecurityException (401)")
+    void shouldThrowSecurityExceptionWhenRefreshTokenIsBlank() {
+        assertThatThrownBy(() -> authService.refreshToken("   ", null))
+                .isInstanceOf(SecurityException.class);
+        assertThatThrownBy(() -> authService.refreshToken(null, null))
+                .isInstanceOf(SecurityException.class);
+    }
+
+    @Test
+    @DisplayName("Đăng nhập bằng email truy vấn trực tiếp findByEmail (chỉ 1 query DB)")
+    void shouldLookupByEmailDirectlyWhenIdentifierContainsAtSign() {
+        User user = User.builder()
+                .id(9)
+                .username("user_email")
+                .email("user@example.com")
+                .passwordHash("$2a$10$hashedPassword")
+                .role("user")
+                .displayName("Email User")
+                .isActive(true)
+                .build();
+
+        when(userRepository.findByEmail("user@example.com")).thenReturn(Optional.of(user));
+        when(passwordEncoder.matches("secret123", "$2a$10$hashedPassword")).thenReturn(true);
+        when(jwtTokenProvider.generateToken(user)).thenReturn("jwt-email");
+        when(jwtTokenProvider.generateRefreshToken()).thenReturn("ref-email");
+        when(jwtTokenProvider.hashToken("ref-email")).thenReturn("hash-email");
+        when(jwtTokenProvider.getJwtExpirationMs()).thenReturn(900000L);
+
+        AuthResponse response = authService.login(
+                LoginRequest.builder().usernameOrEmail("user@example.com").password("secret123").build(),
+                null);
+
+        assertThat(response.getAccessToken()).isEqualTo("jwt-email");
+        verify(userRepository, times(1)).findByEmail("user@example.com");
+        verify(userRepository, never()).findByUsername(anyString());
     }
 }

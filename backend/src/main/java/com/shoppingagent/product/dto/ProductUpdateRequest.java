@@ -22,6 +22,9 @@ public class ProductUpdateRequest {
     @Min(value = 0, message = "Giá sản phẩm phải lớn hơn hoặc bằng 0")
     private Long price;
 
+    @Min(value = 0, message = "Giá niêm yết phải lớn hơn hoặc bằng 0")
+    private Long originalPrice;
+
     @Min(value = 0, message = "Số lượng tồn kho phải lớn hơn hoặc bằng 0")
     private Integer stockQuantity;
 

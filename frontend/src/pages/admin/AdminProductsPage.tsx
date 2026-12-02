@@ -3,16 +3,19 @@ import { Link } from 'react-router-dom';
 import { AdminNav } from '../../components/admin/AdminNav';
 import { BulkActionBar, useBulkSelection } from '../../components/admin/BulkActionBar';
 import { apiClient } from '../../api/client';
+import { formatVnDateTime } from '../../utils/dateFormat';
+import { formatRatingDisplay } from '../../utils/specFormatter';
 import {
   getCategoriesList,
   exportProductsExcel,
   downloadExcelTemplate,
   importProductsExcel,
   bulkUpdateProducts,
+  getAutoPriceSyncStatus,
 } from '../../api/adminApi';
 import type { ProductExcelImportResultDTO } from '../../api/adminApi';
 import type { CategoryOption } from '../../types/admin';
-import type { ProductDetailDTO } from '../../types/product';
+import type { ProductDetailDTO, AutoPriceSyncStatusDTO } from '../../types/product';
 import type { PageResponse } from '../../types/review';
 import {
   Package,
@@ -32,6 +35,7 @@ import {
   FileCheck,
   AlertTriangle,
   EyeOff,
+  Clock,
 } from 'lucide-react';
 
 const DEFAULT_CATEGORIES: CategoryOption[] = [
@@ -72,6 +76,38 @@ export const AdminProductsPage: React.FC = () => {
   const [isDownloadingTemplate, setIsDownloadingTemplate] = useState<boolean>(false);
   const [importResult, setImportResult] = useState<ProductExcelImportResultDTO | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
+
+  // Built-in Server Auto Price Sync Status (read-only)
+  const [autoSyncStatus, setAutoSyncStatus] = useState<AutoPriceSyncStatusDTO | null>(null);
+
+  const loadAutoSyncStatus = async () => {
+    try {
+      const st = await getAutoPriceSyncStatus();
+      setAutoSyncStatus(st);
+      return st;
+    } catch {
+      return null;
+    }
+  };
+
+  useEffect(() => {
+    loadAutoSyncStatus();
+  }, []);
+
+  useEffect(() => {
+    if (!autoSyncStatus?.running) return;
+    const timer = window.setInterval(async () => {
+      const next = await loadAutoSyncStatus();
+      if (next && !next.running) {
+        loadProducts(page);
+        if (next.lastMessage) {
+          setFeedback(next.lastMessage);
+          setTimeout(() => setFeedback(null), 5000);
+        }
+      }
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [autoSyncStatus?.running, page]);
 
   const handleExport = async () => {
     setIsExporting(true);
@@ -252,17 +288,17 @@ export const AdminProductsPage: React.FC = () => {
       {/* Page Header */}
       <div className="bg-warm-surface border-2 border-warm-text rounded-2xl p-5 sm:p-6 shadow-brutal mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-xl sm:text-2xl font-black text-warm-text tracking-tight flex items-center gap-2">
-              <Package className="w-6 h-6 text-warm-primary" />
-              Quản Lý Kho Dữ Liệu Sản Phẩm
+              <Package className="w-6 h-6 text-warm-primary shrink-0" />
+              <span>Quản Lý Kho Dữ Liệu Sản Phẩm</span>
             </h1>
-            <span className="px-2.5 py-0.5 rounded-full bg-warm-secondary border border-warm-text text-warm-secondary-text text-xs font-black">
+            <span className="px-2.5 py-0.5 rounded-full bg-warm-secondary border border-warm-text text-warm-secondary-text text-xs font-black whitespace-nowrap shrink-0">
               {totalElements} sản phẩm
             </span>
           </div>
           <p className="text-xs sm:text-sm text-warm-muted font-medium mt-1">
-            Danh sách tất cả sản phẩm được đồng bộ trong PostgreSQL với trường `specs` JSONB đã được đánh chỉ mục GIN.
+            Danh sách tất cả sản phẩm được đồng bộ trong PostgreSQL với thông số kỹ thuật JSONB đã được đánh chỉ mục GIN.
           </p>
         </div>
 
@@ -313,6 +349,70 @@ export const AdminProductsPage: React.FC = () => {
         </div>
       )}
 
+      {/* Server Built-in Auto Price Sync Status Bar (read-only) */}
+      {autoSyncStatus && (
+        <div className="bg-warm-surface border-2 border-warm-text rounded-2xl p-4 shadow-brutal mb-6">
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-black bg-emerald-100 text-emerald-900 border border-emerald-400">
+                <Clock className="w-3 h-3" />
+                <span>{autoSyncStatus.scheduleDescription}</span>
+              </span>
+              {autoSyncStatus.running && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-black bg-amber-100 text-amber-900 border border-amber-400">
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  <span>
+                    Đang chạy ({autoSyncStatus.processedCount}/{autoSyncStatus.totalTargets || '...'})
+                  </span>
+                </span>
+              )}
+              {autoSyncStatus.totalTargets > 0 && (
+                <>
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-warm-bg text-warm-text border border-warm-text/30">
+                    Quét: {autoSyncStatus.scrapedCount}/{autoSyncStatus.totalTargets}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-300">
+                    Cập nhật: {autoSyncStatus.updatedCount}
+                  </span>
+                  {autoSyncStatus.failedCount > 0 && (
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-black bg-rose-100 text-rose-800 border border-rose-300">
+                      Lỗi nguồn: {autoSyncStatus.failedCount}
+                    </span>
+                  )}
+                </>
+              )}
+              {autoSyncStatus.lastFinishedAt && !autoSyncStatus.running && (
+                <span className="text-[11px] font-bold text-warm-muted">
+                  Lần cuối: {formatVnDateTime(autoSyncStatus.lastFinishedAt, { shortDateTime: true })}
+                </span>
+              )}
+            </div>
+            <div className="text-xs font-bold text-warm-text">
+              {autoSyncStatus.lastMessage ||
+                'Hệ thống tự động quét giá từ link nguồn và lưu lịch sử giá mỗi ngày.'}
+            </div>
+            {autoSyncStatus.recentWarnings && autoSyncStatus.recentWarnings.length > 0 && (
+              <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-[11px] space-y-1">
+                <div className="font-black flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  <span>Cảnh báo đồng bộ nguồn gần nhất:</span>
+                </div>
+                <ul className="list-disc pl-5 space-y-0.5 font-medium">
+                  {autoSyncStatus.recentWarnings.slice(0, 5).map((warn, idx) => (
+                    <li key={idx}>{warn}</li>
+                  ))}
+                </ul>
+                {autoSyncStatus.recentWarnings.length > 5 && (
+                  <div className="text-[10px] font-bold text-amber-800 pl-1">
+                    ...và {autoSyncStatus.recentWarnings.length - 5} cảnh báo khác.
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Filter and Search Bar */}
       <div className="bg-warm-surface border-2 border-warm-text rounded-2xl p-4 shadow-brutal mb-6">
         <form onSubmit={handleSearch} className="flex flex-wrap items-center gap-3">
@@ -321,7 +421,7 @@ export const AdminProductsPage: React.FC = () => {
               type="text"
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
-              placeholder="Tìm theo tên sản phẩm hoặc thương hiệu (Dell, Asus, iPhone...)"
+              placeholder="Tìm theo tên sản phẩm, thương hiệu, mã SKU hoặc #ID..."
               className="w-full pl-9 pr-4 py-2 rounded-xl border-2 border-warm-text bg-warm-bg text-xs font-bold focus:outline-none"
             />
             <Search className="w-4 h-4 text-warm-muted absolute left-3 top-2.5" />
@@ -389,7 +489,7 @@ export const AdminProductsPage: React.FC = () => {
           <table className="w-full text-left text-xs">
             <thead className="bg-warm-bg border-b-2 border-warm-text text-warm-text font-black uppercase text-[10px] tracking-wider">
               <tr>
-                <th className="py-3 px-3 w-10">
+                <th className="py-3 px-2.5 w-10">
                   <input
                     type="checkbox"
                     checked={isAllPageSelected}
@@ -398,14 +498,16 @@ export const AdminProductsPage: React.FC = () => {
                     title="Chọn tất cả trong trang hiện tại"
                   />
                 </th>
-                <th className="py-3 px-3">Sản phẩm</th>
-                <th className="py-3 px-3">Ngành hàng</th>
-                <th className="py-3 px-3">Thương hiệu</th>
-                <th className="py-3 px-3">Giá bán</th>
-                <th className="py-3 px-3">Tồn kho / Trạng thái</th>
-                <th className="py-3 px-3">Đánh giá</th>
-                <th className="py-3 px-3">Thông số Specs (JSONB)</th>
-                <th className="py-3 px-3 text-right">Thao tác</th>
+                <th className="py-3 px-2.5">Sản phẩm</th>
+                <th className="py-3 px-2.5 hidden sm:table-cell">Ngành hàng</th>
+                <th className="py-3 px-2.5 hidden lg:table-cell">Thương hiệu</th>
+                <th className="py-3 px-2.5">Giá bán</th>
+                <th className="py-3 px-2.5 hidden md:table-cell">Tồn kho / Trạng thái</th>
+                <th className="py-3 px-2.5 hidden lg:table-cell">Đánh giá</th>
+                <th className="py-3 px-2.5 hidden 2xl:table-cell">Thông số Specs (JSONB)</th>
+                <th className="py-3 px-2.5 text-right whitespace-nowrap sticky right-0 z-10 bg-warm-bg border-l-2 border-warm-border-subtle">
+                  Thao tác
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y-2 divide-warm-border-subtle font-medium">
@@ -433,7 +535,7 @@ export const AdminProductsPage: React.FC = () => {
                         isSelected ? 'bg-warm-pastel-amber/30' : ''
                       }`}
                     >
-                      <td className="py-3.5 px-3">
+                      <td className="py-3.5 px-2.5">
                         <input
                           type="checkbox"
                           checked={isSelected}
@@ -441,39 +543,63 @@ export const AdminProductsPage: React.FC = () => {
                           className="w-4 h-4 accent-warm-primary rounded cursor-pointer"
                         />
                       </td>
-                      <td className="py-3.5 px-3">
-                        <div className="flex items-center gap-3">
+                      <td className="py-3.5 px-2.5">
+                        <div className="flex items-center gap-2.5">
                           {prod.imageUrls && prod.imageUrls.length > 0 ? (
                             <img
                               src={prod.imageUrls[0]}
                               alt={prod.name}
-                              className="w-12 h-12 rounded-lg object-contain bg-white border border-warm-text/20 p-1 flex-shrink-0"
+                              className="w-11 h-11 rounded-lg object-contain bg-white border border-warm-text/20 p-1 flex-shrink-0"
                             />
                           ) : (
-                            <div className="w-12 h-12 rounded-lg bg-warm-bg border border-warm-text/20 flex items-center justify-center flex-shrink-0">
-                              <Package className="w-6 h-6 text-warm-muted" />
+                            <div className="w-11 h-11 rounded-lg bg-warm-bg border border-warm-text/20 flex items-center justify-center flex-shrink-0">
+                              <Package className="w-5 h-5 text-warm-muted" />
                             </div>
                           )}
                           <div>
                             <div className="font-mono text-[10px] font-bold text-warm-muted">
                               #{prod.id} {prod.sku && `• ${prod.sku}`}
                             </div>
-                            <div className="font-extrabold text-warm-text text-xs line-clamp-2 max-w-[220px]">
+                            <div className="font-extrabold text-warm-text text-xs line-clamp-2 max-w-[190px]">
                               {prod.name}
                             </div>
                           </div>
                         </div>
                       </td>
-                      <td className="py-3.5 px-3">
+                      <td className="py-3.5 px-2.5 hidden sm:table-cell">
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-warm-pastel-amber border border-warm-text text-warm-secondary-text">
                           {prod.categoryCode}
                         </span>
                       </td>
-                      <td className="py-3.5 px-3 font-bold">{prod.brand}</td>
-                      <td className="py-3.5 px-3 font-mono font-bold text-warm-primary-text whitespace-nowrap">
-                        {formatPrice(prod.price)}
+                      <td className="py-3.5 px-2.5 font-bold hidden lg:table-cell">{prod.brand}</td>
+                      <td className="py-3.5 px-2.5 font-mono font-bold text-warm-primary-text whitespace-nowrap">
+                        <div className="flex flex-col gap-0.5">
+                          <div className="flex items-center gap-1.5">
+                            <span>{formatPrice(prod.price)}</span>
+                            {prod.originalPrice && prod.originalPrice > prod.price && (
+                              <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-300 text-[10px] font-black">
+                                -{prod.discountPercent || Math.round(((prod.originalPrice - prod.price) / prod.originalPrice) * 100)}%
+                              </span>
+                            )}
+                          </div>
+                          {prod.originalPrice && prod.originalPrice > prod.price && (
+                            <span className="text-[11px] text-warm-muted line-through">
+                              {formatPrice(prod.originalPrice)}
+                            </span>
+                          )}
+                          {(prod.offerCount ?? 0) > 1 && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 border border-indigo-300 text-[10px] font-sans font-black w-max">
+                              {prod.offerCount} nơi bán
+                            </span>
+                          )}
+                          {prod.priceUpdatedAt && (
+                            <span className="text-[10px] font-sans text-warm-muted">
+                              CN: {formatVnDateTime(prod.priceUpdatedAt, { shortDateTime: true })}
+                            </span>
+                          )}
+                        </div>
                       </td>
-                      <td className="py-3.5 px-3 whitespace-nowrap">
+                      <td className="py-3.5 px-2.5 whitespace-nowrap hidden md:table-cell">
                         <div className="flex flex-col gap-1">
                           <span className="text-[11px] font-bold text-warm-text">
                             SL: {prod.stockQuantity ?? 10}
@@ -489,31 +615,36 @@ export const AdminProductsPage: React.FC = () => {
                           )}
                         </div>
                       </td>
-                    <td className="py-3.5 px-3 whitespace-nowrap">
-                      <div className="flex items-center gap-1 font-bold text-warm-text">
-                        <Star className="w-3 h-3 text-amber-500 fill-amber-500" />
-                        <span>{prod.avgRating ? prod.avgRating.toFixed(1) : '5.0'}</span>
-                        <span className="text-[10px] text-warm-muted">({prod.reviewCount})</span>
-                      </div>
+                    <td className="py-3.5 px-2.5 whitespace-nowrap hidden lg:table-cell">
+                      {(() => {
+                        const rDisp = formatRatingDisplay(prod.avgRating, prod.reviewCount);
+                        return (
+                          <div className="flex items-center gap-1 font-bold text-warm-text">
+                            <Star className={`w-3 h-3 ${rDisp.hasRating ? 'text-amber-500 fill-amber-500' : 'text-stone-300'}`} />
+                            <span>{rDisp.text}</span>
+                            <span className="text-[10px] text-warm-muted">({prod.reviewCount ?? 0})</span>
+                          </div>
+                        );
+                      })()}
                     </td>
-                    <td className="py-3.5 px-3">
-                      <div className="flex flex-wrap gap-1 max-w-[180px]">
+                    <td className="py-3.5 px-2.5 hidden 2xl:table-cell">
+                      <div className="flex flex-wrap gap-1 max-w-[160px]">
                         {prod.specs &&
-                          Object.entries(prod.specs).slice(0, 3).map(([k, v]) => (
+                          Object.entries(prod.specs).slice(0, 2).map(([k, v]) => (
                             <span
                               key={k}
-                              className="px-1.5 py-0.5 bg-warm-bg rounded border border-warm-text/20 text-[10px] font-mono text-warm-muted"
+                              className="px-1.5 py-0.5 bg-warm-bg rounded border border-warm-text/20 text-[10px] font-mono text-warm-muted truncate max-w-[140px]"
                             >
                               {k}: {String(v)}
                             </span>
                           ))}
                       </div>
                     </td>
-                    <td className="py-3.5 px-3 text-right">
+                    <td className="py-3.5 px-2.5 text-right whitespace-nowrap sticky right-0 z-10 bg-warm-surface border-l-2 border-warm-border-subtle shadow-[-4px_0_8px_-4px_rgba(0,0,0,0.08)]">
                       <div className="flex items-center justify-end gap-1.5">
                         <Link
                           to={`/admin/products/${prod.id}/edit`}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-warm-bg hover:bg-warm-secondary border border-warm-text text-warm-text font-bold text-[11px] shadow-brutal-xs"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-warm-bg hover:bg-warm-secondary border border-warm-text text-warm-text font-bold text-[11px] shadow-brutal-xs"
                           title="Sửa thông tin sản phẩm"
                         >
                           <Edit className="w-3 h-3 text-blue-600" />
@@ -576,7 +707,7 @@ export const AdminProductsPage: React.FC = () => {
 
       {/* Delete Confirmation Modal */}
       {deleteId !== null && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-warm-surface border-2 border-warm-text rounded-2xl p-6 max-w-md w-full shadow-brutal space-y-4">
             <div className="flex items-center gap-3 text-rose-600">
               <AlertCircle className="w-6 h-6 flex-shrink-0" />
@@ -610,7 +741,7 @@ export const AdminProductsPage: React.FC = () => {
 
       {/* Excel Import Modal */}
       {showImportModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+        <div className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-warm-surface border-2 border-warm-text rounded-2xl max-w-xl w-full shadow-brutal my-8 overflow-hidden flex flex-col">
             {/* Modal Header */}
             <div className="p-5 border-b-2 border-warm-text bg-warm-bg flex items-center justify-between">

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { AdminNav } from '../../components/admin/AdminNav';
 import { BulkActionBar, useBulkSelection } from '../../components/admin/BulkActionBar';
+import { formatVnDateTime } from '../../utils/dateFormat';
 import {
   getAllReviews,
   toggleReviewSpam,
@@ -184,7 +185,7 @@ export const AdminReviewsPage: React.FC = () => {
           {[
             { id: 'all', label: 'Tất cả đánh giá' },
             { id: 'spam', label: 'Review Rác (Spam)' },
-            { id: 'pending', label: 'Đã ẩn / Vô hiệu hóa' },
+            { id: 'inactive', label: 'Đã ẩn / Vô hiệu hóa' },
           ].map((tab) => (
             <button
               key={tab.id}
@@ -283,14 +284,14 @@ export const AdminReviewsPage: React.FC = () => {
                     title="Chọn tất cả trong trang hiện tại"
                   />
                 </th>
-                <th className="py-3 px-3">ID</th>
-                <th className="py-3 px-3">Người đánh giá</th>
-                <th className="py-3 px-3">Sản phẩm</th>
-                <th className="py-3 px-3">Số sao</th>
-                <th className="py-3 px-3">Nội dung đánh giá</th>
-                <th className="py-3 px-3">Trạng thái</th>
-                <th className="py-3 px-3">Thời gian</th>
-                <th className="py-3 px-3 text-right">Thao tác kiểm duyệt</th>
+                <th className="py-3 px-2.5 hidden sm:table-cell">ID</th>
+                <th className="py-3 px-2.5 hidden lg:table-cell">Người đánh giá</th>
+                <th className="py-3 px-2.5">Sản phẩm</th>
+                <th className="py-3 px-2.5">Số sao</th>
+                <th className="py-3 px-2.5">Nội dung đánh giá</th>
+                <th className="py-3 px-2.5 hidden md:table-cell">Trạng thái</th>
+                <th className="py-3 px-2.5 hidden xl:table-cell">Thời gian</th>
+                <th className="py-3 px-2.5 text-right">Thao tác kiểm duyệt</th>
               </tr>
             </thead>
             <tbody className="divide-y-2 divide-warm-border-subtle font-medium">
@@ -327,11 +328,11 @@ export const AdminReviewsPage: React.FC = () => {
                           className="w-4 h-4 accent-warm-primary rounded cursor-pointer"
                         />
                       </td>
-                      <td className="py-3.5 px-3 font-mono font-bold text-warm-text">#{r.id}</td>
-                      <td className="py-3.5 px-3 font-bold text-warm-text whitespace-nowrap">
+                      <td className="py-3.5 px-2.5 font-mono font-bold text-warm-text hidden sm:table-cell">#{r.id}</td>
+                      <td className="py-3.5 px-2.5 font-bold text-warm-text whitespace-nowrap hidden lg:table-cell">
                         {r.reviewerName || 'Khách hàng'}
                       </td>
-                      <td className="py-3.5 px-3 max-w-[200px]">
+                      <td className="py-3.5 px-2.5 max-w-[180px]">
                         <Link
                           to={`/product/${r.productId}`}
                           target="_blank"
@@ -353,12 +354,12 @@ export const AdminReviewsPage: React.FC = () => {
                           <span>{r.rating}</span>
                         </div>
                       </td>
-                      <td className="py-3.5 px-3 max-w-sm">
+                      <td className="py-3.5 px-2.5 max-w-xs">
                         <div className="text-xs text-warm-text line-clamp-2" title={r.content}>
                           {r.content}
                         </div>
                       </td>
-                      <td className="py-3.5 px-3 whitespace-nowrap">
+                      <td className="py-3.5 px-2.5 whitespace-nowrap hidden md:table-cell">
                         <div className="flex flex-col gap-1">
                           {r.isSpam ? (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-100 text-red-800 border border-red-300 font-bold text-[10px] w-max">
@@ -376,8 +377,8 @@ export const AdminReviewsPage: React.FC = () => {
                           )}
                         </div>
                       </td>
-                      <td className="py-3.5 px-3 font-mono text-warm-muted whitespace-nowrap">
-                        {r.createdAt ? new Date(r.createdAt).toLocaleDateString('vi-VN') : '—'}
+                      <td className="py-3.5 px-2.5 font-mono text-warm-muted whitespace-nowrap hidden xl:table-cell">
+                        {r.createdAt ? formatVnDateTime(r.createdAt, { dateOnly: true }) : '—'}
                       </td>
                       <td className="py-3.5 px-3 text-right">
                         <div className="flex items-center justify-end gap-1.5 flex-wrap">
@@ -479,10 +480,10 @@ export const AdminReviewsPage: React.FC = () => {
       <div className="p-4 rounded-xl bg-amber-50 border-2 border-warm-text shadow-brutal text-warm-text text-xs space-y-2">
         <div className="font-black flex items-center gap-1.5 uppercase text-amber-900">
           <Sparkles className="w-4 h-4 text-warm-primary" />
-          <span>Cơ chế Cache Thông Minh 2 Tầng (`review_summaries` PostgreSQL):</span>
+          <span>Cơ chế Cache Thông Minh 2 Tầng (PostgreSQL):</span>
         </div>
         <p className="leading-relaxed font-medium">
-          Mỗi sản phẩm lưu một bản ghi tóm tắt trong bảng `review_summaries` kèm mã băm `review_hash` của tập đánh giá hợp lệ. Khi người dùng mở trang chi tiết sản phẩm hoặc khi Admin kiểm duyệt đánh giá:
+          Mỗi sản phẩm lưu một bản ghi tóm tắt kèm mã băm của tập đánh giá hợp lệ. Khi người dùng mở trang chi tiết sản phẩm hoặc khi Admin kiểm duyệt đánh giá:
         </p>
         <ul className="list-disc pl-5 space-y-1 font-medium">
           <li><strong>Nếu tập đánh giá không đổi (Cache Hit):</strong> Trả ngay kết quả từ PostgreSQL (~5ms), tiết kiệm 100% token gọi Gemini LLM.</li>

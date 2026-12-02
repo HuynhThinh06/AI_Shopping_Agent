@@ -1,10 +1,12 @@
 package com.shoppingagent.audit;
 
+import com.shoppingagent.shared.security.ClientIpResolver;
 import com.shoppingagent.shared.security.UserPrincipal;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
@@ -35,6 +37,9 @@ public class AuditLogService {
     );
 
     private final AdminAuditLogRepository auditLogRepository;
+
+    @Autowired(required = false)
+    private ClientIpResolver clientIpResolver;
 
     /**
      * Ghi nhận thao tác của quản trị viên trong cùng transaction với nghiệp vụ chính.
@@ -164,17 +169,13 @@ public class AuditLogService {
     }
 
     private String resolveClientIp() {
+        if (clientIpResolver != null) {
+            return clientIpResolver.resolveCurrentClientIp();
+        }
         try {
             RequestAttributes attrs = RequestContextHolder.getRequestAttributes();
             if (attrs instanceof ServletRequestAttributes servletAttrs) {
                 HttpServletRequest req = servletAttrs.getRequest();
-                String xff = req.getHeader("X-Forwarded-For");
-                if (xff != null && !xff.isBlank()) {
-                    String first = xff.split(",")[0].trim();
-                    if (!first.isEmpty()) {
-                        return first.length() > 45 ? first.substring(0, 45) : first;
-                    }
-                }
                 String remote = req.getRemoteAddr();
                 if (remote != null && !remote.isBlank()) {
                     return remote.length() > 45 ? remote.substring(0, 45) : remote;

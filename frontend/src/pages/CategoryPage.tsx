@@ -14,6 +14,11 @@ import {
   getFavoriteIds,
 } from '../utils/storage';
 import {
+  formatSpecLabel,
+  formatSpecValue,
+  formatRatingDisplay,
+} from '../utils/specFormatter';
+import {
   Laptop,
   Smartphone,
   SlidersHorizontal,
@@ -26,6 +31,22 @@ import {
   ChevronRight,
 } from 'lucide-react';
 
+const parseBrandsFromParam = (raw: string | null): string[] => {
+  if (!raw) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  raw.split(',').forEach((part) => {
+    const clean = part.trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push(clean);
+    }
+  });
+  return result;
+};
+
 export const CategoryPage: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
@@ -35,16 +56,18 @@ export const CategoryPage: React.FC = () => {
   // Nguồn chân lý duy nhất từ URL (Single Source of Truth), loại trừ triệt để Stale State
   const rawType = (paramCode || searchParams.get('type') || 'laptop').toLowerCase().trim();
   const activeType = rawType.includes('phone') ? 'phone' : 'laptop';
+  const brandParam = searchParams.get('brand') || '';
 
   const [allCategoryProducts, setAllCategoryProducts] = useState<ProductDetailDTO[]>(() => {
     return queryCache.getPersistent<ProductDetailDTO[]>(`category_products_${activeType}`) || [];
   });
   const [facetGroups, setFacetGroups] = useState<CategoryFacetDTO[]>([]);
+  const [categoryCounts, setCategoryCounts] = useState<Record<string, number>>({});
   const [loadError, setLoadError] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(() => {
     return !queryCache.has(`category_products_${activeType}`);
   });
-  const [selectedBrands, setSelectedBrands] = useState<string[]>([]);
+  const [selectedBrands, setSelectedBrands] = useState<string[]>(() => parseBrandsFromParam(searchParams.get('brand')));
   const [priceRange, setPriceRange] = useState<string>('all');
   const [sortBy, setSortBy] = useState<string>('rating');
   const [currentPage, setCurrentPage] = useState<number>(0);
@@ -65,6 +88,29 @@ export const CategoryPage: React.FC = () => {
       window.removeEventListener('compare-updated', handleStorageUpdate);
       window.removeEventListener('favorites-updated', handleStorageUpdate);
       window.removeEventListener('auth-updated', handleStorageUpdate);
+    };
+  }, []);
+
+  // Load real category product counts once for switcher tabs
+  useEffect(() => {
+    let isMounted = true;
+    categoryApi
+      .getCategories()
+      .then((cats) => {
+        if (!isMounted || !Array.isArray(cats)) return;
+        const map: Record<string, number> = {};
+        cats.forEach((c) => {
+          if (c.code && typeof c.productCount === 'number') {
+            map[c.code.toLowerCase()] = c.productCount;
+          }
+        });
+        setCategoryCounts(map);
+      })
+      .catch(() => {
+        // Silent fallback: tab will omit count when API count is unavailable
+      });
+    return () => {
+      isMounted = false;
     };
   }, []);
 
@@ -105,7 +151,7 @@ export const CategoryPage: React.FC = () => {
         params: {
           categoryCode: cat,
           page: 0,
-          size: 100,
+          size: 200,
         },
       });
 
@@ -124,25 +170,49 @@ export const CategoryPage: React.FC = () => {
 
   useEffect(() => {
     setCurrentPage(0);
-    setSelectedBrands([]);
     setPriceRange('all');
     loadProducts(activeType);
   }, [activeType]);
 
-  // Dynamic Brand Extraction: Compute real counts from database products
+  useEffect(() => {
+    setSelectedBrands(parseBrandsFromParam(brandParam));
+    setCurrentPage(0);
+  }, [activeType, brandParam]);
+
+  // Dynamic Brand Extraction: Case-insensitive grouping to avoid duplicate brand casing
   const dynamicBrands = useMemo(() => {
-    const counts: Record<string, number> = {};
+    const groups: Record<string, { variants: Record<string, number>; total: number }> = {};
     allCategoryProducts.forEach((p) => {
       if (p.brand) {
-        const b = p.brand.trim();
-        counts[b] = (counts[b] || 0) + 1;
+        const clean = p.brand.trim();
+        if (!clean) return;
+        const key = clean.toLowerCase();
+        if (!groups[key]) {
+          groups[key] = { variants: {}, total: 0 };
+        }
+        groups[key].variants[clean] = (groups[key].variants[clean] || 0) + 1;
+        groups[key].total += 1;
       }
     });
 
-    return Object.entries(counts)
-      .map(([brand, count]) => ({ brand, count }))
+    return Object.values(groups)
+      .map((g) => {
+        const canonical = Object.entries(g.variants).sort(
+          (a, b) => b[1] - a[1] || a[0].localeCompare(b[0])
+        )[0][0];
+        return { brand: canonical, count: g.total };
+      })
       .sort((a, b) => b.count - a.count || a.brand.localeCompare(b.brand));
   }, [allCategoryProducts]);
+
+  const laptopCount =
+    activeType === 'laptop' && allCategoryProducts.length > 0
+      ? allCategoryProducts.length
+      : categoryCounts['laptop'];
+  const phoneCount =
+    activeType === 'phone' && allCategoryProducts.length > 0
+      ? allCategoryProducts.length
+      : categoryCounts['phone'];
 
   // Dynamic Price Options from backend facets or category-aware defaults
   const dynamicPriceOptions = useMemo(() => {
@@ -184,12 +254,13 @@ export const CategoryPage: React.FC = () => {
   const filteredProducts = useMemo(() => {
     let list = [...allCategoryProducts];
 
-    // Filter by Brand
+    // Filter by Brand (case-insensitive exact match)
     if (selectedBrands.length > 0) {
-      const lowerBrands = selectedBrands.map((b) => b.toLowerCase());
-      list = list.filter((p) =>
-        lowerBrands.some((b) => p.brand.toLowerCase() === b || p.brand.toLowerCase().includes(b))
-      );
+      const lowerBrands = selectedBrands.map((b) => b.trim().toLowerCase());
+      list = list.filter((p) => {
+        const pBrand = (p.brand || '').trim().toLowerCase();
+        return lowerBrands.includes(pBrand);
+      });
     }
 
     // Filter by Price Range
@@ -226,8 +297,18 @@ export const CategoryPage: React.FC = () => {
 
   const handleBrandToggle = (brand: string) => {
     setCurrentPage(0);
-    setSelectedBrands((prev) =>
-      prev.includes(brand) ? prev.filter((b) => b !== brand) : [...prev, brand]
+    const lowerTarget = brand.trim().toLowerCase();
+    const exists = selectedBrands.some((b) => b.trim().toLowerCase() === lowerTarget);
+    const nextBrands = exists
+      ? selectedBrands.filter((b) => b.trim().toLowerCase() !== lowerTarget)
+      : [...selectedBrands, brand];
+    setSelectedBrands(nextBrands);
+    setSearchParams(
+      {
+        type: activeType,
+        ...(nextBrands.length > 0 ? { brand: nextBrands.join(',') } : {}),
+      },
+      { replace: true }
     );
   };
 
@@ -240,6 +321,7 @@ export const CategoryPage: React.FC = () => {
     setSelectedBrands([]);
     setPriceRange('all');
     setCurrentPage(0);
+    setSearchParams({ type: activeType }, { replace: true });
   };
 
   const handleFavoriteToggle = (id: number) => {
@@ -311,7 +393,7 @@ export const CategoryPage: React.FC = () => {
             }`}
           >
             <Laptop className="w-4 h-4" />
-            <span>Laptop ({allCategoryProducts.length > 0 && activeType === 'laptop' ? allCategoryProducts.length : '88'})</span>
+            <span>Laptop{laptopCount != null ? ` (${laptopCount})` : ''}</span>
           </button>
           <button
             type="button"
@@ -326,7 +408,7 @@ export const CategoryPage: React.FC = () => {
             }`}
           >
             <Smartphone className="w-4 h-4" />
-            <span>Điện thoại ({allCategoryProducts.length > 0 && activeType === 'phone' ? allCategoryProducts.length : '84'})</span>
+            <span>Điện thoại{phoneCount != null ? ` (${phoneCount})` : ''}</span>
           </button>
         </div>
       </div>
@@ -363,7 +445,7 @@ export const CategoryPage: React.FC = () => {
               </div>
               <div className="space-y-1 max-h-60 overflow-y-auto pr-1">
                 {dynamicBrands.map(({ brand, count }) => {
-                  const isChecked = selectedBrands.includes(brand);
+                  const isChecked = selectedBrands.some((b) => b.trim().toLowerCase() === brand.toLowerCase());
                   return (
                     <label
                       key={brand}
@@ -561,6 +643,7 @@ export const CategoryPage: React.FC = () => {
                               type="button"
                               onClick={() => handleFavoriteToggle(p.id)}
                               title={fav ? 'Bỏ thích' : 'Lưu vào yêu thích'}
+                              aria-label={fav ? `Bỏ ${p.name} khỏi yêu thích` : `Lưu ${p.name} vào yêu thích`}
                               className="p-1.5 rounded-lg border border-warm-text hover:bg-warm-bg cursor-pointer transition-colors"
                             >
                               <Heart
@@ -573,6 +656,7 @@ export const CategoryPage: React.FC = () => {
                               type="button"
                               onClick={() => handleCompareToggle(p.id, p.categoryCode || activeType, p.name, p.specs)}
                               title={comp ? 'Đã thêm so sánh' : 'Thêm vào so sánh'}
+                              aria-label={comp ? `Bỏ ${p.name} khỏi so sánh` : `Thêm ${p.name} vào so sánh`}
                               className={`p-1.5 rounded-lg border border-warm-text cursor-pointer transition-colors ${
                                 comp ? 'bg-amber-400 text-warm-text' : 'hover:bg-warm-bg text-warm-muted'
                               }`}
@@ -610,19 +694,41 @@ export const CategoryPage: React.FC = () => {
                         </Link>
 
                         {/* Rating & Review Count */}
-                        <div className="flex items-center gap-1.5 mt-1.5 text-xs">
-                          <div className="flex items-center gap-0.5 text-amber-500 font-black">
-                            <Star className="w-3.5 h-3.5 fill-current" />
-                            <span>{p.avgRating ? p.avgRating.toFixed(1) : '5.0'}</span>
-                          </div>
-                          <span className="text-[11px] text-warm-muted font-medium">
-                            ({p.reviewCount} đánh giá)
-                          </span>
-                        </div>
+                        {(() => {
+                          const rDisplay = formatRatingDisplay(p.avgRating, p.reviewCount);
+                          return (
+                            <div className="flex items-center gap-1.5 mt-1.5 text-xs">
+                              <div className={`flex items-center gap-0.5 font-black ${rDisplay.hasRating ? 'text-amber-500' : 'text-warm-muted'}`}>
+                                <Star className={`w-3.5 h-3.5 ${rDisplay.hasRating ? 'fill-current' : 'text-stone-300'}`} />
+                                <span>{rDisplay.text}</span>
+                              </div>
+                              <span className="text-[11px] text-warm-muted font-medium">
+                                ({p.reviewCount ?? 0} đánh giá)
+                              </span>
+                            </div>
+                          );
+                        })()}
 
                         {/* Price */}
-                        <div className="mt-2 text-base font-black font-mono text-warm-primary-text">
-                          {formatPrice(p.price)}
+                        <div className="mt-2 flex flex-wrap items-baseline gap-2">
+                          <span className="text-base font-black font-mono text-warm-primary-text">
+                            {formatPrice(p.price)}
+                          </span>
+                          {p.originalPrice && p.originalPrice > p.price && (
+                            <>
+                              <span className="text-xs font-mono text-warm-muted line-through">
+                                {formatPrice(p.originalPrice)}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-300 text-[10px] font-black">
+                                -{p.discountPercent || Math.round(((p.originalPrice - p.price) / p.originalPrice) * 100)}%
+                              </span>
+                            </>
+                          )}
+                          {(p.offerCount ?? 0) > 1 && (
+                            <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 border border-indigo-300 text-[10px] font-black font-sans">
+                              So sánh {p.offerCount} nơi bán
+                            </span>
+                          )}
                         </div>
 
                         {/* Specs Tags */}
@@ -631,9 +737,9 @@ export const CategoryPage: React.FC = () => {
                             {Object.entries(p.specs).slice(0, 3).map(([k, v]) => (
                               <span
                                 key={k}
-                                className="px-2 py-0.5 bg-warm-bg rounded-md border border-warm-text/20 text-[10px] font-mono text-warm-muted font-bold"
+                                className="px-2 py-0.5 bg-warm-bg rounded-md border border-warm-text/20 text-[10px] text-warm-muted font-bold"
                               >
-                                {k}: {typeof v === 'object' ? JSON.stringify(v) : String(v)}
+                                {formatSpecLabel(k)}: {formatSpecValue(k, v, p.categoryCode || activeType)}
                               </span>
                             ))}
                           </div>

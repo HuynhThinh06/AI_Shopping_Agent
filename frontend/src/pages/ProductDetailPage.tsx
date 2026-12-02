@@ -1,9 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, Link, useLocation, useNavigate } from 'react-router-dom';
+import { apiClient } from '../api/client';
 import { productApi } from '../api/productApi';
 import { reviewApi } from '../api/reviewApi';
 import type { ProductDetailDTO } from '../types/product';
-import type { SummaryDTO, ReviewResponseDTO, ReviewCreateRequest } from '../types/review';
+import type { PageResponse, SummaryDTO, ReviewResponseDTO, ReviewCreateRequest } from '../types/review';
+import { formatCategoryLabel, formatRatingDisplay, formatSpecLabel, formatSpecValue } from '../utils/specFormatter';
+import { formatVnDateTime } from '../utils/dateFormat';
 import {
   getAuthUser,
   addUserReview,
@@ -13,12 +16,15 @@ import {
   isInCompare,
   type AuthUser,
 } from '../utils/storage';
+import { getSafeExternalUrl } from '../utils/urlSecurity';
+import { PriceHistoryChart } from '../components/product/PriceHistoryChart';
 import {
   Sparkles,
   Star,
   ExternalLink,
   Cpu,
   CheckCircle2,
+  AlertCircle,
   AlertTriangle,
   RefreshCw,
   MessageSquare,
@@ -115,43 +121,76 @@ export const ProductDetailPage: React.FC = () => {
     setIsComp(isInCompare(productId));
   };
 
-  const loadData = async () => {
+  const loadRelatedProducts = async (prodData: ProductDetailDTO, isCurrent: () => boolean) => {
+    // Load related products cùng ngành hàng và cùng phân khúc giá (±35%, mở rộng ±60% nếu thiếu) ở nền
+    try {
+      const minBand = Math.max(0, Math.round(prodData.price * 0.65));
+      const maxBand = Math.round(prodData.price * 1.35);
+      const relRes = await apiClient.get<PageResponse<ProductDetailDTO>>('/products', {
+        params: {
+          categoryCode: prodData.categoryCode,
+          minPrice: minBand,
+          maxPrice: maxBand,
+          page: 0,
+          size: 16,
+        },
+      });
+      if (!isCurrent()) return;
+      let candidates = (relRes.data?.content || []).filter((p) => p.id !== productId);
+      if (candidates.length < 3) {
+        const wideRes = await apiClient.get<PageResponse<ProductDetailDTO>>('/products', {
+          params: {
+            categoryCode: prodData.categoryCode,
+            minPrice: Math.max(0, Math.round(prodData.price * 0.40)),
+            maxPrice: Math.round(prodData.price * 1.60),
+            page: 0,
+            size: 16,
+          },
+        });
+        if (!isCurrent()) return;
+        candidates = (wideRes.data?.content || []).filter((p) => p.id !== productId);
+      }
+      if (candidates.length === 0) {
+        const sameCatRes = await apiClient.get<PageResponse<ProductDetailDTO>>('/products', {
+          params: { categoryCode: prodData.categoryCode, page: 0, size: 12 },
+        });
+        if (!isCurrent()) return;
+        candidates = (sameCatRes.data?.content || []).filter((p) => p.id !== productId);
+      }
+      candidates.sort((a, b) => Math.abs(a.price - prodData.price) - Math.abs(b.price - prodData.price));
+      setRelatedProducts(candidates.slice(0, 3));
+    } catch (e) {
+      console.warn('Lỗi tải gợi ý liên quan:', e);
+    }
+  };
+
+  const loadData = async (isCurrent: () => boolean = () => true) => {
     if (!productId) return;
     setLoadingProduct(true);
     setError(null);
+    setRelatedProducts([]);
+
+    // Kích hoạt song song summary & reviews ngay từ đầu (không đợi product xong mới gọi)
+    loadSummary();
+    loadReviews();
+
     try {
       const prodData = await productApi.getProductById(productId);
+      if (!isCurrent()) return;
       setProduct(prodData);
       if (prodData.imageUrls && prodData.imageUrls.length > 0) {
         setActiveImage(prodData.imageUrls[0]);
       } else {
         setActiveImage('');
       }
-
-      // Load related products
-      try {
-        const featured = await productApi.getFeaturedProducts(8);
-        const related = (featured || [])
-          .filter((p) => p.id !== productId && p.categoryCode === prodData.categoryCode)
-          .slice(0, 3);
-        setRelatedProducts(
-          related.length > 0
-            ? related
-            : (featured || []).filter((p) => p.id !== productId).slice(0, 3)
-        );
-      } catch (e) {
-        console.warn('Lỗi tải gợi ý liên quan:', e);
-      }
+      setLoadingProduct(false);
+      void loadRelatedProducts(prodData, isCurrent);
     } catch (err: any) {
+      if (!isCurrent()) return;
       console.error('Error fetching product:', err);
       setError('Không thể tìm thấy thông tin sản phẩm này.');
-    } finally {
       setLoadingProduct(false);
     }
-
-    // Load Summary & Reviews
-    loadSummary();
-    loadReviews();
   };
 
   const loadSummary = async () => {
@@ -188,8 +227,12 @@ export const ProductDetailPage: React.FC = () => {
   };
 
   useEffect(() => {
-    loadData();
+    let active = true;
+    loadData(() => active);
     window.scrollTo({ top: 0, behavior: 'smooth' });
+    return () => {
+      active = false;
+    };
   }, [productId]);
 
   const handleReviewSubmit = async (e: React.FormEvent) => {
@@ -274,37 +317,24 @@ export const ProductDetailPage: React.FC = () => {
     };
   };
 
-  // Handle Ask AI submit
-  const handleAskAiSubmit = (qText: string) => {
-    if (!qText.trim() || !product) return;
+  // Handle Ask AI submit via real Gemini endpoint
+  const handleAskAiSubmit = async (qText: string) => {
+    const cleanQ = qText.trim();
+    if (!cleanQ || !product) return;
     setAiThinking(true);
     setAiAnswer(null);
 
-    setTimeout(() => {
-      const qLower = qText.toLowerCase();
-      let ans = '';
-      const specs = (typeof product.specs === 'object' && product.specs) || {};
-
-      if (qLower.includes('game') || qLower.includes('chơi')) {
-        const vga = specs.vga || specs.gpu || '';
-        if (vga.toLowerCase().includes('rtx') || vga.toLowerCase().includes('gtx')) {
-          ans = `Sản phẩm được trang bị card đồ họa ${vga}, đủ sức cân tốt các tựa game Esport (LOL, FO4, Valorant) ở mức khung hình cao và chiến ổn định các game AAA đồ họa nặng ở thiết lập phù hợp.`;
-        } else {
-          ans = `Máy sử dụng GPU tích hợp (${vga || 'đồ họa Onboard'}), tối ưu cho các tác vụ làm việc, học tập, văn phòng và chơi tốt các game nhẹ như LOL, Đấu Trường Chân Lý.`;
-        }
-      } else if (qLower.includes('pin') || qLower.includes('thời lượng')) {
-        const b = specs.battery || 'tiêu chuẩn';
-        ans = `Dung lượng pin thực tế ${b} cho phép đáp ứng khoảng 6 - 8 tiếng với các tác vụ văn phòng cơ bản như lướt web, soạn thảo văn bản và xem video ở độ sáng trung bình.`;
-      } else if (qLower.includes('đồ họa') || qLower.includes('lập trình') || qLower.includes('code')) {
-        const ram = specs.ram || '8';
-        ans = `Với cấu hình vi xử lý ${specs.cpu || 'mạnh mẽ'} và RAM ${ram}GB, máy xử lý mượt mà việc chạy Docker, biên dịch mã nguồn, mở nhiều tab trình duyệt và chỉnh sửa ảnh Photoshop/Canva mượt mà.`;
-      } else {
-        ans = `Dựa trên phân tích thông số kỹ thuật của ${product.name}, sản phẩm hoàn toàn đáp ứng tốt nhu cầu của bạn trong phân khúc giá ${formatVnd(product.price)}. Điểm đánh giá trung bình từ người dùng thực tế đạt ${product.avgRating ? Number(product.avgRating).toFixed(1) : '5.0'}/5 sao.`;
-      }
-
-      setAiAnswer(ans);
+    try {
+      const res = await productApi.askAi(product.id, cleanQ);
+      setAiAnswer(res.answer || 'Chưa nhận được phản hồi từ trợ lý AI.');
+    } catch (err: any) {
+      const msg =
+        err?.response?.data?.message ||
+        'Không thể kết nối Google Gemini lúc này. Vui lòng thử lại sau ít giây.';
+      setAiAnswer(msg);
+    } finally {
       setAiThinking(false);
-    }, 600);
+    }
   };
 
   if (loadingProduct) {
@@ -331,6 +361,25 @@ export const ProductDetailPage: React.FC = () => {
 
   const isPhone = (product.categoryCode || '').toLowerCase().includes('phone');
   const vendorInfo = getVendorProvenance(product);
+  const retailerOffers = (product.offers || []).filter((o) => o.isActive !== false);
+  const activeOfferPrices = retailerOffers.filter((o) => o.inStock && o.price > 0).map((o) => o.price);
+  const minOfferPrice = activeOfferPrices.length > 0 ? Math.min(...activeOfferPrices) : product.price;
+  const maxOfferPrice = activeOfferPrices.length > 0 ? Math.max(...activeOfferPrices) : product.price;
+  const offerSpread = maxOfferPrice - minOfferPrice;
+
+  const getRetailerBadgeStyle = (code?: string) => {
+    const c = (code || '').toUpperCase();
+    if (c === 'TGDD' || c === 'DMX' || c === 'TOPZONE') {
+      return 'bg-amber-100 text-amber-950 border-amber-400';
+    }
+    if (c === 'CELLPHONES') {
+      return 'bg-rose-100 text-rose-900 border-rose-400';
+    }
+    if (c === 'FPTSHOP') {
+      return 'bg-indigo-100 text-indigo-900 border-indigo-400';
+    }
+    return 'bg-warm-surface text-warm-text border-warm-border';
+  };
   const specs = (typeof product.specs === 'object' && product.specs) || {};
 
   // Quick specs calculation
@@ -446,8 +495,8 @@ export const ProductDetailPage: React.FC = () => {
         { key: 'resolution', label: 'Độ phân giải màn hình' },
         { key: 'refresh_rate', label: 'Tần số quét màn hình', format: (v: any) => String(v).includes('Hz') ? v : `${v} Hz` },
         { key: 'panel', label: 'Công nghệ màn hình' },
-        { key: 'rear_camera', label: 'Camera sau' },
-        { key: 'front_camera', label: 'Camera trước' },
+        { key: 'rear_camera', label: 'Camera sau', format: (v: any) => formatSpecValue('rear_camera', v, 'phone') },
+        { key: 'front_camera', label: 'Camera trước', format: (v: any) => formatSpecValue('front_camera', v, 'phone') },
       ],
     },
     {
@@ -461,8 +510,25 @@ export const ProductDetailPage: React.FC = () => {
     },
   ];
 
+  const categoryType = isPhone ? 'phone' : 'laptop';
   const specGroups = isPhone ? phoneGroups : laptopGroups;
   const renderedKeys = new Set<string>();
+  const effectiveReviewCount = product.reviewCount ?? reviews.length ?? 0;
+  const productRatingDisplay = formatRatingDisplay(product.avgRating, effectiveReviewCount);
+  const askAiSuggestions = isPhone
+    ? [
+        'Camera máy này chụp đêm và quay video 4K có ổn không?',
+        'Thời lượng pin và tốc độ sạc dùng hỗn hợp cả ngày thế nào?',
+        'Chipset này chơi game Liên Quân, Genshin Impact có mượt không?',
+      ]
+    : [
+        'Máy này chơi game eSports hay đồ họa nặng ổn không?',
+        'Thời lượng pin thực tế dùng văn phòng được mấy tiếng?',
+        'Cấu hình này lập trình, chạy Docker và chỉnh sửa ảnh mượt không?',
+      ];
+  const brandCategoryUrl = product.brand
+    ? `/category?type=${categoryType}&brand=${encodeURIComponent(product.brand.trim())}`
+    : `/category?type=${categoryType}`;
 
   return (
     <div className="space-y-8 py-4">
@@ -470,11 +536,11 @@ export const ProductDetailPage: React.FC = () => {
       <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs font-bold text-warm-muted">
         <Link to="/" className="hover:text-amber-700">Trang chủ</Link>
         <span>/</span>
-        <Link to={`/search?q=${product.categoryCode}`} className="hover:text-amber-700 capitalize">
+        <Link to={`/category?type=${categoryType}`} className="hover:text-amber-700">
           {isPhone ? 'Điện thoại' : 'Laptop'}
         </Link>
         <span>/</span>
-        <Link to={`/search?q=${product.brand}`} className="hover:text-amber-700 uppercase">
+        <Link to={brandCategoryUrl} className="hover:text-amber-700 uppercase">
           {product.brand}
         </Link>
         <span>/</span>
@@ -551,8 +617,8 @@ export const ProductDetailPage: React.FC = () => {
             <span className="px-3 py-1 rounded-lg border-2 border-warm-border bg-amber-200 text-amber-950 text-xs font-black uppercase tracking-wider shadow-brutal-xs">
               {product.brand ? `${product.brand.toUpperCase()} CHÍNH HÃNG` : 'CHÍNH HÃNG 100%'}
             </span>
-            <span className="px-2.5 py-0.5 rounded-lg border border-warm-border bg-sky-100 text-sky-900 text-xs font-bold uppercase">
-              {product.categoryCode}
+            <span className="px-2.5 py-0.5 rounded-lg border border-warm-border bg-sky-100 text-sky-900 text-xs font-bold">
+              {formatCategoryLabel(product.categoryCode)}
             </span>
             {product.sku && (
               <span className="text-[11px] text-warm-muted font-mono font-bold">
@@ -561,93 +627,245 @@ export const ProductDetailPage: React.FC = () => {
             )}
           </div>
 
+          {product.isActive === false && (
+            <div className="p-3 rounded-xl bg-amber-50 border-2 border-amber-400 text-amber-900 text-xs font-bold flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 text-amber-600" />
+              <span>Sản phẩm này hiện đang ở trạng thái Ngừng bán (chỉ Quản trị viên mới xem được).</span>
+            </div>
+          )}
+
           <h1 className="text-xl sm:text-2xl lg:text-3xl font-black text-warm-text tracking-tight">
             {product.name}
           </h1>
 
           <div className="flex items-center gap-3 text-xs font-bold text-warm-muted">
             <div className="flex items-center gap-1 text-amber-600">
-              <Star className="w-4 h-4 fill-current" />
-              <span>{product.avgRating ? Number(product.avgRating).toFixed(1) : '5.0'}</span>
+              <Star className={`w-4 h-4 ${productRatingDisplay.hasRating ? 'fill-current' : 'text-warm-muted'}`} />
+              <span>{productRatingDisplay.hasRating ? productRatingDisplay.text : 'Chưa có đánh giá'}</span>
             </div>
             <span>•</span>
-            <span>{product.reviewCount || reviews.length || 0} bài đánh giá xác thực từ người dùng</span>
+            <span>{effectiveReviewCount} bài đánh giá xác thực từ người dùng</span>
           </div>
 
-          {/* Honest Pricing Block (No fake discount or fake original price) */}
+          {/* Promotional & List Pricing Block */}
           <div className="p-5 rounded-2xl border-2 border-warm-border bg-warm-bg flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-brutal-xs">
             <div>
-              <div className="text-xs text-warm-muted font-bold flex items-center gap-2">
-                <span>Giá bán niêm yết chính hãng:</span>
-                <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-black border border-emerald-300">
-                  {product.stockQuantity && product.stockQuantity > 0 ? 'Còn hàng' : 'Sẵn sàng giao'}
+              <div className="text-xs text-warm-muted font-bold flex flex-wrap items-center gap-2">
+                <span>
+                  {retailerOffers.length >= 2
+                    ? `Giá tốt nhất từ ${retailerOffers.length} nơi bán:`
+                    : product.originalPrice && product.originalPrice > product.price
+                    ? 'Giá khuyến mãi hôm nay:'
+                    : 'Giá bán hiện tại:'}
                 </span>
+                {product.isActive === false ? (
+                  <span className="px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 text-[10px] font-black border border-rose-300">
+                    Ngừng bán
+                  </span>
+                ) : (
+                  <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-black border border-emerald-300">
+                    {product.stockQuantity && product.stockQuantity > 0 ? 'Còn hàng' : 'Sẵn sàng giao'}
+                  </span>
+                )}
+                {product.originalPrice && product.originalPrice > product.price && (
+                  <span className="px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 text-[10px] font-black border border-rose-300">
+                    -{product.discountPercent || Math.round(((product.originalPrice - product.price) / product.originalPrice) * 100)}%
+                  </span>
+                )}
               </div>
-              <div className="text-3xl sm:text-4xl font-black text-amber-700 mt-1">
-                {formatVnd(product.price)}
+              <div className="flex flex-wrap items-baseline gap-2.5 mt-1">
+                <span className="text-3xl sm:text-4xl font-black text-amber-700">
+                  {formatVnd(product.price)}
+                </span>
+                {product.originalPrice && product.originalPrice > product.price && (
+                  <span className="text-sm sm:text-base font-bold text-warm-muted line-through">
+                    {formatVnd(product.originalPrice)}
+                  </span>
+                )}
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-bold">
+                {product.originalPrice && product.originalPrice > product.price && (
+                  <span className="text-emerald-700">
+                    Tiết kiệm {formatVnd(product.originalPrice - product.price)}
+                  </span>
+                )}
+                {product.priceUpdatedAt && (
+                  <span className="text-warm-muted">
+                    Cập nhật giá: {formatVnDateTime(product.priceUpdatedAt)}
+                  </span>
+                )}
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={handleFavoriteToggle}
-                className={`px-3 py-2.5 rounded-xl border-2 transition-all flex items-center gap-1.5 text-xs font-black shadow-brutal-xs cursor-pointer ${
+                className={`px-3 py-2.5 rounded-xl border-2 transition-all flex items-center gap-1.5 text-xs font-black shadow-brutal-xs whitespace-nowrap shrink-0 cursor-pointer ${
                   isFav
                     ? 'bg-rose-100 border-rose-600 text-rose-800'
                     : 'bg-warm-surface border-warm-border text-warm-text hover:bg-rose-50'
                 }`}
               >
-                <Heart className={`w-4 h-4 ${isFav ? 'text-rose-600 fill-rose-600' : 'text-warm-muted'}`} />
+                <Heart className={`w-4 h-4 shrink-0 ${isFav ? 'text-rose-600 fill-rose-600' : 'text-warm-muted'}`} />
                 <span>{isFav ? 'Đã lưu' : 'Lưu'}</span>
               </button>
 
               <button
                 type="button"
                 onClick={handleCompareToggle}
-                className={`px-3 py-2.5 rounded-xl border-2 transition-all flex items-center gap-1.5 text-xs font-black shadow-brutal-xs cursor-pointer ${
+                className={`px-3 py-2.5 rounded-xl border-2 transition-all flex items-center gap-1.5 text-xs font-black shadow-brutal-xs whitespace-nowrap shrink-0 cursor-pointer ${
                   isComp
                     ? 'bg-amber-400 border-warm-border text-warm-text'
                     : 'bg-warm-surface border-warm-border text-warm-text hover:bg-warm-secondary'
                 }`}
               >
-                <Scale className="w-4 h-4 text-warm-text" />
+                <Scale className="w-4 h-4 shrink-0 text-warm-text" />
                 <span>{isComp ? '✓ Đang so sánh' : '+ So sánh'}</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setIsAskAiOpen(true)}
-                className="brutal-btn px-4 py-2.5 text-xs font-black shadow-brutal-xs flex items-center gap-1.5 cursor-pointer"
+                className="brutal-btn px-4 py-2.5 text-xs font-black shadow-brutal-xs flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <Sparkles className="w-3.5 h-3.5" />
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
                 <span>Hỏi AI</span>
               </button>
             </div>
           </div>
 
-          {/* Source Provenance Referral Card */}
-          <div className="p-3.5 rounded-xl border-2 border-warm-border bg-warm-subtle flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-            <div>
-              <span className="text-[11px] font-extrabold text-warm-muted uppercase tracking-wider block">
-                Nguồn đối soát &amp; phân phối:
-              </span>
-              <div className="font-black text-warm-text mt-0.5 flex items-center gap-1.5">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                <span>{vendorInfo.name}</span>
+          {/* Multi-Retailer Price Comparison Matrix */}
+          <div className="p-4 rounded-xl border-2 border-warm-border bg-warm-subtle space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <span className="text-[11px] font-extrabold text-warm-muted uppercase tracking-wider block">
+                  So Sánh Giá Tại Các Hệ Thống Bán Lẻ
+                </span>
+                <p className="text-[11px] font-bold text-warm-text mt-0.5">
+                  {retailerOffers.length >= 2
+                    ? offerSpread > 0
+                      ? `Đang đối soát ${retailerOffers.length} nơi bán • Chênh lệch đến ${formatVnd(offerSpread)}`
+                      : `Đang đối soát ${retailerOffers.length} hệ thống bán lẻ chính hãng`
+                    : vendorInfo.name}
+                </p>
               </div>
+              {retailerOffers.length >= 2 && offerSpread > 0 && (
+                <span className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-900 border border-emerald-400 text-[10px] font-black">
+                  Tiết kiệm tối đa {formatVnd(offerSpread)}
+                </span>
+              )}
             </div>
 
-            {product.productUrl && (
-              <a
-                href={product.productUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="brutal-btn px-3 py-1.5 text-xs font-bold shadow-brutal-xs flex items-center justify-center gap-1 self-start sm:self-auto"
-              >
-                <span>Xem tại {vendorInfo.badge}</span>
-                <ExternalLink className="w-3.5 h-3.5" />
-              </a>
+            {retailerOffers.length > 0 ? (
+              <div className="space-y-2">
+                {retailerOffers.map((offer) => {
+                  const safeUrl = getSafeExternalUrl(offer.productUrl);
+                  const discount =
+                    offer.discountPercent ||
+                    (offer.originalPrice && offer.originalPrice > offer.price
+                      ? Math.round(((offer.originalPrice - offer.price) / offer.originalPrice) * 100)
+                      : null);
+                  return (
+                    <div
+                      key={offer.id || offer.productUrl}
+                      className={`p-3 rounded-xl border-2 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 transition-all ${
+                        offer.bestPrice
+                          ? 'border-emerald-500 ring-1 ring-emerald-200 shadow-brutal-xs'
+                          : 'border-warm-border'
+                      }`}
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`px-2 py-0.5 rounded-md border text-[10px] font-black uppercase ${getRetailerBadgeStyle(
+                              offer.retailerCode
+                            )}`}
+                          >
+                            {offer.retailerName}
+                          </span>
+                          {offer.bestPrice && (
+                            <span className="px-2 py-0.5 rounded-md bg-emerald-500 text-white text-[10px] font-black">
+                              Giá tốt nhất
+                            </span>
+                          )}
+                          <span
+                            className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${
+                              offer.inStock
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                                : 'bg-stone-100 text-stone-600 border-stone-300'
+                            }`}
+                          >
+                            {offer.inStock ? 'Còn hàng' : 'Tạm hết hàng'}
+                          </span>
+                        </div>
+                        {offer.lastSyncedAt && (
+                          <div className="text-[10px] text-warm-muted font-medium">
+                            Đồng bộ: {formatVnDateTime(offer.lastSyncedAt, { shortDateTime: true })}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between sm:justify-end gap-3 shrink-0">
+                        <div className="text-left sm:text-right">
+                          <div className="flex items-baseline gap-1.5 sm:justify-end">
+                            <span
+                              className={`text-sm font-black font-mono ${
+                                offer.bestPrice ? 'text-emerald-700' : 'text-amber-700'
+                              }`}
+                            >
+                              {formatVnd(offer.price)}
+                            </span>
+                            {discount && discount > 0 && (
+                              <span className="px-1 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-300 text-[10px] font-black">
+                                -{discount}%
+                              </span>
+                            )}
+                          </div>
+                          {offer.originalPrice && offer.originalPrice > offer.price && (
+                            <div className="text-[11px] font-bold font-mono text-warm-muted line-through">
+                              {formatVnd(offer.originalPrice)}
+                            </div>
+                          )}
+                        </div>
+
+                        {safeUrl && (
+                          <a
+                            href={safeUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="brutal-btn px-3 py-1.5 text-xs font-bold shadow-brutal-xs inline-flex items-center gap-1 whitespace-nowrap"
+                          >
+                            <span>Đến nơi bán</span>
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
+                <div className="font-black text-warm-text flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                  <span>{vendorInfo.name}</span>
+                </div>
+                {(() => {
+                  const safeProductUrl = getSafeExternalUrl(product.productUrl);
+                  return safeProductUrl ? (
+                    <a
+                      href={safeProductUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="brutal-btn px-3 py-1.5 text-xs font-bold shadow-brutal-xs flex items-center justify-center gap-1 self-start sm:self-auto"
+                    >
+                      <span>Xem tại {vendorInfo.badge}</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  ) : null;
+                })()}
+              </div>
             )}
           </div>
 
@@ -673,6 +891,9 @@ export const ProductDetailPage: React.FC = () => {
         </div>
       </section>
 
+      {/* 2.5 Daily Promotional Price History Chart */}
+      <PriceHistoryChart productId={product.id} />
+
       {/* 3. AI Smart Summary Section */}
       <section className="brutal-card p-6 sm:p-8 bg-warm-surface space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b-2 border-warm-border/10">
@@ -691,7 +912,7 @@ export const ProductDetailPage: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2">
-            {summary && (
+            {summary && (effectiveReviewCount > 0 || Boolean(summary.pros) || Boolean(summary.cons)) && (
               <span
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border-2 border-warm-border text-xs font-black shadow-brutal-xs ${
                   summary.cached
@@ -730,7 +951,7 @@ export const ProductDetailPage: React.FC = () => {
             <Loader2 className="w-5 h-5 animate-spin text-amber-500" />
             <span>Đang tạo tóm tắt AI đa chiều...</span>
           </div>
-        ) : summary ? (
+        ) : summary && effectiveReviewCount > 0 ? (
           <div className="space-y-4">
             <div className="p-4 rounded-xl border border-warm-border bg-amber-50/70 text-xs sm:text-sm font-medium text-amber-950 leading-relaxed">
               {summary.summaryText}
@@ -755,6 +976,10 @@ export const ProductDetailPage: React.FC = () => {
               const prosList = parseProsCons(summary.pros);
               const consList = parseProsCons(summary.cons);
 
+              if (prosList.length === 0 && consList.length === 0) {
+                return null;
+              }
+
               return (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
                   {/* Pros */}
@@ -763,13 +988,13 @@ export const ProductDetailPage: React.FC = () => {
                       <CheckCircle2 className="w-4 h-4 text-emerald-600" />
                       <span>Ưu điểm nổi bật</span>
                     </div>
-                    <ul className="space-y-1 font-semibold text-emerald-950 pl-5 list-disc">
-                      {prosList.length > 0 ? (
-                        prosList.map((pro, i) => <li key={i}>{pro}</li>)
-                      ) : (
-                        <li>Hiệu năng mạnh mẽ và độ bền cao</li>
-                      )}
-                    </ul>
+                    {prosList.length > 0 ? (
+                      <ul className="space-y-1 font-semibold text-emerald-950 pl-5 list-disc">
+                        {prosList.map((pro, i) => <li key={i}>{pro}</li>)}
+                      </ul>
+                    ) : (
+                      <p className="font-medium text-emerald-900">Chưa có đủ ý kiến để tách ưu điểm cụ thể.</p>
+                    )}
                   </div>
 
                   {/* Cons */}
@@ -778,21 +1003,21 @@ export const ProductDetailPage: React.FC = () => {
                       <AlertTriangle className="w-4 h-4 text-amber-600" />
                       <span>Điểm cần lưu ý</span>
                     </div>
-                    <ul className="space-y-1 font-semibold text-amber-950 pl-5 list-disc">
-                      {consList.length > 0 ? (
-                        consList.map((con, i) => <li key={i}>{con}</li>)
-                      ) : (
-                        <li>Giá thành tương xứng phân khúc cao cấp</li>
-                      )}
-                    </ul>
+                    {consList.length > 0 ? (
+                      <ul className="space-y-1 font-semibold text-amber-950 pl-5 list-disc">
+                        {consList.map((con, i) => <li key={i}>{con}</li>)}
+                      </ul>
+                    ) : (
+                      <p className="font-medium text-amber-900">Chưa ghi nhận phản hồi tiêu cực nổi bật.</p>
+                    )}
                   </div>
                 </div>
               );
             })()}
           </div>
         ) : (
-          <div className="py-6 text-center text-warm-muted text-xs font-semibold">
-            Chưa có tóm tắt AI cho sản phẩm này. Hãy bấm &quot;Làm mới tóm tắt&quot; để kích hoạt.
+          <div className="p-4 rounded-xl border border-dashed border-warm-border bg-warm-bg text-center text-warm-muted text-xs font-semibold">
+            {summary?.summaryText || 'Chưa có đánh giá nào từ người dùng để AI tổng hợp. Hãy là người đầu tiên chia sẻ trải nghiệm bên dưới!'}
           </div>
         )}
       </section>
@@ -865,12 +1090,13 @@ export const ProductDetailPage: React.FC = () => {
                 {Object.keys(specs)
                   .filter((k) => !renderedKeys.has(k.toLowerCase()) && specs[k] !== null && specs[k] !== undefined && specs[k] !== '')
                   .map((k) => {
-                    const label = k.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase());
+                    const label = formatSpecLabel(k);
+                    const formattedVal = formatSpecValue(k, specs[k], product.categoryCode);
                     return (
                       <div key={k} className="flex justify-between py-1.5 border-b border-warm-border/10">
                         <span className="text-warm-muted font-medium">{label}</span>
                         <span className="font-bold text-warm-text text-right max-w-[60%] break-words">
-                          {String(specs[k])}
+                          {formattedVal}
                         </span>
                       </div>
                     );
@@ -899,16 +1125,17 @@ export const ProductDetailPage: React.FC = () => {
               const itemSpecs = (typeof item.specs === 'object' && item.specs) || {};
               const sub = [
                 itemSpecs.cpu || itemSpecs.chipset || '',
-                itemSpecs.ram ? itemSpecs.ram + 'GB RAM' : '',
-                itemSpecs.storage ? (String(itemSpecs.storage).includes('GB') ? itemSpecs.storage : itemSpecs.storage + 'GB') : '',
+                itemSpecs.ram ? formatSpecValue('ram', itemSpecs.ram, item.categoryCode) + ' RAM' : '',
+                itemSpecs.storage ? formatSpecValue('storage', itemSpecs.storage, item.categoryCode) : '',
               ].filter(Boolean).join(' • ');
 
               const badges = [
-                { text: 'Top Hiệu Năng', cls: 'bg-amber-100 text-amber-900 border-amber-300' },
-                { text: 'Lựa Chọn Tốt', cls: 'bg-sky-100 text-sky-900 border-sky-300' },
-                { text: 'Giá Cạnh Tranh', cls: 'bg-emerald-100 text-emerald-900 border-emerald-300' },
+                { text: 'Cùng tầm giá', cls: 'bg-amber-100 text-amber-900 border-amber-300' },
+                { text: 'Đáng cân nhắc', cls: 'bg-sky-100 text-sky-900 border-sky-300' },
+                { text: 'Cùng phân khúc', cls: 'bg-emerald-100 text-emerald-900 border-emerald-300' },
               ];
               const badge = badges[idx % badges.length];
+              const relRating = formatRatingDisplay(item.avgRating, item.reviewCount);
 
               return (
                 <div key={item.id} className="brutal-card p-5 bg-warm-surface flex flex-col justify-between">
@@ -918,7 +1145,7 @@ export const ProductDetailPage: React.FC = () => {
                         {badge.text}
                       </span>
                       <span className="text-xs font-black text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
-                        ★ {item.avgRating ? Number(item.avgRating).toFixed(1) : '4.8'}
+                        {relRating.hasRating ? `★ ${relRating.text}` : 'Mới'}
                       </span>
                     </div>
 
@@ -926,6 +1153,7 @@ export const ProductDetailPage: React.FC = () => {
                       <img
                         src={(item.imageUrls && item.imageUrls[0]) || 'https://images.unsplash.com/photo-1517336714731-489689fd1ca8?w=300'}
                         alt={item.name}
+                        loading="lazy"
                         className="w-full h-full object-contain"
                         onError={(e) => {
                           (e.target as any).src = 'https://images.unsplash.com/photo-1517336714731-489689fd1ca8?w=300';
@@ -980,9 +1208,11 @@ export const ProductDetailPage: React.FC = () => {
 
           <div className="flex items-center gap-2">
             <span className="text-2xl font-black text-amber-500">
-              {product.avgRating ? Number(product.avgRating).toFixed(1) : '5.0'}
+              {productRatingDisplay.hasRating ? productRatingDisplay.text : '—'}
             </span>
-            <span className="text-xs font-bold text-warm-muted">/ 5 sao</span>
+            <span className="text-xs font-bold text-warm-muted">
+              {productRatingDisplay.hasRating ? '/ 5 sao' : 'Chưa có đánh giá'}
+            </span>
           </div>
         </div>
 
@@ -998,6 +1228,7 @@ export const ProductDetailPage: React.FC = () => {
                   <button
                     key={star}
                     type="button"
+                    aria-label={`Chọn ${star} sao`}
                     onClick={() => setRating(star)}
                     className="p-1 text-amber-500 hover:scale-110 transition-transform cursor-pointer"
                   >
@@ -1088,7 +1319,7 @@ export const ProductDetailPage: React.FC = () => {
 
                 {rev.createdAt && (
                   <div className="text-[10px] text-warm-muted">
-                    {new Date(rev.createdAt).toLocaleDateString('vi-VN')}
+                    {formatVnDateTime(rev.createdAt, { dateOnly: true })}
                   </div>
                 )}
               </div>
@@ -1099,7 +1330,7 @@ export const ProductDetailPage: React.FC = () => {
 
       {/* 7. Interactive "Hỏi AI về sản phẩm" Modal */}
       {isAskAiOpen && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="brutal-card p-6 bg-warm-surface w-full max-w-lg space-y-4">
             <div className="flex items-center justify-between pb-3 border-b-2 border-warm-border/10">
               <h3 className="text-base font-extrabold text-warm-text flex items-center gap-2">
@@ -1108,6 +1339,7 @@ export const ProductDetailPage: React.FC = () => {
               </h3>
               <button
                 type="button"
+                aria-label="Đóng hộp thoại Hỏi AI"
                 onClick={() => setIsAskAiOpen(false)}
                 className="text-warm-muted hover:text-warm-text font-black text-sm p-1 cursor-pointer"
               >
@@ -1119,11 +1351,7 @@ export const ProductDetailPage: React.FC = () => {
             <div className="space-y-1.5 text-xs">
               <span className="font-bold text-warm-muted text-[11px] uppercase">Gợi ý câu hỏi nhanh:</span>
               <div className="flex flex-wrap gap-1.5">
-                {[
-                  'Máy này chơi game Genshin Impact hay LOL ổn không?',
-                  'Thời lượng pin thực tế dùng văn phòng được mấy tiếng?',
-                  'Cấu hình này làm đồ họa Photoshop và dựng video mượt không?',
-                ].map((chip, idx) => (
+                {askAiSuggestions.map((chip, idx) => (
                   <button
                     key={idx}
                     type="button"

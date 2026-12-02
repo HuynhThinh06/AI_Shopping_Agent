@@ -6,6 +6,7 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 
@@ -21,6 +22,9 @@ public class ProductDetailDTO {
     private String name;
     private String brand;
     private Long price;
+    private Long originalPrice;
+    private Integer discountPercent;
+    private LocalDateTime priceUpdatedAt;
     private Integer stockQuantity;
     private Boolean isActive;
     private String productUrl;
@@ -28,4 +32,6 @@ public class ProductDetailDTO {
     private Integer reviewCount;
     private Map<String, Object> specs;
     private List<String> imageUrls;
+    private Integer offerCount;
+    private List<ProductOfferDTO> offers;
 }

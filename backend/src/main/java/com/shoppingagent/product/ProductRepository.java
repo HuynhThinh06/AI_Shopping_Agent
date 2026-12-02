@@ -29,7 +29,7 @@ public interface ProductRepository extends JpaRepository<Product, Long> {
                    OR (:brand = 'iPhone' AND (LOWER(p.brand) = 'apple' OR LOWER(p.name) LIKE '%iphone%')))
               AND (:budgetMin IS NULL OR p.price >= :budgetMin)
               AND (:budgetMax IS NULL OR p.price <= :budgetMax)
-            ORDER BY p.avgRating DESC NULLS LAST
+            ORDER BY p.avgRating DESC NULLS LAST, p.id ASC
             """)
     List<Product> findCandidates(@Param("categoryCode") String categoryCode,
                                   @Param("brand") String brand,
@@ -113,7 +113,9 @@ public interface ProductRepository extends JpaRepository<Product, Long> {
               AND (:maxPrice     IS NULL OR p.price         <= :maxPrice)
               AND (:keyword      IS NULL OR :keyword = ''
                    OR LOWER(p.name)  LIKE LOWER(CONCAT('%', :keyword, '%'))
-                   OR LOWER(p.brand) LIKE LOWER(CONCAT('%', :keyword, '%')))
+                   OR LOWER(p.brand) LIKE LOWER(CONCAT('%', :keyword, '%'))
+                   OR LOWER(p.sku)   LIKE LOWER(CONCAT('%', :keyword, '%'))
+                   OR CAST(p.id AS string) = :keyword)
             """,
         countQuery = """
             SELECT COUNT(p) FROM Product p
@@ -124,7 +126,9 @@ public interface ProductRepository extends JpaRepository<Product, Long> {
               AND (:maxPrice     IS NULL OR p.price         <= :maxPrice)
               AND (:keyword      IS NULL OR :keyword = ''
                    OR LOWER(p.name)  LIKE LOWER(CONCAT('%', :keyword, '%'))
-                   OR LOWER(p.brand) LIKE LOWER(CONCAT('%', :keyword, '%')))
+                   OR LOWER(p.brand) LIKE LOWER(CONCAT('%', :keyword, '%'))
+                   OR LOWER(p.sku)   LIKE LOWER(CONCAT('%', :keyword, '%'))
+                   OR CAST(p.id AS string) = :keyword)
             """
     )
     Page<Product> searchProductsWithInactive(
@@ -154,6 +158,9 @@ public interface ProductRepository extends JpaRepository<Product, Long> {
     List<Object[]> findBrandCountsByCategoryCode(@Param("code") String code);
 
     java.util.Optional<Product> findBySku(String sku);
+
+    @Query("SELECT p FROM Product p WHERE p.isActive = TRUE AND p.productUrl IS NOT NULL AND TRIM(p.productUrl) <> '' ORDER BY p.id ASC")
+    List<Product> findActiveWithProductUrl();
 
     @org.springframework.data.jpa.repository.EntityGraph(attributePaths = {"category", "images"})
     @Query("""

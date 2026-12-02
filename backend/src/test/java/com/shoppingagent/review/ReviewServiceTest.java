@@ -1,11 +1,13 @@
 package com.shoppingagent.review;
 
+import com.shoppingagent.admin.UserRepository;
 import com.shoppingagent.product.ProductNotFoundException;
 import com.shoppingagent.product.ProductRepository;
 import com.shoppingagent.review.dto.ReviewCreateRequest;
 import com.shoppingagent.review.dto.ReviewResponseDTO;
 import com.shoppingagent.shared.entity.Product;
 import com.shoppingagent.shared.entity.Review;
+import com.shoppingagent.shared.entity.User;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -18,6 +20,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -175,5 +178,49 @@ class ReviewServiceTest {
 
         // Kiểm tra KHÔNG gọi cập nhật stats cho sản phẩm
         verify(productRepository, never()).save(any(Product.class));
+    }
+
+    @Test
+    @DisplayName("Bảo mật: Gắn đúng User từ JWT và ghi đè reviewerName chống giả mạo tên người khác")
+    void shouldBindAuthenticatedUserAndUseCanonicalDisplayName() {
+        UserRepository mockUserRepo = mock(UserRepository.class);
+        ReflectionTestUtils.setField(reviewService, "userRepository", mockUserRepo);
+
+        User authUser = User.builder()
+                .id(7)
+                .username("real_user")
+                .displayName("Nguyễn Văn Thật")
+                .build();
+
+        ReviewCreateRequest request = new ReviewCreateRequest();
+        request.setReviewerName("Admin Giả Mạo");
+        request.setContent("Laptop chạy rất ổn định và mát mẻ.");
+        request.setRating((short) 5);
+
+        when(productRepository.findById(1L)).thenReturn(Optional.of(sampleProduct));
+        when(mockUserRepo.findById(7)).thenReturn(Optional.of(authUser));
+        when(reviewRepository.save(any(Review.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(reviewRepository.countByProductIdAndIsActiveTrue(1L)).thenReturn(1L);
+        when(reviewRepository.calculateAvgRating(1L)).thenReturn(5.0);
+
+        ReviewResponseDTO res = reviewService.createReview(1L, request, 7);
+
+        assertEquals("Nguyễn Văn Thật", res.getReviewerName());
+        ArgumentCaptor<Review> captor = ArgumentCaptor.forClass(Review.class);
+        verify(reviewRepository).save(captor.capture());
+        assertEquals(authUser, captor.getValue().getUser());
+    }
+
+    @Test
+    @DisplayName("Bảo mật: Từ chối gửi review cho sản phẩm đã bị ẩn (isActive = false)")
+    void shouldRejectReviewOnInactiveProduct() {
+        Product inactive = Product.builder().id(2L).name("Hidden").isActive(false).build();
+        when(productRepository.findById(2L)).thenReturn(Optional.of(inactive));
+
+        ReviewCreateRequest request = new ReviewCreateRequest();
+        request.setContent("Đánh giá thử sản phẩm đã ẩn");
+        request.setRating((short) 5);
+
+        assertThrows(ProductNotFoundException.class, () -> reviewService.createReview(2L, request, 1));
     }
 }

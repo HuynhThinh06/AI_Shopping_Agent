@@ -6,6 +6,7 @@ import com.shoppingagent.search.dto.RankedProduct;
 import com.shoppingagent.shared.entity.Product;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -33,6 +34,9 @@ public class RankingService {
 
     private final ProductRepository productRepository;
     private final com.shoppingagent.product.ProductImageRepository productImageRepository;
+
+    @Autowired(required = false)
+    private com.shoppingagent.product.ProductOfferService productOfferService;
 
     // Trọng số mặc định (override bởi DB nếu có)
     private static final double DEFAULT_W_RATING   = 0.20;
@@ -122,6 +126,10 @@ public class RankingService {
             log.warn("[Ranking] Failed to batch load product images: {}", e.getMessage());
         }
 
+        Map<Long, Integer> offerCountMap = productOfferService != null
+                ? productOfferService.getActiveOfferCountMap(productIds)
+                : Collections.emptyMap();
+
         // ── Tính score cho từng sản phẩm ─────────────────────────────────────
         List<RankedProduct> ranked = products.stream()
                 .map(p -> {
@@ -153,16 +161,22 @@ public class RankingService {
                                  + wSpec   * specMatch;
 
                     String primaryImageUrl = imageMap.get(p.getId());
+                    Integer offerCnt = offerCountMap.get(p.getId());
+                    int resolvedOfferCount = offerCnt != null ? offerCnt : (p.getProductUrl() != null && !p.getProductUrl().isBlank() ? 1 : 0);
 
                     return RankedProduct.builder()
                             .productId(p.getId())
                             .name(p.getName())
                             .brand(p.getBrand())
                             .price(p.getPrice())
+                            .originalPrice(p.getOriginalPrice())
+                            .discountPercent(p.getDiscountPercent())
+                            .priceUpdatedAt(p.getPriceUpdatedAt())
                             .avgRating(p.getAvgRating())
                             .reviewCount(p.getReviewCount())
                             .productUrl(p.getProductUrl())
                             .primaryImageUrl(primaryImageUrl)
+                            .offerCount(resolvedOfferCount)
                             .specs(p.getSpecs())
                             .score(Math.round(score * 10000.0) / 10000.0)
                             .specMatchScore(Math.round(specMatch * 10000.0) / 10000.0)
@@ -196,17 +210,27 @@ public class RankingService {
     private double computeSpecMatch(Product product, ExtractedCriteria criteria) {
         double brandMultiplier = 1.0;
         if (criteria != null && criteria.getBrand() != null && !criteria.getBrand().isBlank()) {
-            boolean brandMatch = false;
-            String cb = criteria.getBrand().trim().toLowerCase();
             String pb = product.getBrand() != null ? product.getBrand().trim().toLowerCase() : "";
             String pn = product.getName() != null ? product.getName().trim().toLowerCase() : "";
+            boolean brandMatch = false;
 
-            if (cb.equals("macbook") || cb.equals("apple") || cb.equals("mac")) {
-                brandMatch = pb.contains("macbook") || pb.contains("apple") || pn.contains("macbook");
-            } else if (cb.equals("iphone")) {
-                brandMatch = pb.contains("iphone") || pb.contains("apple") || pn.contains("iphone");
-            } else {
-                brandMatch = pb.contains(cb) || pn.contains(cb);
+            for (String token : criteria.getBrand().split(",")) {
+                String cb = token.trim().toLowerCase();
+                if (cb.isEmpty()) continue;
+                if (cb.equals("macbook") || cb.equals("apple") || cb.equals("mac")) {
+                    if (pb.contains("macbook") || pb.contains("apple") || pn.contains("macbook")) {
+                        brandMatch = true;
+                        break;
+                    }
+                } else if (cb.equals("iphone")) {
+                    if (pb.contains("iphone") || pb.contains("apple") || pn.contains("iphone")) {
+                        brandMatch = true;
+                        break;
+                    }
+                } else if (pb.contains(cb) || pn.contains(cb)) {
+                    brandMatch = true;
+                    break;
+                }
             }
 
             if (!brandMatch) {

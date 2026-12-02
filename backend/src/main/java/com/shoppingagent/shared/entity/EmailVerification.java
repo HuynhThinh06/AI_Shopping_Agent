@@ -2,6 +2,7 @@ package com.shoppingagent.shared.entity;
 
 import jakarta.persistence.*;
 import lombok.*;
+import org.hibernate.annotations.ColumnDefault;
 import org.hibernate.annotations.CreationTimestamp;
 
 import java.time.LocalDateTime;
@@ -40,6 +41,14 @@ public class EmailVerification {
     @Builder.Default
     @Column(name = "attempts", nullable = false)
     private Integer attempts = 0;
+
+    @Builder.Default
+    @ColumnDefault("0")
+    @Column(name = "resend_count", nullable = false)
+    private Integer resendCount = 0;
+
+    @Column(name = "last_sent_at")
+    private LocalDateTime lastSentAt;
 
     @Builder.Default
     @Column(name = "is_used", nullable = false)

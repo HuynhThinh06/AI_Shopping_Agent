@@ -33,9 +33,22 @@ const COMPARE_KEY = 'shopping_agent_compare';
 const COMPARE_BUCKETS_KEY = 'shopping_agent_compare_buckets';
 const HISTORY_KEY = 'shopping_agent_search_history';
 const USER_KEY = 'shopping_agent_auth_user';
-const TOKEN_KEY = 'shopping_agent_jwt_token';
-const REFRESH_TOKEN_KEY = 'shopping_agent_refresh_token';
+const LEGACY_TOKEN_KEY = 'shopping_agent_jwt_token';
+const LEGACY_REFRESH_TOKEN_KEY = 'shopping_agent_refresh_token';
 const REVIEWS_KEY = 'shopping_agent_user_reviews';
+
+// Access Token chỉ được lưu trên RAM để tránh bị đánh cắp qua XSS nếu localStorage bị đọc.
+// Refresh Token được Backend quản lý hoàn toàn qua HttpOnly Cookie.
+let inMemoryAccessToken: string | null = null;
+
+if (typeof window !== 'undefined') {
+  try {
+    localStorage.removeItem(LEGACY_TOKEN_KEY);
+    localStorage.removeItem(LEGACY_REFRESH_TOKEN_KEY);
+  } catch {
+    // Ignore storage access errors
+  }
+}
 
 export type CompareCategory = 'laptop' | 'phone';
 
@@ -100,7 +113,7 @@ export function toggleFavoriteId(id: number, explicitEmail?: string): boolean {
 
     // Đồng bộ lên PostgreSQL Backend ngầm nếu người dùng đã đăng nhập (Optimistic Background Sync)
     if (email) {
-      toggleUserFavorite(id, email).catch((err) => {
+      toggleUserFavorite(id).catch((err) => {
         console.warn('[Favorites Sync] Failed background sync to DB:', err);
       });
     }
@@ -127,7 +140,7 @@ export async function syncFavoritesFromBackend(explicitEmail?: string): Promise<
   const currentLocal = getFavoriteIds(email);
 
   try {
-    const remoteIds = await fetchUserFavoriteIds(email);
+    const remoteIds = await fetchUserFavoriteIds();
 
     // 1. Nếu API lỗi (null) -> Giữ nguyên dữ liệu local
     if (remoteIds === null) {
@@ -137,7 +150,7 @@ export async function syncFavoritesFromBackend(explicitEmail?: string): Promise<
     // 2. Nếu remote rỗng nhưng local có dữ liệu -> Đồng bộ ngược từ local lên backend
     if (remoteIds.length === 0 && currentLocal.length > 0) {
       currentLocal.forEach((id) => {
-        toggleUserFavorite(id, email).catch(() => {});
+        toggleUserFavorite(id).catch(() => {});
       });
       return currentLocal;
     }
@@ -496,111 +509,30 @@ export function isTokenExpired(token: string | null): boolean {
   }
 }
 
-export function hasAuthSession(): boolean {
-  try {
-    return Boolean(localStorage.getItem(TOKEN_KEY) || localStorage.getItem(REFRESH_TOKEN_KEY));
-  } catch {
-    return false;
-  }
-}
-
 export function getAuthToken(): string | null {
-  try {
-    // Không tự động xóa token/user khi Access Token hết hạn (15 phút),
-    // để apiClient thực hiện Silent Refresh bằng Refresh Token (7 ngày).
-    return localStorage.getItem(TOKEN_KEY);
-  } catch {
+  if (!inMemoryAccessToken) return null;
+  if (isTokenExpired(inMemoryAccessToken)) {
+    inMemoryAccessToken = null;
     return null;
   }
+  return inMemoryAccessToken;
 }
 
 export function saveAuthToken(token: string): void {
-  try {
-    localStorage.setItem(TOKEN_KEY, token);
-  } catch (err) {
-    console.error(err);
-  }
+  inMemoryAccessToken = token || null;
 }
 
 export function removeAuthToken(): void {
-  try {
-    localStorage.removeItem(TOKEN_KEY);
-  } catch (err) {
-    console.error(err);
-  }
-}
-
-export function getRefreshToken(): string | null {
-  try {
-    return localStorage.getItem(REFRESH_TOKEN_KEY);
-  } catch {
-    return null;
-  }
-}
-
-export function saveRefreshToken(token: string): void {
-  try {
-    localStorage.setItem(REFRESH_TOKEN_KEY, token);
-  } catch (err) {
-    console.error(err);
-  }
-}
-
-export function removeRefreshToken(): void {
-  try {
-    localStorage.removeItem(REFRESH_TOKEN_KEY);
-  } catch (err) {
-    console.error(err);
-  }
+  inMemoryAccessToken = null;
 }
 
 export function getAuthUser(): AuthUser | null {
   try {
     const raw = localStorage.getItem(USER_KEY);
     if (!raw) return null;
-
-    // Chỉ xóa user khi hoàn toàn không còn Access Token lẫn Refresh Token
-    if (!hasAuthSession()) {
-      localStorage.removeItem(USER_KEY);
-      return null;
-    }
-
     return JSON.parse(raw);
   } catch {
     return null;
-  }
-}
-
-export function syncAuthUserFromSession(summary?: {
-  displayName?: string;
-  username?: string;
-  email?: string;
-  role?: string;
-}): void {
-  if (!summary) return;
-  try {
-    const prevRaw = localStorage.getItem(USER_KEY);
-    const existing: Partial<AuthUser> = prevRaw ? JSON.parse(prevRaw) : {};
-    const displayName = summary.displayName || existing.name || summary.username || summary.email?.split('@')[0] || 'User';
-    const initials = displayName
-      ? displayName.split(' ').filter(Boolean).map((n) => n[0]).join('').slice(0, 2).toUpperCase()
-      : 'U';
-
-    const nextUser: AuthUser = {
-      name: displayName,
-      email: summary.email || existing.email || '',
-      phone: existing.phone,
-      avatarText: existing.avatarText || initials,
-      role: summary.role || existing.role || 'user',
-    };
-
-    const nextRaw = JSON.stringify(nextUser);
-    if (nextRaw !== prevRaw) {
-      localStorage.setItem(USER_KEY, nextRaw);
-      window.dispatchEvent(new Event('auth-updated'));
-    }
-  } catch (err) {
-    console.error(err);
   }
 }
 
@@ -623,9 +555,10 @@ export function saveAuthUser(user: AuthUser): void {
 
 export function logoutUser(): void {
   try {
+    inMemoryAccessToken = null;
     localStorage.removeItem(USER_KEY);
-    localStorage.removeItem(TOKEN_KEY);
-    localStorage.removeItem(REFRESH_TOKEN_KEY);
+    localStorage.removeItem(LEGACY_TOKEN_KEY);
+    localStorage.removeItem(LEGACY_REFRESH_TOKEN_KEY);
     window.dispatchEvent(new Event('auth-updated'));
     window.dispatchEvent(new Event('favorites-updated'));
     window.dispatchEvent(new Event('compare-updated'));

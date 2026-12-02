@@ -2,20 +2,24 @@ package com.shoppingagent.shared.security;
 
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.authentication.configuration.AuthenticationConfiguration;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
+import org.springframework.security.config.annotation.web.configurers.HeadersConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
@@ -31,12 +35,14 @@ public class SecurityConfig {
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
 
     /**
-     * Danh sách origin được phép gọi API, cấu hình qua biến môi trường CORS_ALLOWED_ORIGINS
-     * (phân tách bằng dấu phẩy, ví dụ: https://app.example.com,http://localhost:5173).
-     * Mặc định "*" để giữ hành vi cũ khi phát triển; khi triển khai nên đặt origin cụ thể của Frontend.
+     * Danh sách origin được phép gọi API, cấu hình qua biến môi trường CORS_ALLOWED_ORIGINS.
+     * Cấm dùng wildcard "*" khi allowCredentials=true.
      */
-    @org.springframework.beans.factory.annotation.Value("${cors.allowed-origins:*}")
+    @Value("${cors.allowed-origins:http://localhost:5173,http://localhost:3000}")
     private List<String> allowedOrigins;
+
+    @Value("${security.swagger.public:false}")
+    private boolean swaggerPublic;
 
     @Bean
     public PasswordEncoder passwordEncoder() {
@@ -50,10 +56,22 @@ public class SecurityConfig {
 
     @Bean
     public CorsConfigurationSource corsConfigurationSource() {
+        List<String> cleanOrigins = allowedOrigins == null
+                ? List.of()
+                : allowedOrigins.stream()
+                .filter(o -> o != null && !o.isBlank())
+                .map(String::trim)
+                .toList();
+
+        if (cleanOrigins.isEmpty() || cleanOrigins.stream().anyMatch("*"::equals)) {
+            throw new IllegalStateException(
+                    "CẤU HÌNH BẢO MẬT THẤT BẠI: CORS_ALLOWED_ORIGINS không được để trống hoặc dùng wildcard '*' khi bật allowCredentials=true.");
+        }
+
         CorsConfiguration configuration = new CorsConfiguration();
-        configuration.setAllowedOriginPatterns(allowedOrigins);
+        configuration.setAllowedOrigins(cleanOrigins);
         configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"));
-        configuration.setAllowedHeaders(List.of("*"));
+        configuration.setAllowedHeaders(List.of("Authorization", "Content-Type", "Accept", "Origin", "X-Requested-With"));
         configuration.setAllowCredentials(true);
         configuration.setMaxAge(3600L);
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
@@ -67,6 +85,14 @@ public class SecurityConfig {
                 .csrf(AbstractHttpConfigurer::disable)
                 .cors(cors -> cors.configurationSource(corsConfigurationSource()))
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .headers(headers -> headers
+                        .frameOptions(HeadersConfigurer.FrameOptionsConfig::deny)
+                        .contentTypeOptions(Customizer.withDefaults())
+                        .referrerPolicy(ref -> ref.policy(ReferrerPolicyHeaderWriter.ReferrerPolicy.STRICT_ORIGIN_WHEN_CROSS_ORIGIN))
+                        .httpStrictTransportSecurity(hsts -> hsts
+                                .includeSubDomains(true)
+                                .maxAgeInSeconds(31536000))
+                )
                 .exceptionHandling(ex -> ex
                         .authenticationEntryPoint((request, response, authException) -> {
                             response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
@@ -79,46 +105,60 @@ public class SecurityConfig {
                             response.getWriter().write("{\"status\":403,\"error\":\"Forbidden\",\"message\":\"Bạn không có quyền truy cập tài nguyên này (yêu cầu quyền ADMIN)\"}");
                         })
                 )
-                .authorizeHttpRequests(auth -> auth
-                        // Cho phép preflight CORS OPTIONS requests & error dispatch
-                        .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
-                        .requestMatchers("/error", "/api/error").permitAll()
+                .authorizeHttpRequests(auth -> {
+                    // Cho phép preflight CORS OPTIONS requests & error dispatch
+                    auth.requestMatchers(HttpMethod.OPTIONS, "/**").permitAll();
+                    auth.requestMatchers("/error", "/api/error").permitAll();
 
-                        // Cho phép truy cập luồng xử lý lỗi hệ thống (ngăn Spring Security chặn nhầm thành 401)
-                        .requestMatchers("/error").permitAll()
+                    // Auth endpoints (BỎ /auth/register trực tiếp để bắt buộc đi qua luồng OTP)
+                    auth.requestMatchers(HttpMethod.POST,
+                            "/auth/login",
+                            "/auth/register-initiate",
+                            "/auth/register-verify",
+                            "/auth/resend-otp",
+                            "/auth/forgot-password",
+                            "/auth/reset-password",
+                            "/auth/refresh",
+                            "/auth/logout"
+                    ).permitAll();
 
-                        // Auth endpoints
-                        .requestMatchers(HttpMethod.POST, "/auth/login", "/auth/register", "/auth/register-initiate", "/auth/register-verify", "/auth/resend-otp", "/auth/refresh", "/auth/logout").permitAll()
+                    // Public reads
+                    auth.requestMatchers(HttpMethod.GET, "/categories/**", "/products/**", "/reviews/**").permitAll();
 
-                        // Public reads
-                        .requestMatchers(HttpMethod.GET, "/categories/**", "/products/**", "/reviews/**").permitAll()
+                    // Public search (có rate-limit ở Controller)
+                    auth.requestMatchers(HttpMethod.POST, "/search").permitAll();
+                    auth.requestMatchers(HttpMethod.POST, "/products/*/ask-ai").permitAll();
 
-                        // Public search
-                        .requestMatchers(HttpMethod.POST, "/search/**").permitAll()
+                    // Đăng review bắt buộc phải đăng nhập
+                    auth.requestMatchers(HttpMethod.POST, "/products/*/reviews").authenticated();
 
-                        // Allow users to submit reviews
-                        .requestMatchers(HttpMethod.POST, "/products/*/reviews").permitAll()
+                    // Quản lý yêu thích yêu cầu đăng nhập
+                    auth.requestMatchers("/favorites/**").authenticated();
 
-                        // Allow users to manage favorites (requires authenticated user)
-                        .requestMatchers("/favorites/**").authenticated()
+                    // Health check công khai tối thiểu; các actuator khác yêu cầu ADMIN
+                    auth.requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**").permitAll();
+                    auth.requestMatchers("/actuator/**").hasRole("ADMIN");
 
-                        // Documentation & Monitoring
-                        .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
-                        .requestMatchers("/actuator/**").permitAll()
+                    // Swagger chỉ mở công khai ở dev khi bật security.swagger.public=true
+                    if (swaggerPublic) {
+                        auth.requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll();
+                    } else {
+                        auth.requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").hasRole("ADMIN");
+                    }
 
-                        // Admin Only endpoints
-                        .requestMatchers("/admin/**").hasRole("ADMIN")
-                        .requestMatchers(HttpMethod.POST, "/products/**", "/categories/**").hasRole("ADMIN")
-                        .requestMatchers(HttpMethod.PUT, "/products/**", "/categories/**").hasRole("ADMIN")
-                        .requestMatchers(HttpMethod.DELETE, "/products/**", "/categories/**").hasRole("ADMIN")
-                        .requestMatchers("/seed/**").hasRole("ADMIN")
+                    // Admin Only endpoints
+                    auth.requestMatchers("/admin/**").hasRole("ADMIN");
+                    auth.requestMatchers(HttpMethod.POST, "/products/**", "/categories/**").hasRole("ADMIN");
+                    auth.requestMatchers(HttpMethod.PUT, "/products/**", "/categories/**").hasRole("ADMIN");
+                    auth.requestMatchers(HttpMethod.DELETE, "/products/**", "/categories/**").hasRole("ADMIN");
+                    auth.requestMatchers("/seed/**").hasRole("ADMIN");
 
-                        // Authenticated endpoints
-                        .requestMatchers("/auth/me").authenticated()
+                    // Authenticated endpoints
+                    auth.requestMatchers("/auth/me", "/auth/sessions/**", "/auth/change-password").authenticated();
 
-                        // Everything else requires authentication
-                        .anyRequest().authenticated()
-                )
+                    // Everything else requires authentication
+                    auth.anyRequest().authenticated();
+                })
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
 
         return http.build();

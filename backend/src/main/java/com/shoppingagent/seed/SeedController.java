@@ -3,8 +3,10 @@ package com.shoppingagent.seed;
 import com.shoppingagent.shared.entity.Product;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.annotation.Profile;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -12,8 +14,10 @@ import java.io.IOException;
 import java.util.Map;
 
 @Slf4j
+@Profile("dev")
 @RestController
 @RequestMapping("/seed")
+@PreAuthorize("hasRole('ADMIN')")
 @RequiredArgsConstructor
 public class SeedController {
 

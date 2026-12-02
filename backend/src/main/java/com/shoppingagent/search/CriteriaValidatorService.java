@@ -7,6 +7,7 @@ import org.springframework.stereotype.Service;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
@@ -22,8 +23,22 @@ public class CriteriaValidatorService {
             "(?<![\\p{L}\\p{N}])(?:"
                     + "rẻ|siêu rẻ|giá rẻ|giá mềm|giá tốt|giá thấp|tiết kiệm|ngon bổ rẻ|ưu tiên giá|phải chăng|bình dân|"
                     + "không quan trọng giá|giá không thành vấn đề|không thành vấn đề|mạnh nhất|cấu hình khủng|cấu hình cao nhất|cấu hình mạnh nhất|ưu tiên cấu hình|hiệu năng cao nhất|"
+                    + "chụp ảnh đẹp|chụp hình đẹp|camera đẹp|camera xịn|chụp ảnh nét|chụp đêm|quay phim đẹp|"
                     + "bền|bền bỉ|uy tín|review tốt|đánh giá cao|đánh giá tốt|ưu tiên đánh giá|chất lượng tốt nhất"
                     + ")(?![\\p{L}\\p{N}])",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+    );
+
+    private static final Pattern BUDGET_RANGE_MILLION_PATTERN = Pattern.compile(
+            "(?:từ|khoảng)\\s*(\\d+(?:[.,]\\d+)?)\\s*(?:triệu|tr|củ|chai)?\\s*(?:đến|tới|-|~)\\s*(\\d+(?:[.,]\\d+)?)\\s*(?:triệu|tr|củ|chai)(?=\\s|$|[,.;!?])",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+    );
+    private static final Pattern BUDGET_UPPER_MILLION_PATTERN = Pattern.compile(
+            "(?:dưới|<=|<|tối đa|không quá|tầm|khoảng)\\s*(\\d+(?:[.,]\\d+)?)\\s*(?:triệu|tr|củ|chai)(?=\\s|$|[,.;!?])",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+    );
+    private static final Pattern BUDGET_LOWER_MILLION_PATTERN = Pattern.compile(
+            "(?:trên|>=|>)\\s*(\\d+(?:[.,]\\d+)?)\\s*(?:triệu|tr|củ|chai)(?=\\s|$|[,.;!?])",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
     );
 
@@ -45,7 +60,7 @@ public class CriteriaValidatorService {
 
         normalizeBrand(criteria, queryText);
         normalizeBudgets(criteria, queryText);
-        normalizeSpecs(criteria);
+        normalizeSpecs(criteria, queryText);
         normalizeTarget(criteria);
         normalizeWeights(criteria, queryText);
     }
@@ -146,6 +161,54 @@ public class CriteriaValidatorService {
         min = criteria.getBudgetMin();
         max = criteria.getBudgetMax();
 
+        // 2b. Fallback trích xuất ngân sách từ câu truy vấn tiếng Việt nếu LLM bỏ sót
+        if (queryText != null && !queryText.isBlank()) {
+            boolean matchedRange = false;
+            if (min == null && max == null) {
+                Matcher rangeMatcher = BUDGET_RANGE_MILLION_PATTERN.matcher(queryText);
+                if (rangeMatcher.find()) {
+                    Long parsedMin = parseMillionValue(rangeMatcher.group(1));
+                    Long parsedMax = parseMillionValue(rangeMatcher.group(2));
+                    if (parsedMin != null) {
+                        criteria.setBudgetMin(parsedMin);
+                        min = parsedMin;
+                    }
+                    if (parsedMax != null) {
+                        criteria.setBudgetMax(parsedMax);
+                        max = parsedMax;
+                    }
+                    matchedRange = parsedMin != null || parsedMax != null;
+                    if (matchedRange) {
+                        log.info("Fallback extracted budget range [{}, {}] from queryText", min, max);
+                    }
+                }
+            }
+
+            if (!matchedRange && max == null) {
+                Matcher upperMatcher = BUDGET_UPPER_MILLION_PATTERN.matcher(queryText);
+                if (upperMatcher.find()) {
+                    Long parsedMax = parseMillionValue(upperMatcher.group(1));
+                    if (parsedMax != null) {
+                        criteria.setBudgetMax(parsedMax);
+                        max = parsedMax;
+                        log.info("Fallback extracted budgetMax={} from queryText", max);
+                    }
+                }
+            }
+
+            if (!matchedRange && min == null) {
+                Matcher lowerMatcher = BUDGET_LOWER_MILLION_PATTERN.matcher(queryText);
+                if (lowerMatcher.find()) {
+                    Long parsedMin = parseMillionValue(lowerMatcher.group(1));
+                    if (parsedMin != null) {
+                        criteria.setBudgetMin(parsedMin);
+                        min = parsedMin;
+                        log.info("Fallback extracted budgetMin={} from queryText", min);
+                    }
+                }
+            }
+        }
+
         // 3. Khách nói "từ 20 đến 10 triệu", LLM gán nhầm Min/Max -> tự động hoán đổi
         if (min != null && max != null && min > max) {
             criteria.setBudgetMin(max);
@@ -162,14 +225,30 @@ public class CriteriaValidatorService {
         }
     }
 
+    private static Long parseMillionValue(String rawNumber) {
+        if (rawNumber == null || rawNumber.isBlank()) {
+            return null;
+        }
+        try {
+            double val = Double.parseDouble(rawNumber.trim().replace(',', '.'));
+            long vnd = Math.round(val * 1_000_000.0);
+            return vnd > 0 ? vnd : null;
+        } catch (NumberFormatException ex) {
+            return null;
+        }
+    }
+
     private static final java.util.Set<String> NUMERIC_SPEC_KEYS = java.util.Set.of(
-            "ram", "storage", "battery", "weight", "screen_size", "refresh_rate"
+            "ram", "storage", "battery", "weight", "screen_size", "refresh_rate", "camera"
     );
 
     private void normalizeSpecs(ExtractedCriteria criteria) {
+        normalizeSpecs(criteria, null);
+    }
+
+    private void normalizeSpecs(ExtractedCriteria criteria, String queryText) {
         if (criteria.getRequiredSpecs() == null) {
             criteria.setRequiredSpecs(new HashMap<>());
-            return;
         }
 
         Map<String, String> cleanedSpecs = new HashMap<>();
@@ -179,8 +258,8 @@ public class CriteriaValidatorService {
 
             if (key != null && !key.isBlank() && val != null && !val.isBlank()) {
                 String cleanKey = key.trim().toLowerCase();
-                // Xóa các đơn vị bị dính vào do LLM sinh ra, ví dụ: "16GB" -> "16", "120Hz" -> "120"
-                String cleanVal = val.trim().replaceAll("(?i)\\s*(GB|TB|mAh|Wh|inch|Hz|kg)$", "").trim();
+                // Xóa các đơn vị bị dính vào do LLM sinh ra, ví dụ: "16GB" -> "16", "120Hz" -> "120", "50MP" -> "50"
+                String cleanVal = val.trim().replaceAll("(?i)\\s*(GB|TB|mAh|Wh|inch|Hz|kg|MP)$", "").trim();
 
                 // Kiểm tra thuộc tính định lượng số học: nếu không parse được thành số thì loại bỏ để tránh hỏng query SQL
                 if (NUMERIC_SPEC_KEYS.contains(cleanKey)) {
@@ -199,6 +278,30 @@ public class CriteriaValidatorService {
                     if (!cleanVal.equals(val)) {
                         log.info("Normalized spec [{}] from '{}' to '{}'", cleanKey, val, cleanVal);
                     }
+                }
+            }
+        }
+
+        // Fallback trích xuất tiêu chí camera cho điện thoại khi người dùng nhấn mạnh chụp ảnh đẹp
+        if ("phone".equalsIgnoreCase(criteria.getCategoryCode()) && queryText != null && !queryText.isBlank()) {
+            String qLower = queryText.toLowerCase();
+            boolean wantsGoodCamera = qLower.contains("chụp ảnh đẹp")
+                    || qLower.contains("chụp hình đẹp")
+                    || qLower.contains("camera đẹp")
+                    || qLower.contains("camera xịn")
+                    || qLower.contains("chụp ảnh nét")
+                    || qLower.contains("chụp đêm")
+                    || qLower.contains("quay phim đẹp");
+            if (wantsGoodCamera) {
+                if (!cleanedSpecs.containsKey("camera")) {
+                    cleanedSpecs.put("camera", ">=48");
+                    log.info("Fallback added phone camera spec '>=48' from queryText");
+                }
+                boolean emphasizesCheap = qLower.contains("rẻ") || qLower.contains("giá mềm") || qLower.contains("tiết kiệm");
+                if (!emphasizesCheap && (criteria.getWeightSpec() == null || criteria.getWeightSpec() <= 0.45)) {
+                    criteria.setWeightSpec(0.55);
+                    criteria.setWeightPrice(0.25);
+                    criteria.setWeightRating(0.20);
                 }
             }
         }
@@ -226,7 +329,7 @@ public class CriteriaValidatorService {
     }
 
     private static final String BRAND_TOKEN_REGEX =
-            "(?:mac\\s*book|mac\\s+m\\d*|apple|iphone|vivobook|zenbook|asus|rog|thinkpad|ideapad|legion|lenovo|inspiron|vostro|xps|dell|pavilion|envy|spectre|hp|aspire|predator|nitro|acer|msi|galaxy|samsung|redmi|xiaomi|oppo|vivo|realme|mac)";
+            "(?:mac\\s*book|mac\\s+m\\d*|apple|iphone|vivobook|zenbook|asus|rog|tuf|thinkpad|ideapad|legion|loq|lenovo|inspiron|vostro|xps|latitude|dell|pavilion|envy|spectre|victus|omnibook|probook|elitebook|hp|aspire|predator|nitro|acer|msi|galaxy|samsung|redmi|poco|xiaomi|oppo|vivo|realme|honor|motorola|moto|nokia|tecno|nubia|nothing\\s+phone|nothing|masstel|singpc|mac)";
 
     private static final Pattern BRAND_TOKEN_PATTERN = Pattern.compile(
             "(?<![\\p{L}\\p{N}])(" + BRAND_TOKEN_REGEX + ")(?![\\p{L}\\p{N}])",
@@ -244,13 +347,13 @@ public class CriteriaValidatorService {
     );
 
     private void normalizeBrand(ExtractedCriteria criteria, String queryText) {
-        String categoryCode = criteria.getCategoryCode();
+        String catCode = criteria.getCategoryCode();
         Map<String, String> excludedDedup = new LinkedHashMap<>();
 
         // 1. Thu thập excludedBrands do LLM trích xuất
         if (criteria.getExcludedBrands() != null) {
             for (String rawExcluded : criteria.getExcludedBrands()) {
-                String canonical = canonicalizeBrand(rawExcluded, categoryCode);
+                String canonical = canonicalizeBrand(rawExcluded, catCode);
                 if (canonical != null) {
                     excludedDedup.putIfAbsent(canonical.toLowerCase(), canonical);
                 }
@@ -269,7 +372,7 @@ public class CriteriaValidatorService {
                 String negatedBrandsChunk = clauseMatcher.group(1);
                 Matcher tokenMatcher = BRAND_TOKEN_PATTERN.matcher(negatedBrandsChunk);
                 while (tokenMatcher.find()) {
-                    String canonical = canonicalizeBrand(tokenMatcher.group(1), categoryCode);
+                    String canonical = canonicalizeBrand(tokenMatcher.group(1), catCode);
                     if (canonical != null) {
                         excludedDedup.putIfAbsent(canonical.toLowerCase(), canonical);
                     }
@@ -282,62 +385,152 @@ public class CriteriaValidatorService {
         List<String> normalizedExcluded = new ArrayList<>(excludedDedup.values());
         criteria.setExcludedBrands(normalizedExcluded);
 
-        // 3. Chuẩn hóa brand mong muốn và xóa nếu bị trùng với excludedBrands
-        String b = canonicalizeBrand(criteria.getBrand(), categoryCode);
-        if (b != null && isBrandExcluded(b, normalizedExcluded)) {
-            log.warn("Cleared brand '{}' because it conflicts with excludedBrands {}", b, normalizedExcluded);
-            b = null;
+        // 3. Phát hiện các thương hiệu mong muốn CHỈ trên phần positiveQuery (đã loại bỏ các cụm phủ định)
+        String q = positiveQuery.toLowerCase();
+        LinkedHashSet<String> detectedBrands = new LinkedHashSet<>();
+        if (q.contains("macbook") || q.contains("mac book") || q.contains("mac m")
+                || (q.contains("apple") && "laptop".equalsIgnoreCase(catCode))) {
+            detectedBrands.add("MacBook");
+        }
+        if (q.contains("iphone") || (q.contains("apple") && "phone".equalsIgnoreCase(catCode))) {
+            detectedBrands.add("iPhone");
+        }
+        if (q.contains("asus") || q.contains("vivobook") || q.contains("zenbook")
+                || Pattern.compile("(?<![\\p{L}0-9])(rog|tuf)(?![\\p{L}0-9])").matcher(q).find()) {
+            detectedBrands.add("Asus");
+        }
+        if (q.contains("dell") || q.contains("xps") || q.contains("inspiron") || q.contains("vostro") || q.contains("latitude")) {
+            detectedBrands.add("Dell");
+        }
+        if (Pattern.compile("(?<![\\p{L}0-9])(hp|pavilion|envy|spectre|victus|omnibook|probook|elitebook)(?![\\p{L}0-9])").matcher(q).find()) {
+            detectedBrands.add("HP");
+        }
+        if (q.contains("lenovo") || q.contains("thinkpad") || q.contains("ideapad") || q.contains("legion")
+                || Pattern.compile("(?<![\\p{L}0-9])loq(?![\\p{L}0-9])").matcher(q).find()) {
+            detectedBrands.add("Lenovo");
+        }
+        if (q.contains("acer") || q.contains("aspire") || q.contains("predator") || q.contains("nitro")) {
+            detectedBrands.add("Acer");
+        }
+        if (Pattern.compile("(?<![\\p{L}0-9])msi(?![\\p{L}0-9])").matcher(q).find()) {
+            detectedBrands.add("MSI");
+        }
+        if (q.contains("samsung") || q.contains("galaxy")) {
+            detectedBrands.add("Samsung");
+        }
+        if (q.contains("xiaomi") || q.contains("redmi") || q.contains("poco")) {
+            detectedBrands.add("Xiaomi");
+        }
+        if (q.contains("oppo")) {
+            detectedBrands.add("OPPO");
+        }
+        if (q.contains("vivo")) {
+            detectedBrands.add("Vivo");
+        }
+        if (q.contains("realme")) {
+            detectedBrands.add("realme");
+        }
+        if (q.contains("honor")) {
+            detectedBrands.add("HONOR");
+        }
+        if (q.contains("motorola") || Pattern.compile("(?<![\\p{L}0-9])moto(?![\\p{L}0-9])").matcher(q).find()) {
+            detectedBrands.add("Motorola");
+        }
+        if (q.contains("nokia")) {
+            detectedBrands.add("Nokia");
+        }
+        if (q.contains("tecno")) {
+            detectedBrands.add("Tecno");
+        }
+        if (q.contains("nubia")) {
+            detectedBrands.add("Nubia");
+        }
+        if (q.contains("nothing phone")
+                || ("phone".equalsIgnoreCase(catCode) && Pattern.compile("(?<![\\p{L}0-9])nothing(?![\\p{L}0-9])").matcher(q).find())) {
+            detectedBrands.add("Nothing");
+        }
+        if (q.contains("masstel")) {
+            detectedBrands.add("Masstel");
+        }
+        if (q.contains("singpc")) {
+            detectedBrands.add("SingPC");
         }
 
-        // 4. Fallback trích xuất thương hiệu CHỈ trên phần positiveQuery (đã loại bỏ các cụm phủ định)
-        if ((b == null || b.isBlank()) && !positiveQuery.isBlank()) {
-            Matcher positiveMatcher = BRAND_TOKEN_PATTERN.matcher(positiveQuery);
-            while (positiveMatcher.find()) {
-                String candidateBrand = canonicalizeBrand(positiveMatcher.group(1), categoryCode);
-                if (candidateBrand != null && !isBrandExcluded(candidateBrand, normalizedExcluded)) {
-                    b = candidateBrand;
-                    break;
+        detectedBrands.removeIf(candidate -> isBrandExcluded(candidate, normalizedExcluded));
+
+        if (detectedBrands.size() >= 2) {
+            String joined = String.join(",", detectedBrands);
+            criteria.setBrand(joined);
+            log.info("Detected multiple brands from positive query: '{}'", joined);
+            if (!normalizedExcluded.isEmpty()) {
+                log.info("Normalized excludedBrands: {}", normalizedExcluded);
+            }
+            return;
+        }
+
+        // 4. Chuẩn hóa brand từ LLM và loại bỏ bất kỳ hãng nào nằm trong excludedBrands
+        String b = criteria.getBrand();
+        List<String> normalized = new ArrayList<>();
+        if (b != null && !b.isBlank()) {
+            for (String part : b.split(",")) {
+                String canonical = canonicalizeBrand(part, catCode);
+                if (canonical == null) continue;
+                if (isBrandExcluded(canonical, normalizedExcluded)) {
+                    log.warn("Cleared brand '{}' because it conflicts with excludedBrands {}", canonical, normalizedExcluded);
+                    continue;
+                }
+                if (!normalized.contains(canonical)) {
+                    normalized.add(canonical);
                 }
             }
         }
 
-        criteria.setBrand(b);
-        if (b != null) {
-            log.info("Normalized brand: '{}'", b);
+        // 5. Fallback trích xuất thương hiệu từ positiveQuery nếu LLM chưa trích xuất hoặc đã bị lọc xung đột
+        if (normalized.isEmpty() && detectedBrands.size() == 1) {
+            normalized.add(detectedBrands.iterator().next());
         }
+
+        if (!normalized.isEmpty()) {
+            String finalBrand = String.join(",", normalized);
+            criteria.setBrand(finalBrand);
+            log.info("Normalized brand: '{}'", finalBrand);
+        } else {
+            criteria.setBrand(null);
+        }
+
         if (!normalizedExcluded.isEmpty()) {
             log.info("Normalized excludedBrands: {}", normalizedExcluded);
         }
     }
 
-    private String canonicalizeBrand(String raw, String categoryCode) {
+    private String canonicalizeBrand(String raw, String catCode) {
         if (raw == null || raw.isBlank()) return null;
         String clean = raw.trim().replaceAll("\\s+", " ");
         String lower = clean.toLowerCase();
 
         if (lower.equals("apple") || lower.equals("mac") || lower.equals("macbook")
                 || lower.equals("mac book") || lower.matches("mac\\s+m\\d*")) {
-            if ("phone".equalsIgnoreCase(categoryCode)) {
+            if ("laptop".equalsIgnoreCase(catCode)) {
+                return "MacBook";
+            } else if ("phone".equalsIgnoreCase(catCode)) {
                 return "iPhone";
             }
-            if ("laptop".equalsIgnoreCase(categoryCode) || !lower.equals("apple")) {
-                return "MacBook";
-            }
-            return "Apple";
+            return !lower.equals("apple") ? "MacBook" : "Apple";
         }
         if (lower.equals("iphone")) {
             return "iPhone";
         }
-        if (lower.equals("asus") || lower.equals("vivobook") || lower.equals("zenbook") || lower.equals("rog")) {
+        if (lower.equals("asus") || lower.equals("vivobook") || lower.equals("zenbook") || lower.equals("rog") || lower.equals("tuf")) {
             return "Asus";
         }
-        if (lower.equals("dell") || lower.equals("inspiron") || lower.equals("vostro") || lower.equals("xps")) {
+        if (lower.equals("dell") || lower.equals("inspiron") || lower.equals("vostro") || lower.equals("xps") || lower.equals("latitude")) {
             return "Dell";
         }
-        if (lower.equals("hp") || lower.equals("pavilion") || lower.equals("envy") || lower.equals("spectre")) {
+        if (lower.equals("hp") || lower.equals("pavilion") || lower.equals("envy") || lower.equals("spectre")
+                || lower.equals("victus") || lower.equals("omnibook") || lower.equals("probook") || lower.equals("elitebook")) {
             return "HP";
         }
-        if (lower.equals("lenovo") || lower.equals("thinkpad") || lower.equals("ideapad") || lower.equals("legion")) {
+        if (lower.equals("lenovo") || lower.equals("thinkpad") || lower.equals("ideapad") || lower.equals("legion") || lower.equals("loq")) {
             return "Lenovo";
         }
         if (lower.equals("acer") || lower.equals("aspire") || lower.equals("predator") || lower.equals("nitro")) {
@@ -349,7 +542,7 @@ public class CriteriaValidatorService {
         if (lower.equals("samsung") || lower.equals("galaxy")) {
             return "Samsung";
         }
-        if (lower.equals("xiaomi") || lower.equals("redmi")) {
+        if (lower.equals("xiaomi") || lower.equals("redmi") || lower.equals("poco")) {
             return "Xiaomi";
         }
         if (lower.equals("oppo")) {
@@ -360,6 +553,30 @@ public class CriteriaValidatorService {
         }
         if (lower.equals("realme")) {
             return "realme";
+        }
+        if (lower.equals("honor")) {
+            return "HONOR";
+        }
+        if (lower.equals("motorola") || lower.equals("moto")) {
+            return "Motorola";
+        }
+        if (lower.equals("nokia")) {
+            return "Nokia";
+        }
+        if (lower.equals("tecno")) {
+            return "Tecno";
+        }
+        if (lower.equals("nubia")) {
+            return "Nubia";
+        }
+        if (lower.equals("nothing") || lower.equals("nothing phone")) {
+            return "Nothing";
+        }
+        if (lower.equals("masstel")) {
+            return "Masstel";
+        }
+        if (lower.equals("singpc")) {
+            return "SingPC";
         }
         return clean;
     }

@@ -123,6 +123,93 @@ class CriteriaValidatorTest {
     }
 
     @Test
+    @DisplayName("Fallback trích xuất trần ngân sách 'dưới 15 triệu' và camera '>=48' cho câu truy vấn điện thoại chụp ảnh đẹp")
+    void shouldFallbackExtractBudgetAndPhoneCameraFromQueryText() {
+        ExtractedCriteria criteria = new ExtractedCriteria();
+        criteria.setCategoryCode("phone");
+        Map<String, String> specs = new HashMap<>();
+        specs.put("battery", ">=5000");
+        criteria.setRequiredSpecs(specs);
+
+        validatorService.validateAndNormalize(criteria, "điện thoại pin trâu chụp ảnh đẹp dưới 15 triệu");
+
+        assertThat(criteria.getBudgetMax()).isEqualTo(15_000_000L);
+        assertThat(criteria.getRequiredSpecs())
+                .containsEntry("battery", ">=5000")
+                .containsEntry("camera", ">=48");
+        assertThat(criteria.getWeightSpec()).isGreaterThan(0.5);
+    }
+
+    @Test
+    @DisplayName("Fallback trích xuất khoảng giá 'từ 15 đến 20 triệu'")
+    void shouldFallbackExtractBudgetRangeFromQueryText() {
+        ExtractedCriteria criteria = new ExtractedCriteria();
+        criteria.setCategoryCode("laptop");
+        criteria.setRequiredSpecs(new HashMap<>());
+
+        validatorService.validateAndNormalize(criteria, "laptop từ 15 đến 20 triệu");
+
+        assertThat(criteria.getBudgetMin()).isEqualTo(15_000_000L);
+        assertThat(criteria.getBudgetMax()).isEqualTo(20_000_000L);
+    }
+
+    @Test
+    @DisplayName("Chuẩn hóa spec camera: xóa đơn vị MP và loại bỏ tính từ cảm quan")
+    void shouldNormalizeCameraSpecAndDiscardQualitativeAdjectives() {
+        ExtractedCriteria criteria = new ExtractedCriteria();
+        Map<String, String> specs = new HashMap<>();
+        specs.put("camera", "50MP");
+        criteria.setRequiredSpecs(specs);
+
+        validatorService.validateAndNormalize(criteria);
+        assertThat(criteria.getRequiredSpecs()).containsEntry("camera", "50");
+
+        ExtractedCriteria invalid = new ExtractedCriteria();
+        Map<String, String> invalidSpecs = new HashMap<>();
+        invalidSpecs.put("camera", "đẹp");
+        invalid.setRequiredSpecs(invalidSpecs);
+
+        validatorService.validateAndNormalize(invalid);
+        assertThat(invalid.getRequiredSpecs()).doesNotContainKey("camera");
+    }
+
+    @Test
+    @DisplayName("Tự động nhận diện nhiều thương hiệu song song (vd: Samsung hay Xiaomi -> Samsung,Xiaomi)")
+    void shouldDetectMultipleBrandsInSingleQuery() {
+        ExtractedCriteria criteria = new ExtractedCriteria();
+        criteria.setCategoryCode("phone");
+        criteria.setBrand("Samsung");
+
+        validatorService.validateAndNormalize(criteria, "Nên mua điện thoại Samsung hay Xiaomi pin trâu tầm 10 triệu?");
+
+        assertThat(criteria.getBrand()).isEqualTo("Samsung,Xiaomi");
+    }
+
+    @Test
+    @DisplayName("Fallback nhận diện đầy đủ các thương hiệu đang bán mới (Motorola, Nubia, Nokia, SingPC)")
+    void shouldDetectNewlyAddedCatalogBrands() {
+        ExtractedCriteria moto = new ExtractedCriteria();
+        moto.setCategoryCode("phone");
+        validatorService.validateAndNormalize(moto, "tìm điện thoại motorola pin trâu");
+        assertThat(moto.getBrand()).isEqualTo("Motorola");
+
+        ExtractedCriteria nubia = new ExtractedCriteria();
+        nubia.setCategoryCode("phone");
+        validatorService.validateAndNormalize(nubia, "Nubia V80 giá tốt");
+        assertThat(nubia.getBrand()).isEqualTo("Nubia");
+
+        ExtractedCriteria nokia = new ExtractedCriteria();
+        nokia.setCategoryCode("phone");
+        validatorService.validateAndNormalize(nokia, "nokia bền bỉ");
+        assertThat(nokia.getBrand()).isEqualTo("Nokia");
+
+        ExtractedCriteria singpc = new ExtractedCriteria();
+        singpc.setCategoryCode("laptop");
+        validatorService.validateAndNormalize(singpc, "laptop singpc giá rẻ");
+        assertThat(singpc.getBrand()).isEqualTo("SingPC");
+    }
+
+    @Test
     @DisplayName("Giữ nguyên weightPrice/weightRating/weightSpec = null khi chưa có ưu tiên từ truy vấn để dùng trọng số Admin DB")
     void shouldKeepWeightsNullWhenAllWeightsAreNull() {
         ExtractedCriteria criteria = new ExtractedCriteria();

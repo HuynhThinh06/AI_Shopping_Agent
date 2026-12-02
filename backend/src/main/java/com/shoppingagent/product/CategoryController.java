@@ -10,8 +10,14 @@ import com.shoppingagent.shared.entity.Category;
 import com.shoppingagent.shared.entity.CategoryAttribute;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.cache.Cache;
+import org.springframework.cache.CacheManager;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
@@ -23,7 +29,6 @@ import java.util.Optional;
 
 @RestController
 @RequestMapping("/categories")
-@RequiredArgsConstructor
 @Tag(name = "Categories", description = "Quản lý danh mục ngành hàng và thuộc tính lọc GIN")
 public class CategoryController {
 
@@ -31,16 +36,60 @@ public class CategoryController {
     private final CategoryAttributeRepository categoryAttributeRepository;
     private final CategoryFacetService categoryFacetService;
     private final AuditLogService auditLogService;
+    private final ProductRepository productRepository;
+
+    @Autowired(required = false)
+    private CacheManager cacheManager;
+
+    @Autowired
+    public CategoryController(
+            CategoryRepository categoryRepository,
+            CategoryAttributeRepository categoryAttributeRepository,
+            CategoryFacetService categoryFacetService,
+            AuditLogService auditLogService,
+            @Autowired(required = false) ProductRepository productRepository) {
+        this.categoryRepository = categoryRepository;
+        this.categoryAttributeRepository = categoryAttributeRepository;
+        this.categoryFacetService = categoryFacetService;
+        this.auditLogService = auditLogService;
+        this.productRepository = productRepository;
+    }
+
+    public CategoryController(
+            CategoryRepository categoryRepository,
+            CategoryAttributeRepository categoryAttributeRepository,
+            CategoryFacetService categoryFacetService,
+            AuditLogService auditLogService) {
+        this(categoryRepository, categoryAttributeRepository, categoryFacetService, auditLogService, null);
+    }
 
     @GetMapping
-    @org.springframework.cache.annotation.Cacheable(value = "categories", key = "#includeInactive")
     @Operation(summary = "Lấy danh sách tất cả ngành hàng kèm các thuộc tính lọc GIN")
+    @SuppressWarnings("unchecked")
     public ResponseEntity<List<CategoryDTO>> getCategories(
             @RequestParam(required = false, defaultValue = "false") boolean includeInactive) {
+        if (includeInactive && !isAdmin()) {
+            throw new AccessDeniedException("Chỉ Quản trị viên mới được phép xem ngành hàng đã ẩn");
+        }
+        if (!includeInactive && cacheManager != null) {
+            Cache cache = cacheManager.getCache("categories");
+            if (cache != null) {
+                List<CategoryDTO> cached = cache.get("active", List.class);
+                if (cached != null) {
+                    return ResponseEntity.ok(cached);
+                }
+            }
+        }
         List<CategoryDTO> list = categoryRepository.findAll().stream()
                 .filter(c -> includeInactive || Boolean.TRUE.equals(c.getIsActive()))
                 .map(this::toDTO)
                 .toList();
+        if (!includeInactive && cacheManager != null) {
+            Cache cache = cacheManager.getCache("categories");
+            if (cache != null) {
+                cache.put("active", list);
+            }
+        }
         return ResponseEntity.ok(list);
     }
 
@@ -52,6 +101,7 @@ public class CategoryController {
     }
 
     @PostMapping
+    @PreAuthorize("hasRole('ADMIN')")
     @Transactional
     @org.springframework.cache.annotation.CacheEvict(value = {"categories", "categoryFacets"}, allEntries = true)
     @Operation(summary = "Tạo mới ngành hàng (kèm danh sách thuộc tính tùy chọn)")
@@ -90,6 +140,7 @@ public class CategoryController {
     }
 
     @PutMapping("/{id}")
+    @PreAuthorize("hasRole('ADMIN')")
     @Transactional
     @org.springframework.cache.annotation.CacheEvict(value = {"categories", "categoryFacets"}, allEntries = true)
     @Operation(summary = "Cập nhật thông tin ngành hàng và danh sách thuộc tính")
@@ -131,6 +182,7 @@ public class CategoryController {
     }
 
     @PostMapping("/{id}/attributes")
+    @PreAuthorize("hasRole('ADMIN')")
     @Transactional
     @org.springframework.cache.annotation.CacheEvict(value = {"categories", "categoryFacets"}, allEntries = true)
     @Operation(summary = "Thêm hoặc cập nhật một thuộc tính lọc GIN cho ngành hàng")
@@ -198,6 +250,7 @@ public class CategoryController {
     }
 
     @DeleteMapping("/{id}/attributes/{attrId}")
+    @PreAuthorize("hasRole('ADMIN')")
     @Transactional
     @org.springframework.cache.annotation.CacheEvict(value = {"categories", "categoryFacets"}, allEntries = true)
     @Operation(summary = "Xóa một thuộc tính lọc khỏi ngành hàng")
@@ -227,6 +280,7 @@ public class CategoryController {
     }
 
     @PutMapping("/{id}/activate")
+    @PreAuthorize("hasRole('ADMIN')")
     @Transactional
     @org.springframework.cache.annotation.CacheEvict(value = {"categories", "categoryFacets"}, allEntries = true)
     @Operation(summary = "Kích hoạt lại ngành hàng")
@@ -251,6 +305,7 @@ public class CategoryController {
     }
 
     @DeleteMapping("/{id}")
+    @PreAuthorize("hasRole('ADMIN')")
     @Transactional
     @org.springframework.cache.annotation.CacheEvict(value = {"categories", "categoryFacets"}, allEntries = true)
     @Operation(summary = "Vô hiệu hóa ngành hàng")
@@ -330,13 +385,27 @@ public class CategoryController {
                     .toList();
         }
 
+        Long activeCount = (productRepository != null && c.getCode() != null)
+                ? productRepository.countByCategoryCode(c.getCode())
+                : null;
+
         return CategoryDTO.builder()
                 .id(c.getId())
                 .code(c.getCode())
                 .name(c.getName())
                 .description(c.getDescription())
                 .isActive(c.getIsActive())
+                .productCount(activeCount)
                 .attributes(attrDtos)
                 .build();
+    }
+
+    private boolean isAdmin() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || !auth.isAuthenticated()) {
+            return false;
+        }
+        return auth.getAuthorities().stream()
+                .anyMatch(a -> "ROLE_ADMIN".equalsIgnoreCase(a.getAuthority()));
     }
 }

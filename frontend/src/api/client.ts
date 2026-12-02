@@ -1,14 +1,5 @@
-import axios, { type InternalAxiosRequestConfig } from 'axios';
-import type { Category, Product, SearchResponse, SummaryDTO, Review } from '../types';
-import {
-  getAuthToken,
-  saveAuthToken,
-  getRefreshToken,
-  saveRefreshToken,
-  isTokenExpired,
-  syncAuthUserFromSession,
-  logoutUser,
-} from '../utils/storage';
+import axios from 'axios';
+import { getAuthToken, getAuthUser, saveAuthToken, saveAuthUser, logoutUser } from '../utils/storage';
 
 // ── Axios Client for React app ─────────────────────────────────────────────
 export const apiClient = axios.create({
@@ -20,202 +11,216 @@ export const apiClient = axios.create({
   },
 });
 
-interface RetryableRequestConfig extends InternalAxiosRequestConfig {
-  _retry?: boolean;
-  _refreshAttempted?: boolean;
+apiClient.interceptors.request.use((config) => {
+  const token = getAuthToken();
+  if (token) {
+    config.headers.Authorization = `Bearer ${token}`;
+  }
+  return config;
+});
+
+// Cơ chế Silent Refresh Token Queue + Multi-tab Lock khi Access Token hết hạn (401 Unauthorized)
+let isRefreshing = false;
+let lastBootstrapExpired = false;
+let refreshPromise: Promise<string> | null = null;
+let failedQueue: Array<{
+  resolve: (token: string) => void;
+  reject: (error: unknown) => void;
+}> = [];
+
+const authBroadcastChannel =
+  typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined'
+    ? new BroadcastChannel('shopping_agent_auth')
+    : null;
+
+if (authBroadcastChannel) {
+  authBroadcastChannel.onmessage = (event) => {
+    const data = event?.data;
+    if (data?.type === 'TOKEN_REFRESHED' && typeof data.accessToken === 'string') {
+      saveAuthToken(data.accessToken);
+      lastBootstrapExpired = false;
+    } else if (data?.type === 'LOGOUT') {
+      logoutUser();
+    }
+  };
 }
 
-const isAuthEndpoint = (url?: string): boolean => {
-  if (!url) return false;
-  return (
-    url.includes('/auth/login') ||
-    url.includes('/auth/register') ||
-    url.includes('/auth/register-initiate') ||
-    url.includes('/auth/register-verify') ||
-    url.includes('/auth/resend-otp') ||
-    url.includes('/auth/refresh') ||
-    url.includes('/auth/logout')
-  );
+export function wasSessionExpired(): boolean {
+  return lastBootstrapExpired;
+}
+
+export function clearSessionExpiredFlag(): void {
+  lastBootstrapExpired = false;
+}
+
+export function broadcastLogout(): void {
+  authBroadcastChannel?.postMessage({ type: 'LOGOUT' });
+}
+
+export function broadcastTokenRefreshed(accessToken: string): void {
+  if (accessToken) {
+    authBroadcastChannel?.postMessage({ type: 'TOKEN_REFRESHED', accessToken });
+  }
+}
+
+const processQueue = (error: unknown, token: string | null = null) => {
+  failedQueue.forEach((prom) => {
+    if (error) {
+      prom.reject(error);
+    } else if (token) {
+      prom.resolve(token);
+    }
+  });
+  failedQueue = [];
 };
 
-// Single-flight promise đảm bảo các request đồng thời dùng chung 1 lần gọi /auth/refresh (tránh kích hoạt nhầm Theft Detection của RTR)
-let refreshPromise: Promise<string | null> | null = null;
+async function executeRefreshRequest(): Promise<string> {
+  // Nếu tab khác vừa làm mới access token và phát qua BroadcastChannel/RAM, sử dụng ngay nếu còn hạn
+  const existingValidToken = getAuthToken();
+  if (existingValidToken) {
+    lastBootstrapExpired = false;
+    return existingValidToken;
+  }
 
-const refreshAccessToken = async (): Promise<string | null> => {
+  const refreshResponse = await axios.post<{
+    token?: string;
+    accessToken?: string;
+    user?: {
+      displayName?: string;
+      username?: string;
+      email: string;
+      role?: string;
+    };
+  }>('/api/auth/refresh', {}, { withCredentials: true });
+
+  const newAccessToken = refreshResponse.data.accessToken || refreshResponse.data.token;
+  if (!newAccessToken) {
+    throw new Error('Missing access token in refresh response');
+  }
+  saveAuthToken(newAccessToken);
+  lastBootstrapExpired = false;
+  authBroadcastChannel?.postMessage({ type: 'TOKEN_REFRESHED', accessToken: newAccessToken });
+
+  if (refreshResponse.data.user) {
+    const u = refreshResponse.data.user;
+    const displayName = u.displayName || u.username || u.email.split('@')[0];
+    const initials = displayName
+      .split(' ')
+      .map((n) => n[0])
+      .join('')
+      .slice(0, 2)
+      .toUpperCase();
+    saveAuthUser({
+      name: displayName,
+      email: u.email,
+      avatarText: initials || 'U',
+      role: u.role || 'user',
+    });
+  }
+
+  return newAccessToken;
+}
+
+async function performSilentRefresh(): Promise<string> {
   if (refreshPromise) {
     return refreshPromise;
   }
 
-  refreshPromise = (async () => {
-    try {
-      const fallbackRefreshToken = getRefreshToken();
-      // Dùng axios trực tiếp để tránh vòng lặp interceptor trên apiClient
-      const refreshResponse = await axios.post<{
-        token?: string;
-        accessToken?: string;
-        refreshToken?: string;
-        user?: {
-          displayName?: string;
-          username?: string;
-          email?: string;
-          role?: string;
-        };
-      }>(
-        '/api/auth/refresh',
-        { refreshToken: fallbackRefreshToken || undefined },
-        { withCredentials: true }
-      );
-
-      const newAccessToken = refreshResponse.data.accessToken || refreshResponse.data.token;
-      const newRefreshToken = refreshResponse.data.refreshToken;
-
-      if (!newAccessToken) {
-        throw new Error('Missing access token in refresh response');
-      }
-
-      saveAuthToken(newAccessToken);
-      if (newRefreshToken) {
-        saveRefreshToken(newRefreshToken);
-      }
-      if (refreshResponse.data.user) {
-        syncAuthUserFromSession(refreshResponse.data.user);
-      }
-
-      return newAccessToken;
-    } catch (refreshErr) {
-      console.warn('[API Client] Phiên làm việc đã hết hạn hoặc không thể refresh (401). Tự động dọn dẹp phiên.', refreshErr);
-      logoutUser();
-
-      if (typeof window !== 'undefined') {
-        const currentPath = window.location.pathname;
-        if (currentPath.startsWith('/admin') && !currentPath.includes('/auth') && !currentPath.includes('/login')) {
-          window.location.href = `/auth?redirect=${encodeURIComponent(currentPath)}&expired=1`;
-        }
-      }
-      return null;
-    } finally {
-      refreshPromise = null;
+  const run = async () => {
+    if (typeof navigator !== 'undefined' && navigator.locks?.request) {
+      return navigator.locks.request('shopping_agent_auth_refresh', async () => executeRefreshRequest());
     }
-  })();
+    return executeRefreshRequest();
+  };
+
+  refreshPromise = run().finally(() => {
+    refreshPromise = null;
+  });
 
   return refreshPromise;
-};
+}
 
-apiClient.interceptors.request.use(async (config) => {
-  const reqConfig = config as RetryableRequestConfig;
-  let token = getAuthToken();
-
-  // Chủ động Silent Refresh trước khi gửi request nếu Access Token đã hết hạn
-  if (!isAuthEndpoint(reqConfig.url) && token && isTokenExpired(token)) {
-    reqConfig._refreshAttempted = true;
-    const freshToken = await refreshAccessToken();
-    token = freshToken;
+/**
+ * Khôi phục Access Token vào RAM từ HttpOnly Cookie khi người dùng F5 / mở lại tab.
+ */
+let bootstrapPromise: Promise<void> | null = null;
+export function bootstrapAuthSession(): Promise<void> {
+  if (getAuthToken() || !getAuthUser()) {
+    return Promise.resolve();
   }
-
-  if (token) {
-    reqConfig.headers.Authorization = `Bearer ${token}`;
-  } else if (reqConfig.headers.Authorization) {
-    delete reqConfig.headers.Authorization;
+  if (!bootstrapPromise) {
+    bootstrapPromise = performSilentRefresh()
+      .then(() => {
+        lastBootstrapExpired = false;
+      })
+      .catch(() => {
+        lastBootstrapExpired = true;
+        logoutUser();
+      })
+      .finally(() => {
+        bootstrapPromise = null;
+      });
   }
-  return reqConfig;
-});
+  return bootstrapPromise;
+}
+
+const PROTECTED_PREFIXES = ['/admin', '/favorites', '/history', '/my-reviews', '/settings'];
 
 apiClient.interceptors.response.use(
   (response) => response,
   async (error) => {
-    const originalRequest = error.config as RetryableRequestConfig | undefined;
+    const originalRequest = error.config;
     if (!originalRequest) return Promise.reject(error);
 
-    // Fallback: Nếu gặp 401 trên các API nghiệp vụ và chưa từng thử refresh/retry
-    if (
-      error.response?.status === 401 &&
-      !originalRequest._retry &&
-      !originalRequest._refreshAttempted &&
-      !isAuthEndpoint(originalRequest.url)
-    ) {
+    const isAuthEndpoint =
+      originalRequest.url?.includes('/auth/login') ||
+      originalRequest.url?.includes('/auth/register') ||
+      originalRequest.url?.includes('/auth/forgot-password') ||
+      originalRequest.url?.includes('/auth/reset-password') ||
+      originalRequest.url?.includes('/auth/logout') ||
+      originalRequest.url?.includes('/auth/refresh');
+
+    if (error.response?.status === 401 && !originalRequest._retry && !isAuthEndpoint) {
+      if (isRefreshing) {
+        return new Promise((resolve, reject) => {
+          failedQueue.push({ resolve, reject });
+        })
+          .then((token) => {
+            originalRequest.headers.Authorization = `Bearer ${token}`;
+            return apiClient(originalRequest);
+          })
+          .catch((err) => Promise.reject(err));
+      }
+
       originalRequest._retry = true;
-      const newAccessToken = await refreshAccessToken();
-      if (newAccessToken) {
+      isRefreshing = true;
+
+      try {
+        const newAccessToken = await performSilentRefresh();
+        processQueue(null, newAccessToken);
         originalRequest.headers.Authorization = `Bearer ${newAccessToken}`;
         return apiClient(originalRequest);
+      } catch (refreshErr) {
+        processQueue(refreshErr, null);
+        console.warn('[API Client] Phiên làm việc đã hết hạn hoặc không thể refresh (401). Tự động dọn dẹp phiên.');
+        lastBootstrapExpired = true;
+        logoutUser();
+        authBroadcastChannel?.postMessage({ type: 'LOGOUT' });
+
+        if (typeof window !== 'undefined') {
+          const currentPath = window.location.pathname + window.location.search;
+          const isProtected = PROTECTED_PREFIXES.some((prefix) => window.location.pathname.startsWith(prefix));
+          if (isProtected && !window.location.pathname.includes('/auth') && !window.location.pathname.includes('/login')) {
+            window.location.href = `/auth?redirect=${encodeURIComponent(currentPath)}&expired=1`;
+          }
+        }
+        return Promise.reject(refreshErr);
+      } finally {
+        isRefreshing = false;
       }
-      return Promise.reject(error);
     }
 
     console.error('[API Error]:', error?.response?.data || error.message);
     return Promise.reject(error);
   }
 );
-
-// ── Native Fetch Helper Functions ──────────────────────────────────────────
-const API_BASE = 'http://localhost:8080/api';
-
-function getAuthHeaders(extraHeaders: Record<string, string> = {}): Record<string, string> {
-  const token = getAuthToken();
-  const headers: Record<string, string> = { ...extraHeaders };
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`;
-  }
-  return headers;
-}
-
-export async function fetchCategories(): Promise<Category[]> {
-  const res = await fetch(`${API_BASE}/categories`);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
-}
-
-export async function fetchFeaturedProducts(limit = 8): Promise<Product[]> {
-  const res = await fetch(`${API_BASE}/products/featured?limit=${limit}`);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
-}
-
-export async function searchProducts(query: string): Promise<SearchResponse> {
-  const trimmed = query.trim();
-  const res = await fetch(`${API_BASE}/search`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ queryText: trimmed, query: trimmed }),
-  });
-  if (!res.ok) {
-    const errText = await res.text();
-    throw new Error(`Search error (${res.status}): ${errText}`);
-  }
-  return res.json();
-}
-
-export async function fetchProductDetail(id: number | string): Promise<Product> {
-  const res = await fetch(`${API_BASE}/products/${id}`);
-  if (!res.ok) throw new Error(`Product not found (${res.status})`);
-  return res.json();
-}
-
-export async function fetchProductSummary(id: number | string): Promise<SummaryDTO> {
-  const res = await fetch(`${API_BASE}/products/${id}/summary`);
-  if (!res.ok) throw new Error(`Failed to fetch AI summary (${res.status})`);
-  return res.json();
-}
-
-export async function fetchProductReviews(
-  id: number | string,
-  page = 0,
-  size = 10
-): Promise<{ content: Review[]; totalElements: number }> {
-  const res = await fetch(`${API_BASE}/products/${id}/reviews?page=${page}&size=${size}`);
-  if (!res.ok) throw new Error(`Failed to fetch reviews (${res.status})`);
-  return res.json();
-}
-
-export async function createProductReview(
-  id: number | string,
-  review: { reviewerName: string; rating: number; content: string }
-): Promise<Review> {
-  const res = await fetch(`${API_BASE}/products/${id}/reviews`, {
-    method: 'POST',
-    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify(review),
-  });
-  if (!res.ok) throw new Error(`Failed to create review (${res.status})`);
-  return res.json();
-}

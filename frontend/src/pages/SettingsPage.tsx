@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { getAuthUser, saveAuthUser } from '../utils/storage';
 import { authApi, type UserSessionDTO } from '../api/authApi';
+import { formatVnDateTime } from '../utils/dateFormat';
 import {
   User,
   Settings,
@@ -23,12 +24,19 @@ const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 export const SettingsPage: React.FC = () => {
   const currentUser = getAuthUser();
   const [name, setName] = useState(currentUser?.name || '');
-  const [email, setEmail] = useState(currentUser?.email || '');
+  const [email] = useState(currentUser?.email || '');
   const [phone, setPhone] = useState(currentUser?.phone || '');
   const [priority, setPriority] = useState('balanced');
   const [defaultCategory, setDefaultCategory] = useState('laptop');
   const [saved, setSaved] = useState(false);
   const [errors, setErrors] = useState<{ name?: string; email?: string; phone?: string }>({});
+
+  // Đổi mật khẩu an toàn
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [changingPassword, setChangingPassword] = useState(false);
+  const [passwordFeedback, setPasswordFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Quản lý phiên đăng nhập và bảo mật
   const [sessions, setSessions] = useState<UserSessionDTO[]>([]);
@@ -107,14 +115,52 @@ export const SettingsPage: React.FC = () => {
 
     saveAuthUser({
       name: name.trim() || 'Người dùng',
-      email: email.trim(),
+      email: currentUser?.email || email.trim(),
       phone: cleanPhone || '0900000000',
       avatarText: initials,
-      role: currentUser?.role || 'Thành viên mới',
+      role: currentUser?.role || 'user',
     });
 
     setSaved(true);
     setTimeout(() => setSaved(false), 3000);
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPasswordFeedback(null);
+
+    if (!currentPassword || !newPassword || !confirmNewPassword) {
+      setPasswordFeedback({ type: 'error', text: 'Vui lòng điền đầy đủ thông tin mật khẩu.' });
+      return;
+    }
+    if (newPassword.length < 8 || !/(?=.*[a-z])(?=.*[A-Z])(?=.*\d)/.test(newPassword)) {
+      setPasswordFeedback({
+        type: 'error',
+        text: 'Mật khẩu mới phải từ 8 ký tự, gồm ít nhất 1 chữ hoa, 1 chữ thường và 1 chữ số.',
+      });
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setPasswordFeedback({ type: 'error', text: 'Mật khẩu mới và xác nhận không trùng khớp.' });
+      return;
+    }
+
+    setChangingPassword(true);
+    try {
+      const res = await authApi.changePassword({ currentPassword, newPassword });
+      setPasswordFeedback({ type: 'success', text: res.message || 'Đổi mật khẩu thành công!' });
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      loadSessions();
+    } catch (err: any) {
+      setPasswordFeedback({
+        type: 'error',
+        text: err?.response?.data?.message || 'Không thể đổi mật khẩu. Vui lòng kiểm tra lại.',
+      });
+    } finally {
+      setChangingPassword(false);
+    }
   };
 
   return (
@@ -182,27 +228,15 @@ export const SettingsPage: React.FC = () => {
 
             <div>
               <label className="block text-xs font-black text-warm-text mb-1">
-                Email <span className="text-rose-600">*</span>
+                Email <span className="text-[10px] font-bold text-warm-muted">(Đã xác thực)</span>
               </label>
               <input
                 type="email"
                 value={email}
-                onChange={(e) => {
-                  setEmail(e.target.value);
-                  if (errors.email) setErrors((prev) => ({ ...prev, email: undefined }));
-                }}
-                className={`w-full px-3 py-2 rounded-xl border-2 text-xs font-bold focus:outline-none ${
-                  errors.email
-                    ? 'border-rose-500 bg-rose-50 text-rose-900'
-                    : 'border-warm-text bg-warm-bg text-warm-text'
-                }`}
+                readOnly
+                disabled
+                className="w-full px-3 py-2 rounded-xl border-2 border-warm-text/40 bg-warm-subtle text-warm-muted text-xs font-bold cursor-not-allowed"
               />
-              {errors.email && (
-                <p className="text-[11px] text-rose-600 font-bold mt-1 flex items-center gap-1">
-                  <AlertCircle className="w-3 h-3 shrink-0" />
-                  <span>{errors.email}</span>
-                </p>
-              )}
             </div>
 
             <div>
@@ -306,6 +340,73 @@ export const SettingsPage: React.FC = () => {
         </div>
       </form>
 
+      {/* Change Password Card */}
+      <div className="bg-warm-surface border-2 border-warm-text rounded-2xl p-5 sm:p-6 shadow-brutal space-y-4">
+        <div className="flex items-center gap-2 pb-3 border-b-2 border-warm-border-subtle">
+          <ShieldCheck className="w-4 h-4 text-warm-primary" />
+          <h2 className="text-sm font-black text-warm-text uppercase tracking-wider">
+            Đổi Mật Khẩu Bảo Mật
+          </h2>
+        </div>
+
+        {passwordFeedback && (
+          <div
+            className={`p-3 rounded-xl border-2 text-xs font-bold flex items-center gap-2 ${
+              passwordFeedback.type === 'success'
+                ? 'bg-emerald-50 border-emerald-400 text-emerald-800'
+                : 'bg-rose-50 border-rose-400 text-rose-700'
+            }`}
+          >
+            {passwordFeedback.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 shrink-0" />
+            )}
+            <span>{passwordFeedback.text}</span>
+          </div>
+        )}
+
+        <form onSubmit={handleChangePassword} className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
+          <div>
+            <label className="block text-xs font-black text-warm-text mb-1">Mật khẩu hiện tại</label>
+            <input
+              type="password"
+              value={currentPassword}
+              onChange={(e) => setCurrentPassword(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl border-2 border-warm-text bg-warm-bg text-xs font-bold focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-black text-warm-text mb-1">Mật khẩu mới</label>
+            <input
+              type="password"
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              placeholder=">= 8 ký tự, Hoa/thường/số"
+              className="w-full px-3 py-2 rounded-xl border-2 border-warm-text bg-warm-bg text-xs font-bold focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-black text-warm-text mb-1">Xác nhận mật khẩu mới</label>
+            <input
+              type="password"
+              value={confirmNewPassword}
+              onChange={(e) => setConfirmNewPassword(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl border-2 border-warm-text bg-warm-bg text-xs font-bold focus:outline-none"
+            />
+          </div>
+          <div className="sm:col-span-3 flex justify-end">
+            <button
+              type="submit"
+              disabled={changingPassword}
+              className="px-5 py-2 rounded-xl bg-warm-bg hover:bg-warm-secondary text-warm-text font-black text-xs border-2 border-warm-text shadow-brutal-xs cursor-pointer disabled:opacity-50"
+            >
+              {changingPassword ? 'Đang cập nhật...' : 'Cập nhật mật khẩu'}
+            </button>
+          </div>
+        </form>
+      </div>
+
       {/* Security & Active Sessions Card */}
       <div className="bg-warm-surface border-2 border-warm-text rounded-2xl p-5 sm:p-6 shadow-brutal space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b-2 border-warm-border-subtle gap-3">
@@ -323,12 +424,12 @@ export const SettingsPage: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={loadSessions}
               disabled={isLoadingSessions}
-              className="px-3 py-1.5 rounded-xl bg-warm-bg hover:bg-warm-secondary border-2 border-warm-text text-warm-text font-black text-xs shadow-brutal-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              className="px-3 py-1.5 rounded-xl bg-warm-bg hover:bg-warm-secondary border-2 border-warm-text text-warm-text font-black text-xs shadow-brutal-xs flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
               title="Làm mới danh sách phiên"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isLoadingSessions ? 'animate-spin' : ''}`} />
@@ -339,7 +440,7 @@ export const SettingsPage: React.FC = () => {
               <button
                 type="button"
                 onClick={handleRevokeOtherSessions}
-                className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border-2 border-rose-400 font-black text-xs shadow-brutal-xs flex items-center gap-1.5 cursor-pointer"
+                className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border-2 border-rose-400 font-black text-xs shadow-brutal-xs flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5" />
                 <span>Đăng xuất thiết bị khác</span>
@@ -393,7 +494,7 @@ export const SettingsPage: React.FC = () => {
                           IP: {sess.ipAddress}
                         </span>
                         <span>•</span>
-                        <span>Hoạt động: {new Date(sess.lastActiveAt).toLocaleString('vi-VN')}</span>
+                        <span>Hoạt động: {formatVnDateTime(sess.lastActiveAt)}</span>
                       </div>
                     </div>
                   </div>
