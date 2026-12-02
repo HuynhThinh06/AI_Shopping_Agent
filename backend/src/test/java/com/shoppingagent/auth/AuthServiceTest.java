@@ -586,4 +586,24 @@ class AuthServiceTest {
         verify(userRepository, times(1)).findByEmail("user@example.com");
         verify(userRepository, never()).findByUsername(anyString());
     }
+
+    @Test
+    @DisplayName("Forgot Password: Chặn gửi lại OTP trong vòng 60 giây (TooManyRequestsException) và phân tách IP qua HttpServletRequest")
+    void shouldEnforceCooldownAndUseRequestIpOnForgotPassword() {
+        jakarta.servlet.http.HttpServletRequest req = mock(jakarta.servlet.http.HttpServletRequest.class);
+        when(req.getRemoteAddr()).thenReturn("203.0.113.10");
+        when(rateLimiterService.tryConsume(eq("forgot_pwd:ip:203.0.113.10"), anyInt(), anyLong())).thenReturn(true);
+        when(rateLimiterService.tryConsume(eq("forgot_pwd_cd:member@example.com"), eq(1), eq(60_000L))).thenReturn(true, false);
+        when(rateLimiterService.getRemainingSeconds("forgot_pwd_cd:member@example.com", 60_000L)).thenReturn(45L);
+        when(userRepository.findByEmail("member@example.com")).thenReturn(Optional.empty());
+
+        ForgotPasswordRequest forgotReq = ForgotPasswordRequest.builder().email("member@example.com").build();
+        RegisterInitiateResponse first = authService.initiateForgotPassword(forgotReq, req);
+        assertThat(first.getEmail()).isEqualTo("member@example.com");
+
+        assertThatThrownBy(() -> authService.initiateForgotPassword(forgotReq, req))
+                .isInstanceOf(com.shoppingagent.shared.exception.TooManyRequestsException.class)
+                .hasMessageContaining("45");
+        verify(rateLimiterService, times(2)).tryConsume(eq("forgot_pwd:ip:203.0.113.10"), anyInt(), anyLong());
+    }
 }
