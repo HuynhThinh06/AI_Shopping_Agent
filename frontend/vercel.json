@@ -19,7 +19,7 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://ai-shopping-agent-hlxr.onrender.com/api/:path*"
+      "destination": "https://ai-shopping-agent-1-bert.onrender.com/api/:path*"
     },
     {
       "source": "/((?!api/).*)",
