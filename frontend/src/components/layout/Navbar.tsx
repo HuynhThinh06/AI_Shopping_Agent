@@ -2,11 +2,14 @@ import React, { useState, useEffect } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { queryCache } from '../../utils/queryCache';
 import { apiClient } from '../../api/client';
+import { categoryApi } from '../../api/categoryApi';
+import type { Category } from '../../types';
 import {
   Sparkles,
   Search,
   Laptop,
   Smartphone,
+  Layers,
   Scale,
   Heart,
   History,
@@ -33,6 +36,21 @@ export const Navbar: React.FC = () => {
     return u ? getCompareIds().length : 0;
   });
   const [dropdownOpen, setDropdownOpen] = useState<boolean>(false);
+  const [categories, setCategories] = useState<Category[]>([
+    { id: 1, code: 'laptop', name: 'Laptop' },
+    { id: 2, code: 'phone', name: 'Điện thoại' },
+  ]);
+
+  useEffect(() => {
+    categoryApi
+      .getCategories()
+      .then((list) => {
+        if (Array.isArray(list) && list.length > 0) {
+          setCategories(list);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     const handleStorageUpdate = () => {
@@ -113,39 +131,36 @@ export const Navbar: React.FC = () => {
             <span>Tìm kiếm AI</span>
           </Link>
 
-          <Link
-            to="/category?type=laptop"
-            onMouseEnter={() => prefetchCategory('laptop')}
-            className={`px-3 py-1.5 rounded-xl border-2 transition-all flex items-center gap-1.5 ${
-              location.pathname === '/category' && (location.search.includes('laptop') || !location.search.includes('phone'))
-                ? 'bg-warm-primary text-warm-primary-text border-warm-border shadow-brutal-xs font-black'
-                : 'text-warm-text border-transparent hover:border-warm-border hover:bg-warm-subtle'
-            }`}
-          >
-            {location.pathname === '/category' && (location.search.includes('laptop') || !location.search.includes('phone')) ? (
-              <span className="w-2 h-2 rounded-full bg-emerald-600 animate-pulse" />
-            ) : (
-              <Laptop className="w-4 h-4" />
-            )}
-            <span>Laptop</span>
-          </Link>
+          {categories.map((cat) => {
+            const codeLower = cat.code.toLowerCase();
+            const currentCatParam = location.pathname.startsWith('/category/')
+              ? location.pathname.replace('/category/', '').toLowerCase()
+              : location.pathname === '/category'
+                ? new URLSearchParams(location.search).get('type')?.toLowerCase() || 'laptop'
+                : '';
+            const isCatActive = currentCatParam === codeLower;
+            const Icon = codeLower === 'phone' ? Smartphone : codeLower === 'laptop' ? Laptop : Layers;
 
-          <Link
-            to="/category?type=phone"
-            onMouseEnter={() => prefetchCategory('phone')}
-            className={`px-3 py-1.5 rounded-xl border-2 transition-all flex items-center gap-1.5 ${
-              location.pathname === '/category' && location.search.includes('phone')
-                ? 'bg-warm-primary text-warm-primary-text border-warm-border shadow-brutal-xs font-black'
-                : 'text-warm-text border-transparent hover:border-warm-border hover:bg-warm-subtle'
-            }`}
-          >
-            {location.pathname === '/category' && location.search.includes('phone') ? (
-              <span className="w-2 h-2 rounded-full bg-emerald-600 animate-pulse" />
-            ) : (
-              <Smartphone className="w-4 h-4" />
-            )}
-            <span>Điện thoại</span>
-          </Link>
+            return (
+              <Link
+                key={cat.code}
+                to={`/category/${cat.code}`}
+                onMouseEnter={() => prefetchCategory(cat.code)}
+                className={`px-3 py-1.5 rounded-xl border-2 transition-all flex items-center gap-1.5 ${
+                  isCatActive
+                    ? 'bg-warm-primary text-warm-primary-text border-warm-border shadow-brutal-xs font-black'
+                    : 'text-warm-text border-transparent hover:border-warm-border hover:bg-warm-subtle'
+                }`}
+              >
+                {isCatActive ? (
+                  <span className="w-2 h-2 rounded-full bg-emerald-600 animate-pulse" />
+                ) : (
+                  <Icon className="w-4 h-4" />
+                )}
+                <span>{cat.name}</span>
+              </Link>
+            );
+          })}
         </nav>
 
         {/* Right Actions: Compare, Favorites, User Profile */}

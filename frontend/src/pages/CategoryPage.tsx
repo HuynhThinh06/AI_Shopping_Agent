@@ -4,6 +4,7 @@ import { apiClient } from '../api/client';
 import { categoryApi } from '../api/categoryApi';
 import { queryCache } from '../utils/queryCache';
 import type { ProductDetailDTO } from '../types/product';
+import type { Category } from '../types';
 import type { PageResponse } from '../types/review';
 import type { CategoryFacetDTO } from '../types/search';
 import {
@@ -16,6 +17,7 @@ import {
 import {
   Laptop,
   Smartphone,
+  Layers,
   SlidersHorizontal,
   Star,
   Heart,
@@ -30,11 +32,14 @@ export const CategoryPage: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const { code: paramCode } = useParams<{ code?: string }>();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams] = useSearchParams();
 
-  // Nguồn chân lý duy nhất từ URL (Single Source of Truth), loại trừ triệt để Stale State
+  // Nguồn chân lý duy nhất từ URL (hỗ trợ mọi ngành hàng động từ DB, không hardcode nhị phân)
   const rawType = (paramCode || searchParams.get('type') || 'laptop').toLowerCase().trim();
-  const activeType = rawType.includes('phone') ? 'phone' : 'laptop';
+  const activeType = rawType || 'laptop';
+
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [categoriesLoaded, setCategoriesLoaded] = useState<boolean>(false);
 
   const [allCategoryProducts, setAllCategoryProducts] = useState<ProductDetailDTO[]>(() => {
     return queryCache.getPersistent<ProductDetailDTO[]>(`category_products_${activeType}`) || [];
@@ -65,6 +70,27 @@ export const CategoryPage: React.FC = () => {
       window.removeEventListener('compare-updated', handleStorageUpdate);
       window.removeEventListener('favorites-updated', handleStorageUpdate);
       window.removeEventListener('auth-updated', handleStorageUpdate);
+    };
+  }, []);
+
+  // Load active categories list from backend
+  useEffect(() => {
+    let isMounted = true;
+    categoryApi
+      .getCategories()
+      .then((list) => {
+        if (isMounted && Array.isArray(list)) {
+          setCategories(list);
+        }
+      })
+      .catch((err) => {
+        console.warn('Failed to load active categories:', err);
+      })
+      .finally(() => {
+        if (isMounted) setCategoriesLoaded(true);
+      });
+    return () => {
+      isMounted = false;
     };
   }, []);
 
@@ -265,6 +291,24 @@ export const CategoryPage: React.FC = () => {
     return new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(price);
   };
 
+  const currentCategory = useMemo(
+    () => categories.find((c) => c.code.toLowerCase() === activeType),
+    [categories, activeType]
+  );
+
+  const isCategoryMissingOrInactive =
+    categoriesLoaded && categories.length > 0 && !currentCategory && allCategoryProducts.length === 0;
+
+  const displayCategories = useMemo<Array<{ code: string; name: string }>>(() => {
+    if (categories.length > 0) {
+      return categories.map((c) => ({ code: c.code.toLowerCase(), name: c.name }));
+    }
+    return [
+      { code: 'laptop', name: 'Laptop' },
+      { code: 'phone', name: 'Điện thoại' },
+    ];
+  }, [categories]);
+
   return (
     <div className="space-y-6">
       {/* Category Hero & Switcher */}
@@ -282,52 +326,53 @@ export const CategoryPage: React.FC = () => {
             {activeType === 'phone' ? (
               <>
                 <Smartphone className="w-7 h-7 text-warm-primary" />
-                Điện Thoại Thông Minh (Smartphones)
+                {currentCategory?.name || 'Điện Thoại Thông Minh (Smartphones)'}
+              </>
+            ) : activeType === 'laptop' ? (
+              <>
+                <Laptop className="w-7 h-7 text-warm-primary" />
+                {currentCategory?.name || 'Máy Tính Xách Tay (Laptops)'}
               </>
             ) : (
               <>
-                <Laptop className="w-7 h-7 text-warm-primary" />
-                Máy Tính Xách Tay (Laptops)
+                <Layers className="w-7 h-7 text-warm-primary" />
+                {currentCategory?.name || activeType.toUpperCase()}
               </>
             )}
           </h1>
           <p className="text-xs sm:text-sm text-warm-muted font-medium mt-1">
-            Duyệt sản phẩm chính hãng với thông số kỹ thuật chi tiết và phân tích đánh giá bằng AI.
+            {currentCategory?.description ||
+              'Duyệt sản phẩm chính hãng với thông số kỹ thuật chi tiết và phân tích đánh giá bằng AI.'}
           </p>
         </div>
 
-        {/* Tab Switcher */}
-        <div className="flex items-center gap-2 bg-warm-bg p-1.5 rounded-2xl border-2 border-warm-text shadow-brutal-xs shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              setSearchParams({ type: 'laptop' });
-              setSelectedBrands([]);
-            }}
-            className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-black flex items-center gap-1.5 transition-all cursor-pointer ${
-              activeType === 'laptop'
-                ? 'bg-warm-primary text-warm-primary-text border-2 border-warm-text shadow-brutal-xs -translate-y-0.5'
-                : 'text-warm-text hover:bg-warm-secondary'
-            }`}
-          >
-            <Laptop className="w-4 h-4" />
-            <span>Laptop ({allCategoryProducts.length > 0 && activeType === 'laptop' ? allCategoryProducts.length : '88'})</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setSearchParams({ type: 'phone' });
-              setSelectedBrands([]);
-            }}
-            className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-black flex items-center gap-1.5 transition-all cursor-pointer ${
-              activeType === 'phone'
-                ? 'bg-warm-primary text-warm-primary-text border-2 border-warm-text shadow-brutal-xs -translate-y-0.5'
-                : 'text-warm-text hover:bg-warm-secondary'
-            }`}
-          >
-            <Smartphone className="w-4 h-4" />
-            <span>Điện thoại ({allCategoryProducts.length > 0 && activeType === 'phone' ? allCategoryProducts.length : '84'})</span>
-          </button>
+        {/* Dynamic Tab Switcher */}
+        <div className="flex flex-wrap items-center gap-2 bg-warm-bg p-1.5 rounded-2xl border-2 border-warm-text shadow-brutal-xs shrink-0">
+          {displayCategories.map((cat) => {
+            const isTabActive = activeType === cat.code;
+            const Icon = cat.code === 'phone' ? Smartphone : cat.code === 'laptop' ? Laptop : Layers;
+            return (
+              <button
+                key={cat.code}
+                type="button"
+                onClick={() => {
+                  setSelectedBrands([]);
+                  navigate(`/category/${cat.code}`);
+                }}
+                className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-black flex items-center gap-1.5 transition-all cursor-pointer ${
+                  isTabActive
+                    ? 'bg-warm-primary text-warm-primary-text border-2 border-warm-text shadow-brutal-xs -translate-y-0.5'
+                    : 'text-warm-text hover:bg-warm-secondary'
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+                <span>
+                  {cat.name}
+                  {isTabActive && allCategoryProducts.length > 0 ? ` (${allCategoryProducts.length})` : ''}
+                </span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -521,6 +566,23 @@ export const CategoryPage: React.FC = () => {
                 className="px-4 py-2 rounded-xl bg-warm-primary text-warm-primary-text font-black text-xs border-2 border-warm-text shadow-brutal-xs hover:bg-warm-primary-hover cursor-pointer"
               >
                 Thử lại ngay
+              </button>
+            </div>
+          ) : isCategoryMissingOrInactive ? (
+            <div className="p-12 text-center text-warm-muted bg-warm-surface border-2 border-warm-text rounded-2xl shadow-brutal space-y-3">
+              <div className="text-4xl">🚫</div>
+              <div className="font-black text-base text-warm-text">
+                Ngành hàng "{activeType.toUpperCase()}" hiện không tồn tại hoặc đang tạm ngừng hoạt động
+              </div>
+              <p className="text-xs text-warm-muted max-w-sm mx-auto">
+                Danh mục này đã được quản trị viên ẩn hoặc chưa có sản phẩm công khai nào.
+              </p>
+              <button
+                type="button"
+                onClick={() => navigate('/category/laptop')}
+                className="px-4 py-2 rounded-xl bg-warm-primary text-warm-primary-text font-black text-xs border-2 border-warm-text shadow-brutal-xs hover:bg-warm-primary-hover cursor-pointer"
+              >
+                Xem danh mục Laptop
               </button>
             </div>
           ) : filteredProducts.length === 0 ? (

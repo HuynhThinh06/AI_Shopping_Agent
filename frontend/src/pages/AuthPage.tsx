@@ -214,7 +214,7 @@ export const AuthPage: React.FC = () => {
         role: res.user.role || fallbackRole || 'user',
       });
 
-      const isAdminAccount = (res.user.role && res.user.role.toLowerCase().includes('admin')) || loginEmail.toLowerCase().includes('admin');
+      const isAdminAccount = Boolean(res.user.role && res.user.role.toLowerCase().includes('admin'));
       const target = explicitRedirect || (isAdminAccount ? '/admin/dashboard' : '/');
       navigate(target, { replace: true });
     } catch (err: any) {
@@ -247,11 +247,12 @@ export const AuthPage: React.FC = () => {
       }
     }
 
-    // 2. Kiểm tra Email
+    // 2. Kiểm tra Email / Username (cho phép đăng nhập bằng Username hoặc Email; đăng ký bắt buộc Email chuẩn)
     const trimmedEmail = email.trim();
     if (!trimmedEmail) {
-      newErrors.email = 'Vui lòng nhập địa chỉ email.';
-    } else if (!EMAIL_REGEX.test(trimmedEmail)) {
+      newErrors.email =
+        mode === 'login' ? 'Vui lòng nhập email hoặc tên đăng nhập.' : 'Vui lòng nhập địa chỉ email.';
+    } else if (mode === 'register' && !EMAIL_REGEX.test(trimmedEmail)) {
       newErrors.email = 'Email không hợp lệ (Ví dụ: name@example.com).';
     }
 
@@ -300,7 +301,10 @@ export const AuthPage: React.FC = () => {
       await executeLogin(email, password, name);
     } else {
       try {
-        const username = email.split('@')[0].replace(/[^a-zA-Z0-9_]/g, '') || `user_${Date.now()}`;
+        const [localPart = '', domainPart = ''] = email.trim().toLowerCase().split('@');
+        const cleanLocal = localPart.replace(/[^a-z0-9_]/g, '') || 'user';
+        const cleanDomain = (domainPart.split('.')[0] || '').replace(/[^a-z0-9]/g, '');
+        const username = (cleanDomain ? `${cleanLocal}_${cleanDomain}` : cleanLocal).slice(0, 50);
         const res = await authApi.registerInitiate({
           username,
           email,
@@ -557,20 +561,21 @@ export const AuthPage: React.FC = () => {
             </div>
           )}
 
-          {/* Email */}
+          {/* Email / Username */}
           <div>
             <label className="block text-xs font-black text-warm-text mb-1">
-              Email đăng nhập <span className="text-rose-600">*</span>
+              {mode === 'login' ? 'Email hoặc Tên đăng nhập' : 'Email đăng ký'}{' '}
+              <span className="text-rose-600">*</span>
             </label>
             <div className="relative">
               <input
-                type="email"
+                type={mode === 'login' ? 'text' : 'email'}
                 value={email}
                 onChange={(e) => {
                   setEmail(e.target.value);
                   if (errors.email) setErrors((prev) => ({ ...prev, email: undefined }));
                 }}
-                placeholder="name@example.com"
+                placeholder={mode === 'login' ? 'name@example.com hoặc username' : 'name@example.com'}
                 className={`w-full pl-9 pr-3 py-2 rounded-xl border-2 text-xs font-bold focus:outline-none transition-colors ${
                   errors.email
                     ? 'border-rose-500 bg-rose-50/50 text-rose-900 focus:ring-1 focus:ring-rose-500'

@@ -22,12 +22,12 @@ export async function fetchUserFavoriteIds(userEmail?: string, userId?: number):
 
 export async function toggleUserFavorite(productId: number, userEmail?: string, userId?: number): Promise<boolean> {
   try {
-    const res = await apiClient.post<ToggleFavoriteResponse>('/favorites/toggle', {
+    const res = await apiClient.post<ToggleFavoriteResponse & { favorite?: boolean }>('/favorites/toggle', {
       productId,
       userEmail,
       userId,
     });
-    return res.data.isFavorite;
+    return Boolean(res.data.isFavorite ?? res.data.favorite);
   } catch (err) {
     console.error('[Favorites API] Failed to toggle favorite:', err);
     throw err;
