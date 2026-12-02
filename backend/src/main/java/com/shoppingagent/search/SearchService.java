@@ -60,108 +60,114 @@ public class SearchService {
             geminiClient.clearPendingLogs();
         }
 
-        // ── Bước 1: Xác định ngành hàng ──────────────────────────────────────
-        String categoryCode = detectCategory(request.getQueryText());
+        try {
+            // ── Bước 1: Xác định ngành hàng ──────────────────────────────────
+            String categoryCode = detectCategory(request.getQueryText());
 
-        // ── Bước 2: LLM trích xuất ràng buộc ──────────────────────────────────
-        ExtractedCriteria criteria = queryParserService.parse(request.getQueryText(), categoryCode);
+            // ── Bước 2: LLM trích xuất ràng buộc ──────────────────────────────
+            ExtractedCriteria criteria = queryParserService.parse(request.getQueryText(), categoryCode);
 
-        // ── Bước 3: Lấy sản phẩm ứng viên từ DB ──────────────────────────────
-        List<Product> candidates;
-        if (criteria.getRequiredSpecs() != null && !criteria.getRequiredSpecs().isEmpty()) {
-            // Có specs → dùng native SQL với GIN index để lọc tại DB level (kết hợp brand nếu có)
-            candidates = filterExcludedBrands(
-                    productSpecRepository.findCandidatesWithSpecs(
-                            categoryCode,
-                            criteria.getBrand(),
-                            criteria.getBudgetMin(),
-                            criteria.getBudgetMax(),
-                            criteria.getRequiredSpecs()
-                    ),
-                    criteria
-            );
-            log.debug("[Search] Found {} candidates (GIN-filtered by specs: {}, brand: {}, excludedBrands: {})",
-                    candidates.size(), criteria.getRequiredSpecs().keySet(), criteria.getBrand(), criteria.getExcludedBrands());
+            // ── Bước 3: Lấy sản phẩm ứng viên từ DB ──────────────────────────
+            List<Product> candidates;
+            if (criteria.getRequiredSpecs() != null && !criteria.getRequiredSpecs().isEmpty()) {
+                // Có specs → dùng native SQL với GIN index để lọc tại DB level (kết hợp brand nếu có)
+                candidates = filterExcludedBrands(
+                        productSpecRepository.findCandidatesWithSpecs(
+                                categoryCode,
+                                criteria.getBrand(),
+                                criteria.getBudgetMin(),
+                                criteria.getBudgetMax(),
+                                criteria.getRequiredSpecs()
+                        ),
+                        criteria
+                );
+                log.debug("[Search] Found {} candidates (GIN-filtered by specs: {}, brand: {}, excludedBrands: {})",
+                        candidates.size(), criteria.getRequiredSpecs().keySet(), criteria.getBrand(), criteria.getExcludedBrands());
 
-            // Fallback Relaxation: Nếu lọc cứng đồng thời cả specs lẫn budget ra 0 kết quả (Over-constrained query),
-            // nới lỏng điều kiện lọc specs tại tầng DB và nới ngân sách tối đa 40% để tìm sản phẩm tiệm cận nhất.
-            if (candidates.isEmpty()) {
-                log.info("[Search] 0 candidates with strict specs filter. Falling back to relaxed budget candidates for brand: {}...", criteria.getBrand());
-                Long relaxedMax = criteria.getBudgetMax() != null ? (long) (criteria.getBudgetMax() * 1.40) : null;
+                // Fallback Relaxation: Nếu lọc cứng đồng thời cả specs lẫn budget ra 0 kết quả (Over-constrained query),
+                // nới lỏng điều kiện lọc specs tại tầng DB và nới ngân sách tối đa 40% để tìm sản phẩm tiệm cận nhất.
+                if (candidates.isEmpty()) {
+                    log.info("[Search] 0 candidates with strict specs filter. Falling back to relaxed budget candidates for brand: {}...", criteria.getBrand());
+                    Long relaxedMax = criteria.getBudgetMax() != null ? (long) (criteria.getBudgetMax() * 1.40) : null;
+                    candidates = filterExcludedBrands(
+                            productRepository.findCandidates(
+                                    categoryCode,
+                                    criteria.getBrand(),
+                                    criteria.getBudgetMin(),
+                                    relaxedMax
+                            ),
+                            criteria
+                    );
+                }
+            } else {
+                // Không có specs → query cơ bản (chỉ lọc category + brand + price)
                 candidates = filterExcludedBrands(
                         productRepository.findCandidates(
                                 categoryCode,
                                 criteria.getBrand(),
                                 criteria.getBudgetMin(),
-                                relaxedMax
+                                criteria.getBudgetMax()
                         ),
                         criteria
                 );
+                log.debug("[Search] Found {} candidates (no spec filter, brand: {}, excludedBrands: {})",
+                        candidates.size(), criteria.getBrand(), criteria.getExcludedBrands());
             }
-        } else {
-            // Không có specs → query cơ bản (chỉ lọc category + brand + price)
-            candidates = filterExcludedBrands(
-                    productRepository.findCandidates(
-                            categoryCode,
-                            criteria.getBrand(),
-                            criteria.getBudgetMin(),
-                            criteria.getBudgetMax()
-                    ),
-                    criteria
-            );
-            log.debug("[Search] Found {} candidates (no spec filter, brand: {}, excludedBrands: {})",
-                    candidates.size(), criteria.getBrand(), criteria.getExcludedBrands());
-        }
 
-        // Nếu vẫn không có ứng viên nào (ngân sách quá thấp), fallback lấy toàn bộ sản phẩm cùng hãng, hoặc cùng ngành hàng
-        if (candidates.isEmpty()) {
-            log.info("[Search] Still 0 candidates. Falling back for brand: {} or category: {}", criteria.getBrand(), categoryCode);
-            if (criteria.getBrand() != null && !criteria.getBrand().isBlank()) {
-                candidates = filterExcludedBrands(
-                        productRepository.findCandidates(categoryCode, criteria.getBrand(), null, null),
-                        criteria
-                );
-            }
+            // Nếu vẫn không có ứng viên nào (ngân sách quá thấp), fallback lấy toàn bộ sản phẩm cùng hãng, hoặc cùng ngành hàng
             if (candidates.isEmpty()) {
-                candidates = filterExcludedBrands(
-                        productRepository.findCandidates(categoryCode, null, null, null),
-                        criteria
-                );
+                log.info("[Search] Still 0 candidates. Falling back for brand: {} or category: {}", criteria.getBrand(), categoryCode);
+                if (criteria.getBrand() != null && !criteria.getBrand().isBlank()) {
+                    candidates = filterExcludedBrands(
+                            productRepository.findCandidates(categoryCode, criteria.getBrand(), null, null),
+                            criteria
+                    );
+                }
+                if (candidates.isEmpty()) {
+                    candidates = filterExcludedBrands(
+                            productRepository.findCandidates(categoryCode, null, null, null),
+                            criteria
+                    );
+                }
             }
-        }
 
-        // ── Bước 4: Lấy trọng số xếp hạng từ DB ──────────────────────────────
-        Map<String, Double> weights = categoryRepository.findWeightsByCategoryCode(categoryCode.toLowerCase());
+            // ── Bước 4: Lấy trọng số xếp hạng từ DB ──────────────────────────
+            Map<String, Double> weights = categoryRepository.findWeightsByCategoryCode(categoryCode.toLowerCase());
 
-        // ── Bước 5: Xếp hạng DSS MCDM ─────────────────────────────────────────
-        List<RankedProduct> baseRanked = rankingService.rank(
-                candidates, criteria, weights, request.getTopK() + 5);
+            // ── Bước 5: Xếp hạng DSS MCDM ─────────────────────────────────────
+            List<RankedProduct> baseRanked = rankingService.rank(
+                    candidates, criteria, weights, request.getTopK() + 5);
 
-        List<RankedProduct> ranked;
-        boolean hasComplexNegation = shouldRerankWithLLM(request.getQueryText());
+            List<RankedProduct> ranked;
+            boolean hasComplexNegation = shouldRerankWithLLM(request.getQueryText());
 
-        if ((llmRerankingEnabled || hasComplexNegation) && baseRanked.size() > 1) {
-            log.info("[Search] Running LLM reranking (enabled={}, hasComplexNegation={})",
-                    llmRerankingEnabled, hasComplexNegation);
-            try {
-                ranked = llmRerankingService.rerank(request.getQueryText(), baseRanked, request.getTopK());
-            } catch (Exception e) {
-                log.warn("[Search] LLM Reranking failed, using DSS ranking: {}", e.getMessage());
+            if ((llmRerankingEnabled || hasComplexNegation) && baseRanked.size() > 1) {
+                log.info("[Search] Running LLM reranking (enabled={}, hasComplexNegation={})",
+                        llmRerankingEnabled, hasComplexNegation);
+                try {
+                    ranked = llmRerankingService.rerank(request.getQueryText(), baseRanked, request.getTopK());
+                } catch (Exception e) {
+                    log.warn("[Search] LLM Reranking failed, using DSS ranking: {}", e.getMessage());
+                    ranked = baseRanked.stream().limit(request.getTopK()).collect(Collectors.toList());
+                }
+            } else {
                 ranked = baseRanked.stream().limit(request.getTopK()).collect(Collectors.toList());
             }
-        } else {
-            ranked = baseRanked.stream().limit(request.getTopK()).collect(Collectors.toList());
+
+            // ── Bước 6: Lưu SearchQuery + SearchResult vào DB ─────────────────
+            SearchQuery savedQuery = persistSearchQueryAndResults(request, userId, criteria, categoryCode, ranked);
+
+            return SearchResponse.builder()
+                    .queryId(savedQuery.getId())
+                    .extractedCriteria(criteria)
+                    .results(ranked)
+                    .totalMatched(candidates.size())
+                    .build();
+        } finally {
+            if (geminiClient != null) {
+                geminiClient.clearPendingLogs();
+            }
         }
-
-        // ── Bước 6: Lưu SearchQuery + SearchResult vào DB ─────────────────────
-        SearchQuery savedQuery = persistSearchQueryAndResults(request, userId, criteria, categoryCode, ranked);
-
-        return SearchResponse.builder()
-                .queryId(savedQuery.getId())
-                .extractedCriteria(criteria)
-                .results(ranked)
-                .totalMatched(candidates.size())
-                .build();
     }
 
     public SearchQuery persistSearchQueryAndResults(SearchRequest request, Long userId,

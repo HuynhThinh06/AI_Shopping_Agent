@@ -78,7 +78,7 @@ class CriteriaValidatorTest {
         specs.put(" RAM ", " 16 GB ");
         specs.put("cpu", "");
         specs.put("   ", "validValue");
-        specs.put("storage", " 512 TB ");
+        specs.put("storage", " 512 GB ");
         criteria.setRequiredSpecs(specs);
 
         validatorService.validateAndNormalize(criteria);
@@ -230,5 +230,19 @@ class CriteriaValidatorTest {
 
         assertThat(criteria.getBrand()).isNull();
         assertThat(criteria.getExcludedBrands()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("HIGH #8: Quy đổi đơn vị storage TB sang GB chuẩn xác ('1TB' -> '1024', '>= 2 TB' -> '>=2048')")
+    void shouldConvertTerabyteStorageToGigabytes() {
+        ExtractedCriteria c1 = new ExtractedCriteria();
+        c1.setRequiredSpecs(Map.of("storage", "1TB"));
+        validatorService.validateAndNormalize(c1);
+        assertThat(c1.getRequiredSpecs()).containsEntry("storage", "1024");
+
+        ExtractedCriteria c2 = new ExtractedCriteria();
+        c2.setRequiredSpecs(Map.of("storage", ">= 2 TB"));
+        validatorService.validateAndNormalize(c2);
+        assertThat(c2.getRequiredSpecs()).containsEntry("storage", ">=2048");
     }
 }

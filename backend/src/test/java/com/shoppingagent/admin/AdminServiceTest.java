@@ -286,4 +286,34 @@ class AdminServiceTest {
         assertThat(trends.getPreviousTotals().get("searches")).isEqualTo(8L);
         assertThat(trends.getPreviousTotals().get("tokens")).isEqualTo(4500L);
     }
+
+    @Test
+    @DisplayName("HIGH #7: deleteReview/toggleReviewSpam reset avgRating về null khi không còn review hợp lệ và xóa cache sản phẩm")
+    void shouldResetAvgRatingToNullAndEvictProductCachesOnReviewModeration() throws NoSuchMethodException {
+        Product p = Product.builder().id(55L).name("Test Laptop").avgRating(new BigDecimal("4.50")).reviewCount(1).build();
+        Review r = Review.builder().id(88L).product(p).reviewerName("User").isActive(true).isSpam(false).build();
+
+        when(reviewRepository.findById(88L)).thenReturn(Optional.of(r));
+        when(reviewRepository.save(any(Review.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(reviewRepository.countByProductIdAndIsActiveTrue(55L)).thenReturn(0L);
+        when(reviewRepository.calculateAvgRating(55L)).thenReturn(null);
+
+        adminService.deleteReview(88L);
+
+        assertThat(p.getReviewCount()).isEqualTo(0);
+        assertThat(p.getAvgRating()).isNull();
+        verify(productRepository).save(p);
+
+        for (String methodName : List.of("toggleReviewSpam", "approveReview", "deleteReview")) {
+            Class<?> paramType = Long.class;
+            var evict = AdminService.class.getDeclaredMethod(methodName, paramType)
+                    .getAnnotation(org.springframework.cache.annotation.CacheEvict.class);
+            assertThat(evict).isNotNull();
+            assertThat(evict.value()).contains("productDetails", "featuredProducts");
+        }
+        var bulkEvict = AdminService.class.getDeclaredMethod("bulkModerateReviews", BulkActionRequest.class)
+                .getAnnotation(org.springframework.cache.annotation.CacheEvict.class);
+        assertThat(bulkEvict).isNotNull();
+        assertThat(bulkEvict.value()).contains("productDetails", "featuredProducts");
+    }
 }

@@ -179,8 +179,22 @@ public class CriteriaValidatorService {
 
             if (key != null && !key.isBlank() && val != null && !val.isBlank()) {
                 String cleanKey = key.trim().toLowerCase();
+                String trimmedVal = val.trim();
+
+                // Quy đổi TB -> GB cho trường storage (vd: "1TB" -> "1024", ">= 2 TB" -> ">=2048")
+                if ("storage".equals(cleanKey)
+                        && trimmedVal.matches("(?i)^(?:>=|<=|>|<)?\\s*[0-9]+(?:\\.[0-9]+)?\\s*TB$")) {
+                    String op = trimmedVal.replaceAll("^(>=|<=|>|<)?\\s*.*$", "$1");
+                    String numPart = trimmedVal.replaceAll("^(?:>=|<=|>|<)?\\s*([0-9]+(?:\\.[0-9]+)?)\\s*(?i)TB$", "$1");
+                    double gb = Double.parseDouble(numPart) * 1024.0;
+                    String gbStr = (Math.floor(gb) == gb)
+                            ? String.valueOf((long) gb)
+                            : java.math.BigDecimal.valueOf(gb).stripTrailingZeros().toPlainString();
+                    trimmedVal = (op != null ? op : "") + gbStr;
+                }
+
                 // Xóa các đơn vị bị dính vào do LLM sinh ra, ví dụ: "16GB" -> "16", "120Hz" -> "120"
-                String cleanVal = val.trim().replaceAll("(?i)\\s*(GB|TB|mAh|Wh|inch|Hz|kg)$", "").trim();
+                String cleanVal = trimmedVal.replaceAll("(?i)\\s*(GB|TB|mAh|Wh|inch|Hz|kg)$", "").trim();
 
                 // Kiểm tra thuộc tính định lượng số học: nếu không parse được thành số thì loại bỏ để tránh hỏng query SQL
                 if (NUMERIC_SPEC_KEYS.contains(cleanKey)) {
