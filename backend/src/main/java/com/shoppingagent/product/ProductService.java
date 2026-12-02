@@ -38,12 +38,24 @@ public class ProductService {
     private final CloudinaryService cloudinaryService;
     private final AuditLogService auditLogService;
 
-    @org.springframework.cache.annotation.Cacheable(value = "productDetails", key = "#id")
     public ProductDetailDTO getById(Long id) {
+        return getById(id, false);
+    }
+
+    @org.springframework.cache.annotation.Cacheable(value = "productDetails", key = "#id + '_' + #includeInactive")
+    public ProductDetailDTO getById(Long id, boolean includeInactive) {
         Product p = productRepository.findDetailById(id)
                 .orElseGet(() -> productRepository.findById(id)
                         .orElseThrow(() -> new ProductNotFoundException(id)));
+        if (!includeInactive && isProductHidden(p)) {
+            throw new ProductNotFoundException(id);
+        }
         return toDetailDTO(p);
+    }
+
+    private boolean isProductHidden(Product p) {
+        return !Boolean.TRUE.equals(p.getIsActive())
+                || (p.getCategory() != null && !Boolean.TRUE.equals(p.getCategory().getIsActive()));
     }
 
     @org.springframework.cache.annotation.Cacheable(value = "featuredProducts", key = "#limit")
@@ -65,10 +77,19 @@ public class ProductService {
     }
 
     public List<ProductDetailDTO> getProductsForComparison(List<Long> ids) {
+        return getProductsForComparison(ids, false);
+    }
+
+    public List<ProductDetailDTO> getProductsForComparison(List<Long> ids, boolean includeInactive) {
         if (ids == null || ids.isEmpty()) {
             return Collections.emptyList();
         }
         List<Product> products = productRepository.findByIdIn(ids);
+        if (!includeInactive) {
+            products = products.stream()
+                    .filter(p -> !isProductHidden(p))
+                    .collect(Collectors.toList());
+        }
         if (products.isEmpty()) return Collections.emptyList();
 
         List<Long> productIds = products.stream().map(Product::getId).collect(Collectors.toList());

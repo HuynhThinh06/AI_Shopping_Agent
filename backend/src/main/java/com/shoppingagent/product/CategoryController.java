@@ -8,10 +8,12 @@ import com.shoppingagent.product.dto.CategoryDTO;
 import com.shoppingagent.product.dto.CategoryUpdateRequest;
 import com.shoppingagent.shared.entity.Category;
 import com.shoppingagent.shared.entity.CategoryAttribute;
+import com.shoppingagent.shared.security.UserPrincipal;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
@@ -33,12 +35,18 @@ public class CategoryController {
     private final AuditLogService auditLogService;
 
     @GetMapping
-    @org.springframework.cache.annotation.Cacheable(value = "categories", key = "#includeInactive")
+    @org.springframework.cache.annotation.Cacheable(
+            value = "categories",
+            key = "#includeInactive and #principal != null and 'admin'.equalsIgnoreCase(#principal.role)")
     @Operation(summary = "Lấy danh sách tất cả ngành hàng kèm các thuộc tính lọc GIN")
     public ResponseEntity<List<CategoryDTO>> getCategories(
-            @RequestParam(required = false, defaultValue = "false") boolean includeInactive) {
+            @RequestParam(required = false, defaultValue = "false") boolean includeInactive,
+            @AuthenticationPrincipal UserPrincipal principal) {
+        boolean effectiveIncludeInactive = includeInactive
+                && principal != null
+                && "admin".equalsIgnoreCase(principal.getRole());
         List<CategoryDTO> list = categoryRepository.findAll().stream()
-                .filter(c -> includeInactive || Boolean.TRUE.equals(c.getIsActive()))
+                .filter(c -> effectiveIncludeInactive || Boolean.TRUE.equals(c.getIsActive()))
                 .map(this::toDTO)
                 .toList();
         return ResponseEntity.ok(list);
@@ -91,7 +99,7 @@ public class CategoryController {
 
     @PutMapping("/{id}")
     @Transactional
-    @org.springframework.cache.annotation.CacheEvict(value = {"categories", "categoryFacets"}, allEntries = true)
+    @org.springframework.cache.annotation.CacheEvict(value = {"categories", "categoryFacets", "featuredProducts", "productDetails"}, allEntries = true)
     @Operation(summary = "Cập nhật thông tin ngành hàng và danh sách thuộc tính")
     public ResponseEntity<CategoryDTO> updateCategory(
             @PathVariable Integer id,
@@ -228,7 +236,7 @@ public class CategoryController {
 
     @PutMapping("/{id}/activate")
     @Transactional
-    @org.springframework.cache.annotation.CacheEvict(value = {"categories", "categoryFacets"}, allEntries = true)
+    @org.springframework.cache.annotation.CacheEvict(value = {"categories", "categoryFacets", "featuredProducts", "productDetails"}, allEntries = true)
     @Operation(summary = "Kích hoạt lại ngành hàng")
     public ResponseEntity<CategoryDTO> activateCategory(@PathVariable Integer id) {
         Category cat = categoryRepository.findById(id)
@@ -252,7 +260,7 @@ public class CategoryController {
 
     @DeleteMapping("/{id}")
     @Transactional
-    @org.springframework.cache.annotation.CacheEvict(value = {"categories", "categoryFacets"}, allEntries = true)
+    @org.springframework.cache.annotation.CacheEvict(value = {"categories", "categoryFacets", "featuredProducts", "productDetails"}, allEntries = true)
     @Operation(summary = "Vô hiệu hóa ngành hàng")
     public ResponseEntity<Void> deleteCategory(@PathVariable Integer id) {
         Category cat = categoryRepository.findById(id)

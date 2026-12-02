@@ -1,11 +1,13 @@
 package com.shoppingagent.review;
 
+import com.shoppingagent.admin.UserRepository;
 import com.shoppingagent.product.ProductNotFoundException;
 import com.shoppingagent.product.ProductRepository;
 import com.shoppingagent.review.dto.ReviewCreateRequest;
 import com.shoppingagent.review.dto.ReviewResponseDTO;
 import com.shoppingagent.shared.entity.Product;
 import com.shoppingagent.shared.entity.Review;
+import com.shoppingagent.shared.entity.User;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -34,6 +36,9 @@ public class ReviewService {
     private final ReviewRepository reviewRepository;
     private final ProductRepository productRepository;
     private final ReviewFilterService reviewFilterService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private UserRepository userRepository;
 
     @org.springframework.beans.factory.annotation.Autowired
     public ReviewService(ReviewRepository reviewRepository,
@@ -70,19 +75,40 @@ public class ReviewService {
     @Transactional
     @org.springframework.cache.annotation.CacheEvict(value = {"productDetails", "featuredProducts"}, allEntries = true)
     public ReviewResponseDTO createReview(Long productId, ReviewCreateRequest req) {
+        return createReview(productId, req, null);
+    }
+
+    @Transactional
+    @org.springframework.cache.annotation.CacheEvict(value = {"productDetails", "featuredProducts"}, allEntries = true)
+    public ReviewResponseDTO createReview(Long productId, ReviewCreateRequest req, Integer userId) {
         // Kiểm tra sản phẩm tồn tại
         Product product = productRepository.findById(productId)
                 .orElseThrow(() -> new ProductNotFoundException(productId));
 
+        User author = null;
+        if (userId != null && userRepository != null) {
+            author = userRepository.findById(userId).orElse(null);
+        }
+
         // Tự động kiểm tra Spam ngay tại thời điểm đăng
         boolean isSpamDetected = reviewFilterService != null && !reviewFilterService.isValid(req.getContent());
+
+        String resolvedReviewerName;
+        if (req.getReviewerName() != null && !req.getReviewerName().isBlank()) {
+            resolvedReviewerName = req.getReviewerName().trim();
+        } else if (author != null && author.getDisplayName() != null && !author.getDisplayName().isBlank()) {
+            resolvedReviewerName = author.getDisplayName().trim();
+        } else if (author != null && author.getUsername() != null) {
+            resolvedReviewerName = author.getUsername();
+        } else {
+            resolvedReviewerName = "Khách hàng ẩn danh";
+        }
 
         // Xây dựng entity Review
         Review review = Review.builder()
                 .product(product)
-                .reviewerName(req.getReviewerName() != null && !req.getReviewerName().isBlank()
-                        ? req.getReviewerName().trim()
-                        : "Khách hàng ẩn danh")
+                .user(author)
+                .reviewerName(resolvedReviewerName)
                 .content(req.getContent().trim())
                 .rating(req.getRating())
                 .isSpam(isSpamDetected)

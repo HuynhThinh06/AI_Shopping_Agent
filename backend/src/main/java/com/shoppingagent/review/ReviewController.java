@@ -3,6 +3,7 @@ package com.shoppingagent.review;
 import com.shoppingagent.review.dto.ReviewCreateRequest;
 import com.shoppingagent.review.dto.ReviewResponseDTO;
 import com.shoppingagent.review.dto.SummaryDTO;
+import com.shoppingagent.shared.security.UserPrincipal;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -13,6 +14,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
 /**
@@ -80,10 +82,13 @@ public class ReviewController {
     )
     public ResponseEntity<ReviewResponseDTO> createReview(
             @PathVariable Long productId,
-            @Valid @RequestBody ReviewCreateRequest request) {
-
+            @Valid @RequestBody ReviewCreateRequest request,
+            @AuthenticationPrincipal UserPrincipal principal) {
+        if (principal == null) {
+            return ResponseEntity.status(401).build();
+        }
         // @Valid kích hoạt tự động validate @NotBlank, @Size, @Min/@Max trong DTO
-        return ResponseEntity.ok(reviewService.createReview(productId, request));
+        return ResponseEntity.ok(reviewService.createReview(productId, request, principal.getId()));
     }
 
     // ── [CŨ — GIỮ NGUYÊN] GET /products/{productId}/summary ─────────────────

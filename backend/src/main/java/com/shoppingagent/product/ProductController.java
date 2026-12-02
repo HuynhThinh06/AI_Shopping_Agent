@@ -1,6 +1,7 @@
 package com.shoppingagent.product;
 
 import com.shoppingagent.product.dto.ProductDetailDTO;
+import com.shoppingagent.shared.security.UserPrincipal;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -8,6 +9,7 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
 /**
@@ -52,12 +54,14 @@ public class ProductController {
             @Parameter(description = "Số sản phẩm mỗi trang, tối đa 50")
             @RequestParam(defaultValue = "20") int size,
             @Parameter(description = "Bao gồm cả sản phẩm đã ẩn/ngừng bán (dành cho Admin)")
-            @RequestParam(defaultValue = "false") boolean includeInactive) {
+            @RequestParam(defaultValue = "false") boolean includeInactive,
+            @AuthenticationPrincipal UserPrincipal principal) {
 
+        boolean effectiveIncludeInactive = includeInactive && isAdmin(principal);
         int safePage = Math.max(0, page);
         int safeSize = Math.min(Math.max(1, size), 100);
         return ResponseEntity.ok(
-                productService.searchProducts(categoryCode, minPrice, maxPrice, keyword, safePage, safeSize, includeInactive));
+                productService.searchProducts(categoryCode, minPrice, maxPrice, keyword, safePage, safeSize, effectiveIncludeInactive));
     }
 
     // ── GET /products/featured ──────────────────────────────────────────────
@@ -73,24 +77,32 @@ public class ProductController {
     @GetMapping("/compare")
     @Operation(summary = "Lấy danh sách sản phẩm để so sánh đa chiều (2-4 sản phẩm)")
     public ResponseEntity<java.util.List<ProductDetailDTO>> compareProducts(
-            @RequestParam java.util.List<Long> ids) {
-        return ResponseEntity.ok(productService.getProductsForComparison(ids));
+            @RequestParam java.util.List<Long> ids,
+            @AuthenticationPrincipal UserPrincipal principal) {
+        return ResponseEntity.ok(productService.getProductsForComparison(ids, isAdmin(principal)));
     }
 
     // ── GET /products/by-ids ────────────────────────────────────────────────
     @GetMapping("/by-ids")
     @Operation(summary = "Lấy danh sách chi tiết sản phẩm theo mảng ID (Batch query tối ưu)")
     public ResponseEntity<java.util.List<ProductDetailDTO>> getProductsByIds(
-            @RequestParam java.util.List<Long> ids) {
-        return ResponseEntity.ok(productService.getProductsForComparison(ids));
+            @RequestParam java.util.List<Long> ids,
+            @AuthenticationPrincipal UserPrincipal principal) {
+        return ResponseEntity.ok(productService.getProductsForComparison(ids, isAdmin(principal)));
     }
 
     // ── GET /products/{id} ───────────────────────────────────────────────────
 
     @GetMapping("/{id}")
     @Operation(summary = "Lấy chi tiết sản phẩm theo ID")
-    public ResponseEntity<ProductDetailDTO> getProduct(@PathVariable Long id) {
-        return ResponseEntity.ok(productService.getById(id));
+    public ResponseEntity<ProductDetailDTO> getProduct(
+            @PathVariable Long id,
+            @AuthenticationPrincipal UserPrincipal principal) {
+        return ResponseEntity.ok(productService.getById(id, isAdmin(principal)));
+    }
+
+    private boolean isAdmin(UserPrincipal principal) {
+        return principal != null && "admin".equalsIgnoreCase(principal.getRole());
     }
 
     // ── POST /products ───────────────────────────────────────────────────────

@@ -21,6 +21,7 @@ public interface ProductRepository extends JpaRepository<Product, Long> {
             SELECT p FROM Product p
             JOIN p.category c
             WHERE LOWER(c.code) = LOWER(:categoryCode)
+              AND c.isActive = TRUE
               AND p.isActive = TRUE
               AND (:brand IS NULL OR :brand = '' 
                    OR LOWER(p.brand) = LOWER(:brand) 
@@ -41,7 +42,7 @@ public interface ProductRepository extends JpaRepository<Product, Long> {
     }
 
     /** Lấy tất cả sản phẩm active của một ngành hàng (dùng cho admin) */
-    @Query("SELECT p FROM Product p JOIN p.category c WHERE LOWER(c.code) = LOWER(:code) AND p.isActive = TRUE")
+    @Query("SELECT p FROM Product p JOIN p.category c WHERE LOWER(c.code) = LOWER(:code) AND p.isActive = TRUE AND c.isActive = TRUE")
     List<Product> findByCategoryCode(@Param("code") String code);
 
     @org.springframework.data.jpa.repository.EntityGraph(attributePaths = {"category"})
@@ -52,11 +53,11 @@ public interface ProductRepository extends JpaRepository<Product, Long> {
     java.util.Optional<Product> findDetailById(@Param("id") Long id);
 
     @org.springframework.data.jpa.repository.EntityGraph(attributePaths = {"category", "images"})
-    @Query("SELECT p FROM Product p WHERE p.id IN :ids AND p.isActive = TRUE")
+    @Query("SELECT p FROM Product p JOIN p.category c WHERE p.id IN :ids AND p.isActive = TRUE AND c.isActive = TRUE")
     List<Product> findDetailByIds(@Param("ids") List<Long> ids);
 
     @org.springframework.data.jpa.repository.EntityGraph(attributePaths = {"category"})
-    @Query("SELECT p FROM Product p WHERE p.isActive = TRUE")
+    @Query("SELECT p FROM Product p JOIN p.category c WHERE p.isActive = TRUE AND c.isActive = TRUE")
     Page<Product> findFeaturedProducts(Pageable pageable);
 
     /**
@@ -75,6 +76,7 @@ public interface ProductRepository extends JpaRepository<Product, Long> {
             SELECT p FROM Product p
             JOIN p.category c
             WHERE p.isActive = TRUE
+              AND c.isActive = TRUE
               AND (:categoryCode IS NULL OR :categoryCode = '' OR LOWER(c.code) = LOWER(:categoryCode))
               AND (:minPrice     IS NULL OR p.price         >= :minPrice)
               AND (:maxPrice     IS NULL OR p.price         <= :maxPrice)
@@ -86,6 +88,7 @@ public interface ProductRepository extends JpaRepository<Product, Long> {
             SELECT COUNT(p) FROM Product p
             JOIN p.category c
             WHERE p.isActive = TRUE
+              AND c.isActive = TRUE
               AND (:categoryCode IS NULL OR :categoryCode = '' OR LOWER(c.code) = LOWER(:categoryCode))
               AND (:minPrice     IS NULL OR p.price         >= :minPrice)
               AND (:maxPrice     IS NULL OR p.price         <= :maxPrice)
@@ -107,7 +110,7 @@ public interface ProductRepository extends JpaRepository<Product, Long> {
         value = """
             SELECT p FROM Product p
             JOIN p.category c
-            WHERE (:includeInactive = TRUE OR p.isActive = TRUE)
+            WHERE (:includeInactive = TRUE OR (p.isActive = TRUE AND c.isActive = TRUE))
               AND (:categoryCode IS NULL OR :categoryCode = '' OR LOWER(c.code) = LOWER(:categoryCode))
               AND (:minPrice     IS NULL OR p.price         >= :minPrice)
               AND (:maxPrice     IS NULL OR p.price         <= :maxPrice)
@@ -118,7 +121,7 @@ public interface ProductRepository extends JpaRepository<Product, Long> {
         countQuery = """
             SELECT COUNT(p) FROM Product p
             JOIN p.category c
-            WHERE (:includeInactive = TRUE OR p.isActive = TRUE)
+            WHERE (:includeInactive = TRUE OR (p.isActive = TRUE AND c.isActive = TRUE))
               AND (:categoryCode IS NULL OR :categoryCode = '' OR LOWER(c.code) = LOWER(:categoryCode))
               AND (:minPrice     IS NULL OR p.price         >= :minPrice)
               AND (:maxPrice     IS NULL OR p.price         <= :maxPrice)
@@ -138,7 +141,7 @@ public interface ProductRepository extends JpaRepository<Product, Long> {
 
     long countByIsActiveTrue();
 
-    @Query("SELECT COUNT(p) FROM Product p JOIN p.category c WHERE LOWER(c.code) = LOWER(:code) AND p.isActive = TRUE")
+    @Query("SELECT COUNT(p) FROM Product p JOIN p.category c WHERE LOWER(c.code) = LOWER(:code) AND p.isActive = TRUE AND c.isActive = TRUE")
     long countByCategoryCode(@Param("code") String code);
 
     @Query("""
@@ -147,6 +150,7 @@ public interface ProductRepository extends JpaRepository<Product, Long> {
         JOIN p.category c
         WHERE LOWER(c.code) = LOWER(:code)
           AND p.isActive = TRUE
+          AND c.isActive = TRUE
           AND p.brand IS NOT NULL
         GROUP BY p.brand
         ORDER BY COUNT(p.id) DESC, p.brand ASC

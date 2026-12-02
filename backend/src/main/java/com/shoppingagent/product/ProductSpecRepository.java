@@ -74,6 +74,7 @@ public class ProductSpecRepository {
             SELECT p.* FROM products p
             JOIN categories c ON p.category_id = c.id
             WHERE LOWER(c.code) = LOWER(:categoryCode)
+              AND c.is_active = TRUE
               AND p.is_active = TRUE
             """);
 

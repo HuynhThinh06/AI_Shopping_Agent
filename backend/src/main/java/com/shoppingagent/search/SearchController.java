@@ -1,15 +1,15 @@
 package com.shoppingagent.search;
 
-import com.shoppingagent.admin.UserRepository;
 import com.shoppingagent.search.dto.SearchRequest;
 import com.shoppingagent.search.dto.SearchResponse;
 import com.shoppingagent.shared.entity.SearchQuery;
-import com.shoppingagent.shared.entity.User;
+import com.shoppingagent.shared.security.UserPrincipal;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.*;
@@ -22,21 +22,19 @@ public class SearchController {
 
     private final SearchService searchService;
     private final SearchQueryRepository searchQueryRepository;
-    private final UserRepository userRepository;
 
     @PostMapping
     @Operation(
         summary = "Tìm kiếm sản phẩm",
         description = "Nhận câu truy vấn ngôn ngữ tự nhiên, trích xuất ràng buộc bằng LLM, xếp hạng và trả về top-K sản phẩm phù hợp nhất."
     )
-    public ResponseEntity<SearchResponse> search(@Valid @RequestBody SearchRequest request) {
-        Long resolvedUserId = request.getUserId();
-        if (resolvedUserId == null && request.getUserEmail() != null && !request.getUserEmail().isBlank()) {
-            Optional<User> uOpt = userRepository.findByEmail(request.getUserEmail().trim().toLowerCase());
-            if (uOpt.isPresent()) {
-                resolvedUserId = uOpt.get().getId().longValue();
-            }
-        }
+    public ResponseEntity<SearchResponse> search(
+            @Valid @RequestBody SearchRequest request,
+            @AuthenticationPrincipal UserPrincipal principal) {
+        // Chỉ tin danh tính từ JWT đã xác thực, không lấy userId/userEmail do client tự gửi để tránh IDOR
+        Long resolvedUserId = (principal != null && principal.getId() != null)
+                ? principal.getId().longValue()
+                : null;
         SearchResponse response = searchService.search(request, resolvedUserId);
         return ResponseEntity.ok(response);
     }
@@ -49,15 +47,34 @@ public class SearchController {
     public ResponseEntity<List<Map<String, Object>>> getSearchHistory(
             @RequestParam(required = false) String userEmail,
             @RequestParam(required = false) Integer userId,
-            @RequestParam(required = false) String sessionId
+            @RequestParam(required = false) String sessionId,
+            @AuthenticationPrincipal UserPrincipal principal
     ) {
-        List<SearchQuery> list = Collections.emptyList();
-        if (userId != null) {
-            list = searchQueryRepository.findTop20ByUserIdOrderByCreatedAtDesc(userId);
-        } else if (userEmail != null && !userEmail.isBlank()) {
-            list = searchQueryRepository.findTop20ByUserEmailOrderByCreatedAtDesc(userEmail.trim().toLowerCase());
-        } else if (sessionId != null && !sessionId.isBlank()) {
-            list = searchQueryRepository.findTop20BySessionIdOrderByCreatedAtDesc(sessionId);
+        if (principal == null) {
+            return ResponseEntity.status(401).build();
+        }
+
+        boolean isAdmin = "admin".equalsIgnoreCase(principal.getRole());
+        List<SearchQuery> list;
+        if (!isAdmin) {
+            if (userId != null && !userId.equals(principal.getId())) {
+                return ResponseEntity.status(403).build();
+            }
+            if (userEmail != null && !userEmail.isBlank()
+                    && (principal.getEmail() == null || !userEmail.trim().equalsIgnoreCase(principal.getEmail()))) {
+                return ResponseEntity.status(403).build();
+            }
+            list = searchQueryRepository.findTop20ByUserIdOrderByCreatedAtDesc(principal.getId());
+        } else {
+            if (userId != null) {
+                list = searchQueryRepository.findTop20ByUserIdOrderByCreatedAtDesc(userId);
+            } else if (userEmail != null && !userEmail.isBlank()) {
+                list = searchQueryRepository.findTop20ByUserEmailOrderByCreatedAtDesc(userEmail.trim().toLowerCase());
+            } else if (sessionId != null && !sessionId.isBlank()) {
+                list = searchQueryRepository.findTop20BySessionIdOrderByCreatedAtDesc(sessionId);
+            } else {
+                list = searchQueryRepository.findTop20ByUserIdOrderByCreatedAtDesc(principal.getId());
+            }
         }
 
         List<Map<String, Object>> result = new ArrayList<>();

@@ -96,8 +96,8 @@ public class SecurityConfig {
                         // Public search
                         .requestMatchers(HttpMethod.POST, "/search/**").permitAll()
 
-                        // Allow users to submit reviews
-                        .requestMatchers(HttpMethod.POST, "/products/*/reviews").permitAll()
+                        // Require authentication when submitting reviews
+                        .requestMatchers(HttpMethod.POST, "/products/*/reviews").authenticated()
 
                         // Allow users to manage favorites (requires authenticated user)
                         .requestMatchers("/favorites/**").authenticated()
