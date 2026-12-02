@@ -46,11 +46,14 @@ public class ReviewFilterService {
      * Từ khoá phản ánh trải nghiệm vận chuyển / shop — KHÔNG liên quan sản phẩm.
      * Nếu review chứa >= 2 từ khoá này → khả năng cao là spam giao hàng, loại bỏ.
      */
+    private static final Pattern DIACRITICS_PATTERN =
+            Pattern.compile("\\p{InCombiningDiacriticalMarks}+");
+
     private static final List<String> DELIVERY_SPAM_KEYWORDS = List.of(
-            "giao hàng nhanh", "đóng gói cẩn thận", "shop uy tín",
-            "sẽ quay lại", "mua lần", "ủng hộ shop", "ship nhanh",
-            "đóng hàng chắc", "freeship", "giao đúng hẹn", "nhận hàng nhanh",
-            "đóng gói đẹp", "nhiệt tình", "tư vấn nhiệt tình"
+            "giao hang nhanh", "dong goi can than", "shop uy tin",
+            "se quay lai", "mua lan", "ung ho shop", "ship nhanh",
+            "dong hang chac", "freeship", "giao dung hen", "nhan hang nhanh",
+            "dong goi dep", "nhiet tinh", "tu van nhiet tinh"
     );
 
     // ────────────────────────────────────────────────────────────────────────────
@@ -132,10 +135,25 @@ public class ReviewFilterService {
      * Một review nói về vận chuyển đơn thuần không phản ánh chất lượng sản phẩm
      * nên không nên đưa vào LLM để tóm tắt ưu/nhược điểm sản phẩm.
      */
+    private String normalizeVietnamese(String text) {
+        if (text == null) {
+            return "";
+        }
+        String decomposed = java.text.Normalizer.normalize(
+                text.toLowerCase(java.util.Locale.ROOT),
+                java.text.Normalizer.Form.NFD
+        );
+        return DIACRITICS_PATTERN.matcher(decomposed)
+                .replaceAll("")
+                .replace('\u0111', 'd')
+                .replaceAll("\\s+", " ")
+                .trim();
+    }
+
     private boolean isDeliverySpam(String text) {
-        String lower = text.toLowerCase();
+        String normalized = normalizeVietnamese(text);
         long matches = DELIVERY_SPAM_KEYWORDS.stream()
-                .filter(lower::contains)
+                .filter(normalized::contains)
                 .count();
         return matches >= 2;
     }

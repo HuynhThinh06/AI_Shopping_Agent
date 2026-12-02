@@ -322,6 +322,43 @@ class AuthServiceTest {
     }
 
     @Test
+    @DisplayName("Theft Detection Config: refreshToken() phải cấu hình noRollbackFor = SecurityException.class để không bị rollback lệnh thu hồi phiên")
+    void shouldConfigureNoRollbackForSecurityExceptionOnRefreshToken() throws NoSuchMethodException {
+        var method = AuthService.class.getDeclaredMethod("refreshToken", String.class, jakarta.servlet.http.HttpServletRequest.class);
+        var transactional = method.getAnnotation(org.springframework.transaction.annotation.Transactional.class);
+
+        assertThat(transactional).isNotNull();
+        assertThat(transactional.noRollbackFor()).contains(SecurityException.class);
+    }
+
+    @Test
+    @DisplayName("Expired Refresh Token: Đánh dấu isRevoked = true và lưu DB trước khi ném SecurityException")
+    void shouldRevokeExpiredSessionBeforeThrowingSecurityException() {
+        User user = User.builder()
+                .id(1)
+                .username("expired_user")
+                .build();
+
+        UserSession expiredSession = UserSession.builder()
+                .id(102L)
+                .user(user)
+                .tokenHash("expired-token-hash")
+                .isRevoked(false)
+                .expiresAt(LocalDateTime.now().minusMinutes(5))
+                .build();
+
+        when(jwtTokenProvider.hashToken("expired-token")).thenReturn("expired-token-hash");
+        when(userSessionRepository.findByTokenHash("expired-token-hash")).thenReturn(Optional.of(expiredSession));
+
+        assertThatThrownBy(() -> authService.refreshToken("expired-token", null))
+                .isInstanceOf(SecurityException.class)
+                .hasMessageContaining("Phiên đăng nhập đã hết hạn");
+
+        assertThat(expiredSession.getIsRevoked()).isTrue();
+        verify(userSessionRepository, times(1)).save(expiredSession);
+    }
+
+    @Test
     @DisplayName("Thu hồi phiên đăng nhập của chính mình thành công")
     void shouldRevokeOwnSessionSuccessfully() {
         User user = User.builder().id(7).build();
@@ -548,5 +585,49 @@ class AuthServiceTest {
         assertThat(response.getAccessToken()).isEqualTo("jwt-email");
         verify(userRepository, times(1)).findByEmail("user@example.com");
         verify(userRepository, never()).findByUsername(anyString());
+    }
+
+    @Test
+    @DisplayName("Forgot Password: Chặn gửi lại OTP trong vòng 60 giây (TooManyRequestsException) và phân tách IP qua HttpServletRequest")
+    void shouldEnforceCooldownAndUseRequestIpOnForgotPassword() {
+        jakarta.servlet.http.HttpServletRequest req = mock(jakarta.servlet.http.HttpServletRequest.class);
+        when(req.getRemoteAddr()).thenReturn("203.0.113.10");
+        when(rateLimiterService.tryConsume(eq("forgot_pwd:ip:203.0.113.10"), anyInt(), anyLong())).thenReturn(true);
+        when(rateLimiterService.tryConsume(eq("forgot_pwd_cd:member@example.com"), eq(1), eq(60_000L))).thenReturn(true, false);
+        when(rateLimiterService.getRemainingSeconds("forgot_pwd_cd:member@example.com", 60_000L)).thenReturn(45L);
+        when(userRepository.findByEmail("member@example.com")).thenReturn(Optional.empty());
+
+        ForgotPasswordRequest forgotReq = ForgotPasswordRequest.builder().email("member@example.com").build();
+        RegisterInitiateResponse first = authService.initiateForgotPassword(forgotReq, req);
+        assertThat(first.getEmail()).isEqualTo("member@example.com");
+
+        assertThatThrownBy(() -> authService.initiateForgotPassword(forgotReq, req))
+                .isInstanceOf(com.shoppingagent.shared.exception.TooManyRequestsException.class)
+                .hasMessageContaining("45");
+        verify(rateLimiterService, times(2)).tryConsume(eq("forgot_pwd:ip:203.0.113.10"), anyInt(), anyLong());
+    }
+
+    @Test
+    @DisplayName("Cập nhật hồ sơ (updateProfile): lưu displayName hợp lệ và từ chối tên quá ngắn")
+    void shouldUpdateDisplayNameSuccessfullyAndRejectShortName() {
+        User user = User.builder()
+                .id(15)
+                .username("profile_user")
+                .email("profile@example.com")
+                .displayName("Old Name")
+                .role("user")
+                .isActive(true)
+                .build();
+
+        when(userRepository.findById(15)).thenReturn(Optional.of(user));
+        when(userRepository.save(any(User.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        AuthResponse.UserSummary updated = authService.updateProfile(15, "  New Display Name  ");
+        assertThat(updated.getDisplayName()).isEqualTo("New Display Name");
+        verify(userRepository, times(1)).save(user);
+
+        assertThatThrownBy(() -> authService.updateProfile(15, "A"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("2 ký tự");
     }
 }

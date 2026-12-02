@@ -7,10 +7,12 @@ import {
   addSearchHistory,
   getAuthUser,
   getAuthToken,
+  getAiPreferences,
   toggleCompareId,
   getCompareIds,
   clearCompare,
   detectProductCategory,
+  type AiPreferences,
 } from '../utils/storage';
 import { formatSpecLabel, formatSpecValue, formatTargetLabel } from '../utils/specFormatter';
 import {
@@ -233,8 +235,16 @@ export const SearchResultsPage: React.FC = () => {
   const [displayedCount, setDisplayedCount] = useState<number>(6);
   const [layoutView, setLayoutView] = useState<'list' | 'grid'>('list');
 
-  // Algorithm MCDM Presets & Sorting
-  const [algoPreset, setAlgoPreset] = useState<AlgoPreset>('balanced');
+  const mapPrefToAlgoPreset = (pref: AiPreferences['priority']): AlgoPreset => {
+    if (pref === 'price') return 'price';
+    if (pref === 'specs') return 'spec';
+    return 'balanced';
+  };
+
+  // Algorithm MCDM Presets & Sorting (khởi tạo mặc định từ Tùy chọn AI cá nhân)
+  const [algoPreset, setAlgoPreset] = useState<AlgoPreset>(() =>
+    mapPrefToAlgoPreset(getAiPreferences().priority)
+  );
   const [sortOrder, setSortOrder] = useState<SortOrder>('score');
 
   // Sidebar Facet Filters
@@ -271,12 +281,18 @@ export const SearchResultsPage: React.FC = () => {
     const handleAuthUpdate = () => {
       setUser(getAuthUser());
       setCompareIds(getCompareIds());
+      setAlgoPreset(mapPrefToAlgoPreset(getAiPreferences().priority));
+    };
+    const handleAiPrefsUpdate = () => {
+      setAlgoPreset(mapPrefToAlgoPreset(getAiPreferences().priority));
     };
     window.addEventListener('compare-updated', handleCompareUpdate);
     window.addEventListener('auth-updated', handleAuthUpdate);
+    window.addEventListener('ai-prefs-updated', handleAiPrefsUpdate);
     return () => {
       window.removeEventListener('compare-updated', handleCompareUpdate);
       window.removeEventListener('auth-updated', handleAuthUpdate);
+      window.removeEventListener('ai-prefs-updated', handleAiPrefsUpdate);
     };
   }, []);
 
@@ -909,6 +925,13 @@ export const SearchResultsPage: React.FC = () => {
                   >
                     ✎
                   </button>
+                </div>
+              )}
+
+              {result.extractedCriteria?.excludedBrands && result.extractedCriteria.excludedBrands.length > 0 && (
+                <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-red-100 border-2 border-warm-border font-extrabold text-red-950 shadow-brutal-xs">
+                  <span className="text-warm-muted font-medium">Loại trừ hãng:</span>
+                  <span className="uppercase">{result.extractedCriteria.excludedBrands.join(', ')}</span>
                 </div>
               )}
 

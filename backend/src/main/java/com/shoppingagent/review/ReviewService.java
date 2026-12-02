@@ -45,6 +45,16 @@ public class ReviewService {
                 .map(this::toDTO);
     }
 
+    @Transactional(readOnly = true)
+    public Page<ReviewResponseDTO> listMyReviews(Integer userId, Pageable pageable) {
+        if (userId == null) {
+            return Page.empty(pageable);
+        }
+        return reviewRepository
+                .findByUserIdOrderByCreatedAtDesc(userId, pageable)
+                .map(this::toDTO);
+    }
+
     @Transactional
     @org.springframework.cache.annotation.CacheEvict(value = {"productDetails", "featuredProducts", "productCatalog"}, allEntries = true)
     public ReviewResponseDTO createReview(Long productId, ReviewCreateRequest req) {
@@ -120,11 +130,13 @@ public class ReviewService {
     private ReviewResponseDTO toDTO(Review r) {
         return ReviewResponseDTO.builder()
                 .id(r.getId())
-                .productId(r.getProduct().getId())
+                .productId(r.getProduct() != null ? r.getProduct().getId() : null)
+                .productName(r.getProduct() != null ? r.getProduct().getName() : null)
                 .reviewerName(r.getReviewerName())
                 .content(r.getContent())
                 .rating(r.getRating())
                 .isSpam(r.getIsSpam())
+                .isActive(r.getIsActive())
                 .createdAt(r.getCreatedAt())
                 .build();
     }

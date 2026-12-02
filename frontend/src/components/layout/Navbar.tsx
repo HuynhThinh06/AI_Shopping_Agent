@@ -2,11 +2,14 @@ import React, { useState, useEffect } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { queryCache } from '../../utils/queryCache';
 import { apiClient, broadcastLogout } from '../../api/client';
+import { categoryApi } from '../../api/categoryApi';
+import type { Category } from '../../types';
 import {
   Sparkles,
   Search,
   Laptop,
   Smartphone,
+  Layers,
   Scale,
   Heart,
   History,
@@ -36,6 +39,21 @@ export const Navbar: React.FC = () => {
   });
   const [dropdownOpen, setDropdownOpen] = useState<boolean>(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
+  const [categories, setCategories] = useState<Category[]>([
+    { id: 1, code: 'laptop', name: 'Laptop' },
+    { id: 2, code: 'phone', name: 'Điện thoại' },
+  ]);
+
+  useEffect(() => {
+    categoryApi
+      .getCategories()
+      .then((list) => {
+        if (Array.isArray(list) && list.length > 0) {
+          setCategories(list);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     const handleStorageUpdate = () => {
@@ -65,6 +83,12 @@ export const Navbar: React.FC = () => {
   const isAuthenticatedAdmin = Boolean(user && getAuthToken() && user.role?.toLowerCase().includes('admin'));
 
   const isActive = (path: string) => location.pathname === path;
+
+  const currentCatParam = location.pathname.startsWith('/category/')
+    ? decodeURIComponent(location.pathname.slice('/category/'.length)).toLowerCase()
+    : location.pathname === '/category'
+      ? new URLSearchParams(location.search).get('type')?.toLowerCase() || 'laptop'
+      : '';
 
   const prefetchCategory = (code: string) => {
     const key = `category_products_${code}`;
@@ -133,39 +157,31 @@ export const Navbar: React.FC = () => {
             <span>Tìm kiếm AI</span>
           </Link>
 
-          <Link
-            to="/category?type=laptop"
-            onMouseEnter={() => prefetchCategory('laptop')}
-            className={`px-3 py-1.5 rounded-xl border-2 transition-all flex items-center gap-1.5 ${
-              location.pathname === '/category' && (location.search.includes('laptop') || !location.search.includes('phone'))
-                ? 'bg-warm-primary text-warm-primary-text border-warm-border shadow-brutal-xs font-black'
-                : 'text-warm-text border-transparent hover:border-warm-border hover:bg-warm-subtle'
-            }`}
-          >
-            {location.pathname === '/category' && (location.search.includes('laptop') || !location.search.includes('phone')) ? (
-              <span className="w-2 h-2 rounded-full bg-emerald-600 animate-pulse" />
-            ) : (
-              <Laptop className="w-4 h-4" />
-            )}
-            <span>Laptop</span>
-          </Link>
+          {categories.map((cat) => {
+            const codeLower = cat.code.toLowerCase();
+            const isCatActive = currentCatParam === codeLower;
+            const Icon = codeLower === 'phone' ? Smartphone : codeLower === 'laptop' ? Laptop : Layers;
 
-          <Link
-            to="/category?type=phone"
-            onMouseEnter={() => prefetchCategory('phone')}
-            className={`px-3 py-1.5 rounded-xl border-2 transition-all flex items-center gap-1.5 ${
-              location.pathname === '/category' && location.search.includes('phone')
-                ? 'bg-warm-primary text-warm-primary-text border-warm-border shadow-brutal-xs font-black'
-                : 'text-warm-text border-transparent hover:border-warm-border hover:bg-warm-subtle'
-            }`}
-          >
-            {location.pathname === '/category' && location.search.includes('phone') ? (
-              <span className="w-2 h-2 rounded-full bg-emerald-600 animate-pulse" />
-            ) : (
-              <Smartphone className="w-4 h-4" />
-            )}
-            <span>Điện thoại</span>
-          </Link>
+            return (
+              <Link
+                key={cat.code}
+                to={`/category/${cat.code}`}
+                onMouseEnter={() => prefetchCategory(cat.code)}
+                className={`px-3 py-1.5 rounded-xl border-2 transition-all flex items-center gap-1.5 ${
+                  isCatActive
+                    ? 'bg-warm-primary text-warm-primary-text border-warm-border shadow-brutal-xs font-black'
+                    : 'text-warm-text border-transparent hover:border-warm-border hover:bg-warm-subtle'
+                }`}
+              >
+                {isCatActive ? (
+                  <span className="w-2 h-2 rounded-full bg-emerald-600 animate-pulse" />
+                ) : (
+                  <Icon className="w-4 h-4" />
+                )}
+                <span>{cat.name}</span>
+              </Link>
+            );
+          })}
         </nav>
 
         {/* Right Actions: Compare, Favorites, User Profile */}
@@ -310,11 +326,16 @@ export const Navbar: React.FC = () => {
                   <button
                     type="button"
                     onClick={async () => {
-                      await authApi.logout();
-                      logoutUser();
-                      broadcastLogout();
-                      setDropdownOpen(false);
-                      navigate('/auth?mode=login');
+                      try {
+                        await authApi.logout();
+                      } catch (err) {
+                        console.warn('[Navbar] Logout API failed, clearing local session:', err);
+                      } finally {
+                        logoutUser();
+                        broadcastLogout();
+                        setDropdownOpen(false);
+                        navigate('/auth?mode=login');
+                      }
                     }}
                     className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold text-rose-600 hover:bg-rose-50 transition-colors text-left cursor-pointer"
                   >
@@ -354,29 +375,26 @@ export const Navbar: React.FC = () => {
             <span>Tìm kiếm AI</span>
           </Link>
 
-          <Link
-            to="/category?type=laptop"
-            className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-black transition-colors ${
-              location.pathname === '/category' && !location.search.includes('phone')
-                ? 'bg-warm-primary text-warm-primary-text border border-warm-border'
-                : 'text-warm-text hover:bg-warm-subtle'
-            }`}
-          >
-            <Laptop className="w-4 h-4" />
-            <span>Danh mục Laptop</span>
-          </Link>
+          {categories.map((cat) => {
+            const codeLower = cat.code.toLowerCase();
+            const isCatActive = currentCatParam === codeLower;
+            const Icon = codeLower === 'phone' ? Smartphone : codeLower === 'laptop' ? Laptop : Layers;
 
-          <Link
-            to="/category?type=phone"
-            className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-black transition-colors ${
-              location.pathname === '/category' && location.search.includes('phone')
-                ? 'bg-warm-primary text-warm-primary-text border border-warm-border'
-                : 'text-warm-text hover:bg-warm-subtle'
-            }`}
-          >
-            <Smartphone className="w-4 h-4" />
-            <span>Danh mục Điện thoại</span>
-          </Link>
+            return (
+              <Link
+                key={cat.code}
+                to={`/category/${cat.code}`}
+                className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-black transition-colors ${
+                  isCatActive
+                    ? 'bg-warm-primary text-warm-primary-text border border-warm-border'
+                    : 'text-warm-text hover:bg-warm-subtle'
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+                <span>Danh mục {cat.name}</span>
+              </Link>
+            );
+          })}
 
           <Link
             to="/compare"

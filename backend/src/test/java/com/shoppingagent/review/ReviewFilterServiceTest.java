@@ -151,6 +151,22 @@ class ReviewFilterServiceTest {
     }
 
     @Test
+    @DisplayName("Lọc review chỉ nói về giao hàng không dấu hoặc có dấu (>= 2 từ khóa delivery)")
+    void shouldFilterAccentFreeDeliverySpamKeywords() {
+        assertFalse(filterService.isValid("Giao hang nhanh, dong goi can than, shop uy tin"));
+        assertFalse(filterService.isValid("Ship nhanh, ung ho shop dai dai, dong hang chac chan"));
+        assertTrue(filterService.isValid("Man hinh 120Hz muot ma, pin dung lien tuc hon 8 tieng."));
+
+        List<String> filtered = filterService.filter(List.of(
+                createReview("Giao hang nhanh, dong goi can than, shop uy tin"),
+                createReview("Ban phim go em, pin trau, man hinh dep trong tam gia.")
+        ));
+
+        assertEquals(1, filtered.size());
+        assertEquals("Ban phim go em, pin trau, man hinh dep trong tam gia.", filtered.get(0));
+    }
+
+    @Test
     @DisplayName("Chặn review chứa mã HTML / XSS injection (<script>, <img onerror=...>, javascript:)")
     void shouldRejectXssPayloadsInIsValidAndFilter() {
         assertFalse(filterService.isValid("<script>alert('xss')</script>"));

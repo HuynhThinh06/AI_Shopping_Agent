@@ -33,6 +33,7 @@ export interface RankedProduct extends Product {
 export interface ExtractedCriteria {
   categoryCode?: string;
   brand?: string | null;
+  excludedBrands?: string[];
   budgetMin?: number;
   budgetMax?: number;
   requiredSpecs?: Record<string, string>;

@@ -27,6 +27,8 @@ public class ProductDetailDTO {
     private LocalDateTime priceUpdatedAt;
     private Integer stockQuantity;
     private Boolean isActive;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private Boolean categoryActive;
     private String productUrl;
     private BigDecimal avgRating;
     private Integer reviewCount;

@@ -9,6 +9,7 @@ export interface SearchRequest {
 export interface ExtractedCriteria {
   categoryCode?: string;
   brand?: string | null;
+  excludedBrands?: string[];
   budgetMin?: number | null;
   budgetMax?: number | null;
   target?: string | null;

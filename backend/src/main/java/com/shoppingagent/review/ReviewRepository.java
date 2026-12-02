@@ -68,4 +68,7 @@ public interface ReviewRepository extends JpaRepository<Review, Long> {
 
     @org.springframework.data.jpa.repository.EntityGraph(attributePaths = {"product"})
     Page<Review> findAllByOrderByCreatedAtDesc(Pageable pageable);
+
+    @org.springframework.data.jpa.repository.EntityGraph(attributePaths = {"product"})
+    Page<Review> findByUserIdOrderByCreatedAtDesc(Integer userId, Pageable pageable);
 }

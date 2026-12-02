@@ -6,6 +6,9 @@ import type { AdminUserDTO } from '../../types/admin';
 import type { PageResponse } from '../../types/review';
 import { Users, Search, Shield, ShieldAlert, CheckCircle2, Lock, Unlock, Trash2, Database, AlertCircle } from 'lucide-react';
 
+const getApiErrorMessage = (err: unknown, fallback: string): string =>
+  (err as { response?: { data?: { message?: string } } })?.response?.data?.message || fallback;
+
 export const AdminUsersPage: React.FC = () => {
   const [users, setUsers] = useState<AdminUserDTO[]>([]);
   const [roleFilter, setRoleFilter] = useState<string>('');
@@ -58,7 +61,7 @@ export const AdminUsersPage: React.FC = () => {
       loadUsers(page);
     } catch (err) {
       console.error('Failed to update role:', err);
-      alert('Không thể cập nhật vai trò. Vui lòng thử lại!');
+      alert(getApiErrorMessage(err, 'Không thể cập nhật vai trò. Vui lòng thử lại!'));
     } finally {
       setActionLoadingId(null);
     }
@@ -76,7 +79,7 @@ export const AdminUsersPage: React.FC = () => {
       loadUsers(page);
     } catch (err) {
       console.error('Failed to toggle status:', err);
-      alert('Không thể thay đổi trạng thái tài khoản!');
+      alert(getApiErrorMessage(err, 'Không thể thay đổi trạng thái tài khoản!'));
     } finally {
       setActionLoadingId(null);
     }
@@ -93,7 +96,7 @@ export const AdminUsersPage: React.FC = () => {
       loadUsers(page);
     } catch (err) {
       console.error('Failed to delete user:', err);
-      alert('Không thể vô hiệu hóa người dùng!');
+      alert(getApiErrorMessage(err, 'Không thể vô hiệu hóa người dùng!'));
     } finally {
       setActionLoadingId(null);
     }
@@ -109,7 +112,7 @@ export const AdminUsersPage: React.FC = () => {
       loadUsers(0);
     } catch (err) {
       console.error('Failed to seed users:', err);
-      alert('Nạp tài khoản mẫu thất bại!');
+      alert(getApiErrorMessage(err, 'Nạp tài khoản mẫu thất bại!'));
     } finally {
       setLoading(false);
     }

@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { getAuthUser, saveAuthUser } from '../utils/storage';
+import { getAuthUser, saveAuthUser, getAiPreferences, saveAiPreferences, type AiPreferences } from '../utils/storage';
 import { authApi, type UserSessionDTO } from '../api/authApi';
+import { categoryApi } from '../api/categoryApi';
+import type { Category } from '../types';
 import { formatVnDateTime } from '../utils/dateFormat';
 import {
   User,
@@ -19,17 +21,18 @@ import {
 } from 'lucide-react';
 
 const VN_PHONE_REGEX = /^(0|\+84)(3[2-9]|5[2689]|7[06-9]|8[1-9]|9[0-9])[0-9]{7}$/;
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 export const SettingsPage: React.FC = () => {
   const currentUser = getAuthUser();
   const [name, setName] = useState(currentUser?.name || '');
   const [email] = useState(currentUser?.email || '');
   const [phone, setPhone] = useState(currentUser?.phone || '');
-  const [priority, setPriority] = useState('balanced');
-  const [defaultCategory, setDefaultCategory] = useState('laptop');
+  const [priority, setPriority] = useState<AiPreferences['priority']>(() => getAiPreferences().priority);
+  const [defaultCategory, setDefaultCategory] = useState<string>(() => getAiPreferences().defaultCategory);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [isSaving, setIsSaving] = useState(false);
   const [saved, setSaved] = useState(false);
-  const [errors, setErrors] = useState<{ name?: string; email?: string; phone?: string }>({});
+  const [errors, setErrors] = useState<{ name?: string; phone?: string; general?: string }>({});
 
   // Đổi mật khẩu an toàn
   const [currentPassword, setCurrentPassword] = useState('');
@@ -57,7 +60,24 @@ export const SettingsPage: React.FC = () => {
   };
 
   useEffect(() => {
-    loadSessions();
+    categoryApi
+      .getCategories()
+      .then((list) => {
+        if (Array.isArray(list)) setCategories(list);
+      })
+      .catch(() => {});
+
+    if (currentUser?.email) {
+      loadSessions();
+      authApi
+        .getMe()
+        .then((me) => {
+          if (me?.displayName) {
+            setName(me.displayName);
+          }
+        })
+        .catch(() => {});
+    }
   }, []);
 
   const handleRevokeSession = async (sessionId: number) => {
@@ -84,18 +104,13 @@ export const SettingsPage: React.FC = () => {
     }
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    const newErrors: { name?: string; email?: string; phone?: string } = {};
+    const newErrors: { name?: string; phone?: string; general?: string } = {};
 
-    if (!name.trim()) {
-      newErrors.name = 'Vui lòng nhập họ và tên.';
-    }
-
-    if (!email.trim()) {
-      newErrors.email = 'Vui lòng nhập địa chỉ email.';
-    } else if (!EMAIL_REGEX.test(email.trim())) {
-      newErrors.email = 'Email không hợp lệ (VD: name@example.com).';
+    const trimmedName = name.trim();
+    if (!trimmedName || trimmedName.length < 2) {
+      newErrors.name = 'Tên hiển thị phải có ít nhất 2 ký tự.';
     }
 
     const cleanPhone = phone.replace(/[\s.-]/g, '');
@@ -109,20 +124,49 @@ export const SettingsPage: React.FC = () => {
     }
 
     setErrors({});
-    const initials = name
-      ? name.trim().split(' ').map((n) => n[0]).join('').slice(0, 2).toUpperCase()
-      : 'U';
+    setIsSaving(true);
+    try {
+      let resolvedName = trimmedName;
+      let resolvedRole = currentUser?.role || 'user';
+      const lockedEmail = currentUser?.email || email.trim();
 
-    saveAuthUser({
-      name: name.trim() || 'Người dùng',
-      email: currentUser?.email || email.trim(),
-      phone: cleanPhone || '0900000000',
-      avatarText: initials,
-      role: currentUser?.role || 'user',
-    });
+      if (currentUser?.email) {
+        const updatedUser = await authApi.updateProfile({ displayName: trimmedName });
+        resolvedName = updatedUser.displayName || trimmedName;
+        resolvedRole = updatedUser.role || resolvedRole;
+      }
 
-    setSaved(true);
-    setTimeout(() => setSaved(false), 3000);
+      saveAiPreferences({ priority, defaultCategory }, lockedEmail);
+
+      if (lockedEmail) {
+        const initials =
+          resolvedName
+            .split(' ')
+            .filter(Boolean)
+            .map((n) => n[0])
+            .join('')
+            .slice(0, 2)
+            .toUpperCase() || 'U';
+
+        saveAuthUser({
+          name: resolvedName,
+          email: lockedEmail,
+          phone: cleanPhone || undefined,
+          avatarText: initials,
+          role: resolvedRole,
+        });
+      }
+
+      setName(resolvedName);
+      setSaved(true);
+      setTimeout(() => setSaved(false), 3000);
+    } catch (err: any) {
+      setErrors({
+        general: err?.response?.data?.message || 'Không thể lưu hồ sơ lên máy chủ. Vui lòng thử lại.',
+      });
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const handleChangePassword = async (e: React.FormEvent) => {
@@ -291,8 +335,18 @@ export const SettingsPage: React.FC = () => {
                 onChange={(e) => setDefaultCategory(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl border-2 border-warm-text bg-warm-bg text-xs font-bold focus:outline-none"
               >
-                <option value="laptop">Laptop (Máy tính xách tay & Đồ họa)</option>
-                <option value="phone">Điện thoại (Smartphone & Camera phone)</option>
+                {categories.length > 0 ? (
+                  categories.map((cat) => (
+                    <option key={cat.code} value={cat.code}>
+                      {cat.name} ({cat.code})
+                    </option>
+                  ))
+                ) : (
+                  <>
+                    <option value="laptop">Laptop (Máy tính xách tay &amp; Đồ họa)</option>
+                    <option value="phone">Điện thoại (Smartphone &amp; Camera phone)</option>
+                  </>
+                )}
               </select>
             </div>
 
@@ -301,11 +355,13 @@ export const SettingsPage: React.FC = () => {
                 Đặc tính bạn quan tâm hàng đầu khi mua hàng:
               </label>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                {[
-                  { id: 'balanced', title: 'Cân bằng', desc: 'Hài hòa giữa giá cả, cấu hình và độ uy tín.' },
-                  { id: 'price', title: 'Ưu tiên Giá tốt', desc: 'Luôn tìm sản phẩm có mức chiết khấu và giá rẻ nhất.' },
-                  { id: 'specs', title: 'Cấu hình khủng', desc: 'Bắt buộc RAM lớn, chip mạnh, màn hình đẹp.' },
-                ].map((item) => (
+                {(
+                  [
+                    { id: 'balanced', title: 'Cân bằng', desc: 'Hài hòa giữa giá cả, cấu hình và độ uy tín.' },
+                    { id: 'price', title: 'Ưu tiên Giá tốt', desc: 'Luôn tìm sản phẩm có mức chiết khấu và giá rẻ nhất.' },
+                    { id: 'specs', title: 'Cấu hình khủng', desc: 'Bắt buộc RAM lớn, chip mạnh, màn hình đẹp.' },
+                  ] as const
+                ).map((item) => (
                   <label
                     key={item.id}
                     onClick={() => setPriority(item.id)}
@@ -328,14 +384,22 @@ export const SettingsPage: React.FC = () => {
           </div>
         </div>
 
+        {errors.general && (
+          <div className="p-3 rounded-xl bg-rose-50 border-2 border-rose-500 text-rose-800 text-xs font-bold flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+            <span>{errors.general}</span>
+          </div>
+        )}
+
         {/* Submit Button */}
         <div className="flex justify-end">
           <button
             type="submit"
-            className="px-6 py-2.5 rounded-xl bg-warm-primary hover:bg-warm-primary-hover text-warm-primary-text hover:text-white font-black text-xs sm:text-sm border-2 border-warm-text shadow-brutal flex items-center gap-2 cursor-pointer"
+            disabled={isSaving}
+            className="px-6 py-2.5 rounded-xl bg-warm-primary hover:bg-warm-primary-hover text-warm-primary-text hover:text-white font-black text-xs sm:text-sm border-2 border-warm-text shadow-brutal flex items-center gap-2 cursor-pointer disabled:opacity-50"
           >
             <Save className="w-4 h-4" />
-            <span>Lưu tất cả thay đổi</span>
+            <span>{isSaving ? 'Đang lưu...' : 'Lưu tất cả thay đổi'}</span>
           </button>
         </div>
       </form>

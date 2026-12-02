@@ -15,9 +15,11 @@ public class ReviewResponseDTO {
 
     private Long          id;
     private Long          productId;
+    private String        productName;
     private String        reviewerName;
     private String        content;
     private Short         rating;
     private Boolean       isSpam;
+    private Boolean       isActive;
     private LocalDateTime createdAt;
 }

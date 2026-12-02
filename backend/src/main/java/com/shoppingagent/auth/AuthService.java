@@ -130,9 +130,14 @@ public class AuthService {
      */
     @Transactional
     public RegisterInitiateResponse initiateRegistration(RegisterRequest request) {
+        return initiateRegistration(request, null);
+    }
+
+    @Transactional
+    public RegisterInitiateResponse initiateRegistration(RegisterRequest request, HttpServletRequest httpRequest) {
         String email = request.getEmail().trim().toLowerCase();
         String username = request.getUsername().trim().toLowerCase();
-        enforceOtpRateLimit("otp_init", email);
+        enforceOtpRateLimit("otp_init", email, httpRequest);
 
         if (userRepository.findByUsername(username).isPresent()) {
             throw new IllegalArgumentException("Tên đăng nhập đã tồn tại trong hệ thống");
@@ -263,8 +268,13 @@ public class AuthService {
      */
     @Transactional
     public RegisterInitiateResponse resendRegistrationOtp(ResendOtpRequest request) {
+        return resendRegistrationOtp(request, null);
+    }
+
+    @Transactional
+    public RegisterInitiateResponse resendRegistrationOtp(ResendOtpRequest request, HttpServletRequest httpRequest) {
         String email = request.getEmail().trim().toLowerCase();
-        enforceOtpRateLimit("otp_resend", email);
+        enforceOtpRateLimit("otp_resend", email, httpRequest);
 
         EmailVerification verification = emailVerificationRepository
                 .findTopByEmailAndTypeAndIsUsedFalseOrderByCreatedAtDesc(email, "REGISTRATION")
@@ -512,8 +522,20 @@ public class AuthService {
 
     @Transactional
     public RegisterInitiateResponse initiateForgotPassword(ForgotPasswordRequest req) {
+        return initiateForgotPassword(req, null);
+    }
+
+    @Transactional
+    public RegisterInitiateResponse initiateForgotPassword(ForgotPasswordRequest req, HttpServletRequest httpRequest) {
         String email = req.getEmail().trim().toLowerCase();
-        enforceOtpRateLimit("forgot_pwd", email);
+        enforceOtpRateLimit("forgot_pwd", email, httpRequest);
+        if (rateLimiterService != null) {
+            String cooldownKey = "forgot_pwd_cd:" + email;
+            if (!rateLimiterService.tryConsume(cooldownKey, 1, 60_000L)) {
+                long wait = rateLimiterService.getRemainingSeconds(cooldownKey, 60_000L);
+                throw new TooManyRequestsException("Vui lòng đợi " + wait + " giây trước khi yêu cầu lại mã OTP khôi phục mật khẩu.");
+            }
+        }
 
         userRepository.findByEmail(email).ifPresent(user -> {
             if (Boolean.TRUE.equals(user.getIsActive())) {
@@ -601,9 +623,22 @@ public class AuthService {
         return toUserSummary(user);
     }
 
-    private void enforceOtpRateLimit(String prefix, String email) {
+    @Transactional
+    public AuthResponse.UserSummary updateProfile(Integer userId, String displayName) {
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new IllegalArgumentException("Không tìm thấy thông tin người dùng"));
+        if (displayName == null || displayName.trim().length() < 2) {
+            throw new IllegalArgumentException("Tên hiển thị phải có ít nhất 2 ký tự");
+        }
+        user.setDisplayName(displayName.trim());
+        User saved = userRepository.save(user);
+        log.info("[Auth] Profile updated for userId={}: displayName='{}'", userId, saved.getDisplayName());
+        return toUserSummary(saved);
+    }
+
+    private void enforceOtpRateLimit(String prefix, String email, HttpServletRequest httpRequest) {
         if (rateLimiterService == null) return;
-        String ipKey = prefix + ":ip:" + resolveClientIp(null);
+        String ipKey = prefix + ":ip:" + resolveClientIp(httpRequest);
         String emailKey = prefix + ":email:" + email;
 
         if (!rateLimiterService.tryConsume(ipKey, OTP_IP_MAX_ATTEMPTS, OTP_WINDOW_MS)) {

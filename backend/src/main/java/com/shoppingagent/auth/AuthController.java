@@ -52,9 +52,10 @@ public class AuthController {
     @PostMapping("/register-initiate")
     @Operation(summary = "Bước 1: Tiếp nhận thông tin đăng ký, sinh OTP và gửi qua Gmail")
     public ResponseEntity<RegisterInitiateResponse> initiateRegistration(
-            @Valid @RequestBody RegisterRequest request
+            @Valid @RequestBody RegisterRequest request,
+            HttpServletRequest httpRequest
     ) {
-        RegisterInitiateResponse res = authService.initiateRegistration(request);
+        RegisterInitiateResponse res = authService.initiateRegistration(request, httpRequest);
         return ResponseEntity.ok(res);
     }
 
@@ -73,9 +74,10 @@ public class AuthController {
     @PostMapping("/resend-otp")
     @Operation(summary = "Gửi lại mã OTP qua Gmail khi mã cũ hết hạn hoặc thất lạc")
     public ResponseEntity<RegisterInitiateResponse> resendOtp(
-            @Valid @RequestBody ResendOtpRequest request
+            @Valid @RequestBody ResendOtpRequest request,
+            HttpServletRequest httpRequest
     ) {
-        RegisterInitiateResponse res = authService.resendRegistrationOtp(request);
+        RegisterInitiateResponse res = authService.resendRegistrationOtp(request, httpRequest);
         return ResponseEntity.ok(res);
     }
 
@@ -122,9 +124,10 @@ public class AuthController {
     @PostMapping("/forgot-password")
     @Operation(summary = "Yêu cầu mã OTP khôi phục mật khẩu qua email")
     public ResponseEntity<RegisterInitiateResponse> forgotPassword(
-            @Valid @RequestBody ForgotPasswordRequest request
+            @Valid @RequestBody ForgotPasswordRequest request,
+            HttpServletRequest httpRequest
     ) {
-        return ResponseEntity.ok(authService.initiateForgotPassword(request));
+        return ResponseEntity.ok(authService.initiateForgotPassword(request, httpRequest));
     }
 
     @PostMapping("/reset-password")
@@ -143,6 +146,18 @@ public class AuthController {
             return ResponseEntity.status(401).build();
         }
         return ResponseEntity.ok(authService.getMe(principal.getUsername()));
+    }
+
+    @PutMapping("/me")
+    @Operation(summary = "Cập nhật tên hiển thị cho tài khoản đang đăng nhập")
+    public ResponseEntity<AuthResponse.UserSummary> updateProfile(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @Valid @RequestBody UpdateProfileRequest request
+    ) {
+        if (principal == null) {
+            return ResponseEntity.status(401).build();
+        }
+        return ResponseEntity.ok(authService.updateProfile(principal.getId(), request.getDisplayName()));
     }
 
     @GetMapping("/sessions")
