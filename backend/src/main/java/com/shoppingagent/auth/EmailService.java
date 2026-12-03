@@ -52,9 +52,9 @@ public class EmailService {
             MimeMessage message = mailSender.createMimeMessage();
             MimeMessageHelper helper = new MimeMessageHelper(message, true, StandardCharsets.UTF_8.name());
 
-            helper.setFrom(fromEmail, "ShoppingAgent AI");
+            helper.setFrom(fromEmail, "AI Shopping Agent");
             helper.setTo(toEmail);
-            helper.setSubject("[ShoppingAgent AI] " + purpose + " - Mã xác thực của bạn");
+            helper.setSubject("[AI Shopping Agent] " + purpose + " - Mã xác thực của bạn");
 
             String htmlContent = buildOtpHtmlTemplate(otp, purpose);
             helper.setText(htmlContent, true);
@@ -99,7 +99,7 @@ public class EmailService {
             <body>
                 <div class="card">
                     <div class="header">
-                        <h1>🤖 ShoppingAgent AI</h1>
+                        <h1>🤖 AI Shopping Agent</h1>
                     </div>
                     <div class="body">
                         <p style="font-size: 15px; font-weight: 700; margin: 0;">%s</p>
@@ -111,7 +111,7 @@ public class EmailService {
                         </p>
                     </div>
                     <div class="footer">
-                        © 2026 ShoppingAgent AI System. Tin nhắn bảo mật tự động, vui lòng không phản hồi.
+                        © 2026 AI Shopping Agent — Trợ lý Mua sắm Thông minh. Tin nhắn bảo mật tự động, vui lòng không phản hồi.
                     </div>
                 </div>
             </body>

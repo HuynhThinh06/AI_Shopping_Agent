@@ -455,7 +455,7 @@ public class GeminiClient implements LlmClient {
                 : "Chưa có đánh giá người dùng";
 
         return """
-                Bạn là chuyên gia tư vấn thiết bị công nghệ trung thực của hệ thống ShoppingAgent AI.
+                Bạn là chuyên gia tư vấn thiết bị công nghệ trung thực của hệ thống AI Shopping Agent.
                 Hãy trả lời ngắn gọn, chính xác (3–5 câu tiếng Việt tự nhiên) câu hỏi của khách hàng về sản phẩm dưới đây.
 
                 [NGUYÊN TẮC BẮT BUỘC]:
