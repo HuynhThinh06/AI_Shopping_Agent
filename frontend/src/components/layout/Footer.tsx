@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { Sparkles } from 'lucide-react';
 import { getAuthUser, type AuthUser } from '../../utils/storage';
+import { BRAND_NAME, BRAND_TAGLINE } from '../../constants/brand';
 
 export const Footer: React.FC = () => {
   const [user, setUser] = useState<AuthUser | null>(() => getAuthUser());
@@ -22,10 +23,10 @@ export const Footer: React.FC = () => {
           </div>
           <div className="text-left">
             <div className="font-black text-sm sm:text-base text-warm-text leading-tight">
-              AI Shopping Agent
+              {BRAND_NAME}
             </div>
             <div className="text-xs text-warm-muted font-medium mt-0.5">
-              Hệ thống Tư vấn Thiết bị Công nghệ Thông minh
+              {BRAND_TAGLINE}
             </div>
           </div>
         </div>
@@ -53,7 +54,7 @@ export const Footer: React.FC = () => {
 
         {/* Right: Copyright */}
         <div className="text-xs text-warm-muted font-medium font-mono shrink-0">
-          &copy; 2026 AI Shopping Agent.
+          &copy; 2026 {BRAND_NAME}.
         </div>
       </div>
     </footer>

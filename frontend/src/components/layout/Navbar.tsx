@@ -4,6 +4,7 @@ import { queryCache } from '../../utils/queryCache';
 import { apiClient, broadcastLogout } from '../../api/client';
 import { categoryApi } from '../../api/categoryApi';
 import type { Category } from '../../types';
+import { BRAND_NAME, BRAND_TAGLINE } from '../../constants/brand';
 import {
   Sparkles,
   Search,
@@ -124,16 +125,11 @@ export const Navbar: React.FC = () => {
               <Sparkles className="w-4 h-4 sm:w-6 sm:h-6 text-white" />
             </div>
             <div className="flex flex-col min-w-0">
-              <div className="flex items-center gap-1 min-w-0">
-                <span className="text-[13px] sm:text-lg font-extrabold text-warm-text tracking-tight leading-none truncate">
-                  ShoppingAgent
-                </span>
-                <span className="hidden sm:inline-block text-[10px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded-full border border-warm-border bg-warm-secondary text-warm-secondary-text shrink-0">
-                  AI
-                </span>
-              </div>
+              <span className="text-[13px] sm:text-base xl:text-lg font-extrabold text-warm-text tracking-tight leading-none whitespace-nowrap truncate">
+                {BRAND_NAME}
+              </span>
               <span className="text-[11px] text-warm-muted hidden md:block mt-0.5 font-medium truncate">
-                Trợ lý Mua sắm Công nghệ
+                {BRAND_TAGLINE}
               </span>
             </div>
           </Link>
