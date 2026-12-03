@@ -1,6 +1,7 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import { Home, Search } from 'lucide-react';
+import { BRAND_NAME } from '../constants/brand';
 
 export const NotFoundPage: React.FC = () => {
   return (
@@ -24,7 +25,7 @@ export const NotFoundPage: React.FC = () => {
           Oops! Trang này không tồn tại
         </h1>
         <p className="text-xs sm:text-sm text-warm-muted max-w-md mx-auto leading-relaxed font-medium">
-          Đường dẫn bạn yêu cầu không hợp lệ hoặc đã được chuyển sang địa chỉ khác trong hệ thống ShoppingAgent.
+          Đường dẫn bạn yêu cầu không hợp lệ hoặc đã được chuyển sang địa chỉ khác trong hệ thống {BRAND_NAME}.
         </p>
       </div>
 

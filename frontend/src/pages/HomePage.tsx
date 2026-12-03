@@ -5,6 +5,7 @@ import { formatCategoryLabel, formatRatingDisplay, formatSpecValue } from '../ut
 import { productApi } from '../api/productApi';
 import { apiClient } from '../api/client';
 import { queryCache } from '../utils/queryCache';
+import { BRAND_NAME } from '../constants/brand';
 import type { ProductDetailDTO } from '../types/product';
 import {
   Sparkles,
@@ -482,7 +483,7 @@ export const HomePage: React.FC = () => {
       {/* 4. Core Value Pillars Section */}
       <section className="brutal-card p-6 sm:p-8 bg-warm-surface">
         <h3 className="text-lg font-extrabold text-warm-text mb-4 text-center">
-          Cam Kết Giá Trị Đột Phá Của ShoppingAgent AI
+          Cam Kết Giá Trị Đột Phá Của {BRAND_NAME}
         </h3>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-left">
           <div className="p-4 rounded-xl border border-warm-border bg-warm-subtle">

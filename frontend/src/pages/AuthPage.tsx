@@ -4,6 +4,7 @@ import { saveAuthUser, saveAuthToken, getAuthUser, getAuthToken } from '../utils
 import { clearSessionExpiredFlag } from '../api/client';
 import { getSafeRedirectPath } from '../utils/urlSecurity';
 import { authApi } from '../api/authApi';
+import { BRAND_NAME } from '../constants/brand';
 import {
   Sparkles,
   Lock,
@@ -539,7 +540,7 @@ export const AuthPage: React.FC = () => {
           <p className="text-xs text-warm-muted font-medium">
             {mode === 'forgot'
               ? 'Nhập địa chỉ email đã đăng ký để nhận mã OTP đặt lại mật khẩu mới.'
-              : 'Trải nghiệm tìm kiếm và tư vấn sản phẩm thông minh cùng ShoppingAgent AI.'}
+              : `Trải nghiệm tìm kiếm và tư vấn sản phẩm thông minh cùng ${BRAND_NAME}.`}
           </p>
         </div>
 
