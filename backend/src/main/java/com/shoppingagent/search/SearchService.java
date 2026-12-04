@@ -24,6 +24,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -58,6 +59,9 @@ public class SearchService {
 
     @Value("${search.llm-reranking.enabled:false}")
     private boolean llmRerankingEnabled;
+
+    @Value("${search.llm-reranking.persona-enabled:true}")
+    private boolean personaRerankingEnabled = true;
 
     public SearchResponse search(SearchRequest request, Long userId) {
         log.info("[Search] New query: '{}' userId={}", request.getQueryText(), userId);
@@ -136,31 +140,39 @@ public class SearchService {
             }
         }
 
+        // Loại bỏ điện thoại phổ thông ("cục gạch") trừ khi khách hàng có nhu cầu nghe gọi cơ bản / ngân sách siêu rẻ
+        candidates = filterFeaturePhones(candidates, request.getQueryText(), criteria, categoryCode);
+
+        // Lọc 5G nếu khách hàng yêu cầu rõ "5G" trên điện thoại (kèm safety fallback nếu rỗng)
+        candidates = filterBy5GIfRequested(candidates, request.getQueryText(), categoryCode);
+
         // Thu hẹp ứng viên theo tên dòng/model cụ thể nếu người dùng nêu rõ (vd: "Galaxy S26", "MacBook M5")
         candidates = filterByQueryModelTokens(candidates, request.getQueryText());
 
         // ── Bước 4: Lấy trọng số xếp hạng từ DB ──────────────────────────────
         Map<String, Double> weights = categoryRepository.findWeightsByCategoryCode(categoryCode.toLowerCase());
 
-        // ── Bước 5: Xếp hạng DSS MCDM ─────────────────────────────────────────
-        List<RankedProduct> baseRanked = rankingService.rank(
-                candidates, criteria, weights, request.getTopK() + 5);
-
-        List<RankedProduct> ranked;
+        // ── Bước 5: Xếp hạng DSS MCDM & Tái xếp hạng LLM ──────────────────────
         boolean hasComplexNegation = shouldRerankWithLLM(request.getQueryText())
                 || (criteria.getExcludedBrands() != null && !criteria.getExcludedBrands().isEmpty());
+        boolean hasPersonaIntent = personaRerankingEnabled && shouldRerankForPersona(criteria);
+        boolean willRerank = (llmRerankingEnabled || hasComplexNegation || hasPersonaIntent) && candidates.size() > 1;
 
-        if ((llmRerankingEnabled || hasComplexNegation) && baseRanked.size() > 1) {
-            log.info("[Search] Running LLM reranking (enabled={}, hasComplexNegation={})",
-                    llmRerankingEnabled, hasComplexNegation);
+        List<RankedProduct> ranked;
+        if (willRerank) {
+            List<RankedProduct> fullRanked = rankingService.rank(candidates, criteria, weights, candidates.size());
+            int poolLimit = Math.min(20, Math.max(request.getTopK() + 6, 16));
+            List<RankedProduct> rerankPool = buildStratifiedRerankPool(fullRanked, poolLimit);
+            log.info("[Search] Running LLM reranking (enabled={}, hasComplexNegation={}, hasPersonaIntent={}, poolSize={})",
+                    llmRerankingEnabled, hasComplexNegation, hasPersonaIntent, rerankPool.size());
             try {
-                ranked = llmRerankingService.rerank(request.getQueryText(), baseRanked, request.getTopK());
+                ranked = llmRerankingService.rerank(request.getQueryText(), categoryCode, rerankPool, request.getTopK());
             } catch (Exception e) {
                 log.warn("[Search] LLM Reranking failed, using DSS ranking: {}", e.getMessage());
-                ranked = baseRanked.stream().limit(request.getTopK()).collect(Collectors.toList());
+                ranked = fullRanked.stream().limit(request.getTopK()).collect(Collectors.toList());
             }
         } else {
-            ranked = baseRanked.stream().limit(request.getTopK()).collect(Collectors.toList());
+            ranked = rankingService.rank(candidates, criteria, weights, request.getTopK());
         }
 
         // ── Bước 6: Lưu SearchQuery + SearchResult vào DB ─────────────────────
@@ -238,8 +250,185 @@ public class SearchService {
                 || lower.contains("so với");
     }
 
+    boolean shouldRerankForPersona(ExtractedCriteria criteria) {
+        return criteria != null && criteria.getTarget() != null && !criteria.getTarget().isBlank();
+    }
+
+    List<Product> filterFeaturePhones(List<Product> candidates,
+                                      String queryText,
+                                      ExtractedCriteria criteria,
+                                      String categoryCode) {
+        if (!"phone".equalsIgnoreCase(categoryCode)
+                || candidates == null
+                || candidates.isEmpty()
+                || DeviceClassificationHelper.wantsFeaturePhone(queryText, criteria)) {
+            return candidates != null ? candidates : List.of();
+        }
+
+        List<Product> smartphones = candidates.stream()
+                .filter(p -> !DeviceClassificationHelper.isFeaturePhone(p))
+                .collect(Collectors.toList());
+
+        if (smartphones.isEmpty()) {
+            log.info("[Search] Feature-phone filter would empty candidates ({} items); keeping original pool as safety fallback",
+                    candidates.size());
+            return candidates;
+        }
+        int removed = candidates.size() - smartphones.size();
+        if (removed > 0) {
+            log.info("[Search] Excluded {} feature phone(s) from smartphone/persona query", removed);
+        }
+        return smartphones;
+    }
+
+    List<Product> filterBy5GIfRequested(List<Product> candidates, String queryText, String categoryCode) {
+        if (!"phone".equalsIgnoreCase(categoryCode)
+                || candidates == null
+                || candidates.isEmpty()
+                || queryText == null
+                || queryText.isBlank()) {
+            return candidates != null ? candidates : List.of();
+        }
+        String lower = queryText.toLowerCase(Locale.ROOT);
+        if (!Pattern.compile("(?<![\\p{L}0-9])5g(?![\\p{L}0-9])", Pattern.CASE_INSENSITIVE).matcher(lower).find()) {
+            return candidates;
+        }
+        List<Product> matched5G = candidates.stream()
+                .filter(DeviceClassificationHelper::is5GPhone)
+                .collect(Collectors.toList());
+        if (matched5G.isEmpty()) {
+            log.info("[Search] 5G filter would empty candidates ({} items); keeping original pool as safety fallback",
+                    candidates.size());
+            return candidates;
+        }
+        log.info("[Search] Filtered to {} 5G phone(s) out of {}", matched5G.size(), candidates.size());
+        return matched5G;
+    }
+
+    List<RankedProduct> buildStratifiedRerankPool(List<RankedProduct> fullRanked, int poolLimit) {
+        if (fullRanked == null || fullRanked.isEmpty() || poolLimit <= 0) {
+            return List.of();
+        }
+        if (fullRanked.size() <= poolLimit) {
+            return new ArrayList<>(fullRanked);
+        }
+
+        List<RankedProduct> selected = new ArrayList<>(poolLimit);
+        Set<Long> selectedIds = new LinkedHashSet<>();
+        Map<String, Integer> brandCounts = new HashMap<>();
+
+        int headCount = Math.min(10, poolLimit);
+        // Vòng 1: giữ đa dạng hãng ở phần đầu bảng (tối đa 2 máy mỗi hãng khi còn lựa chọn khác)
+        for (RankedProduct rp : fullRanked) {
+            if (selected.size() >= headCount) break;
+            String bKey = rp.getBrand() != null ? rp.getBrand().trim().toLowerCase(Locale.ROOT) : "";
+            if (brandCounts.getOrDefault(bKey, 0) < 2) {
+                selected.add(rp);
+                if (rp.getProductId() != null) selectedIds.add(rp.getProductId());
+                brandCounts.merge(bKey, 1, Integer::sum);
+            }
+        }
+        // Vòng 2: điền nốt nếu tập đầu ít hãng khác nhau
+        for (RankedProduct rp : fullRanked) {
+            if (selected.size() >= headCount) break;
+            if (!containsRankedProduct(selected, selectedIds, rp)) {
+                selected.add(rp);
+                if (rp.getProductId() != null) selectedIds.add(rp.getProductId());
+                String bKey = rp.getBrand() != null ? rp.getBrand().trim().toLowerCase(Locale.ROOT) : "";
+                brandCounts.merge(bKey, 1, Integer::sum);
+            }
+        }
+
+        List<RankedProduct> remaining = new ArrayList<>();
+        double minLog = Double.POSITIVE_INFINITY;
+        double maxLog = Double.NEGATIVE_INFINITY;
+        for (RankedProduct rp : fullRanked) {
+            if (containsRankedProduct(selected, selectedIds, rp)) continue;
+            remaining.add(rp);
+            if (rp.getPrice() != null && rp.getPrice() > 0) {
+                double lp = Math.log(rp.getPrice().doubleValue());
+                if (lp < minLog) minLog = lp;
+                if (lp > maxLog) maxLog = lp;
+            }
+        }
+
+        if (!remaining.isEmpty() && Double.isFinite(minLog) && Double.isFinite(maxLog) && maxLog > minLog) {
+            double span = maxLog - minLog;
+            double cut1 = minLog + span / 3.0;
+            double cut2 = minLog + 2.0 * span / 3.0;
+
+            List<RankedProduct> lowTier = new ArrayList<>();
+            List<RankedProduct> midTier = new ArrayList<>();
+            List<RankedProduct> highTier = new ArrayList<>();
+            for (RankedProduct rp : remaining) {
+                if (rp.getPrice() == null || rp.getPrice() <= 0) {
+                    midTier.add(rp);
+                    continue;
+                }
+                double lp = Math.log(rp.getPrice().doubleValue());
+                if (lp <= cut1) {
+                    lowTier.add(rp);
+                } else if (lp <= cut2) {
+                    midTier.add(rp);
+                } else {
+                    highTier.add(rp);
+                }
+            }
+
+            List<List<RankedProduct>> tiers = List.of(midTier, highTier, lowTier);
+            boolean addedAny;
+            do {
+                addedAny = false;
+                for (List<RankedProduct> tier : tiers) {
+                    if (selected.size() >= poolLimit) break;
+                    RankedProduct pick = pickNextStratifiedCandidate(tier, selected, selectedIds, brandCounts);
+                    if (pick != null) {
+                        selected.add(pick);
+                        if (pick.getProductId() != null) selectedIds.add(pick.getProductId());
+                        String bKey = pick.getBrand() != null ? pick.getBrand().trim().toLowerCase(Locale.ROOT) : "";
+                        brandCounts.merge(bKey, 1, Integer::sum);
+                        addedAny = true;
+                    }
+                }
+            } while (addedAny && selected.size() < poolLimit);
+        }
+
+        for (RankedProduct rp : remaining) {
+            if (selected.size() >= poolLimit) break;
+            if (!containsRankedProduct(selected, selectedIds, rp)) {
+                selected.add(rp);
+                if (rp.getProductId() != null) selectedIds.add(rp.getProductId());
+            }
+        }
+
+        return selected;
+    }
+
+    private RankedProduct pickNextStratifiedCandidate(List<RankedProduct> tier,
+                                                        List<RankedProduct> selected,
+                                                        Set<Long> selectedIds,
+                                                        Map<String, Integer> brandCounts) {
+        RankedProduct fallback = null;
+        for (RankedProduct rp : tier) {
+            if (containsRankedProduct(selected, selectedIds, rp)) continue;
+            if (fallback == null) fallback = rp;
+            String bKey = rp.getBrand() != null ? rp.getBrand().trim().toLowerCase(Locale.ROOT) : "";
+            if (brandCounts.getOrDefault(bKey, 0) < 2) {
+                return rp;
+            }
+        }
+        return fallback;
+    }
+
+    private boolean containsRankedProduct(List<RankedProduct> selected, Set<Long> selectedIds, RankedProduct rp) {
+        if (rp.getProductId() != null) {
+            return selectedIds.contains(rp.getProductId());
+        }
+        return selected.stream().anyMatch(item -> Objects.equals(item, rp));
+    }
+
     private static final List<String> EXPLICIT_LAPTOP_SUBSTRINGS = List.of(
-            "laptop", "máy tính xách tay", "may tinh xach tay", "macbook", "mac book",
+            "laptop", "máy tính xách tay", "may tinh xach tay", "máy tính", "macbook", "mac book",
             "ultrabook", "chromebook", "galaxy book", "redmibook", "magicbook",
             "thinkpad", "ideapad", "vivobook", "zenbook", "probook", "elitebook",
             "omnibook", "pavilion", "inspiron", "latitude", "vostro", "xps",
@@ -254,6 +443,9 @@ public class SearchService {
     private static final List<String> PHONE_SUBSTRINGS = List.of(
             "điện thoại", "dien thoai", "smartphone", "di động", "di dong",
             "phone", "android", "ios", "chụp ảnh", "chụp hình", "camera", "selfie",
+            "nghe gọi", "cục gạch", "phím bấm", "zalo", "tiktok", "facebook", "instagram",
+            "sạc nhanh", "sạc siêu nhanh", "pin trâu", "cầm 1 tay", "bỏ túi",
+            "gọi video", "chạy grab", "shipper", "người già", "người lớn tuổi",
             "pro max", "z fold", "z flip", "find x", "reno",
             "iphone", "samsung", "galaxy", "xiaomi", "redmi", "poco", "oppo",
             "vivo", "realme", "honor", "motorola", "nokia", "tecno", "nubia",
@@ -441,6 +633,7 @@ public class SearchService {
             }
             if (criteria.getBudgetMin() != null) criteriaMap.put("budgetMin", criteria.getBudgetMin());
             if (criteria.getBudgetMax() != null) criteriaMap.put("budgetMax", criteria.getBudgetMax());
+            if (criteria.getTargetBudget() != null) criteriaMap.put("targetBudget", criteria.getTargetBudget());
             if (criteria.getTarget() != null) criteriaMap.put("target", criteria.getTarget());
             if (criteria.getRequiredSpecs() != null) criteriaMap.put("requiredSpecs", criteria.getRequiredSpecs());
             if (criteria.getWeightPrice() != null) criteriaMap.put("weightPrice", criteria.getWeightPrice());

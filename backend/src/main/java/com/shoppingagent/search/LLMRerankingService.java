@@ -22,8 +22,12 @@ public class LLMRerankingService {
     private final GeminiClient geminiClient;
     private final ObjectMapper objectMapper;
 
-    @SuppressWarnings("unchecked")
     public List<RankedProduct> rerank(String originalQuery, List<RankedProduct> topCandidates, int finalTopK) {
+        return rerank(originalQuery, null, topCandidates, finalTopK);
+    }
+
+    @SuppressWarnings("unchecked")
+    public List<RankedProduct> rerank(String originalQuery, String categoryCode, List<RankedProduct> topCandidates, int finalTopK) {
         if (topCandidates == null || topCandidates.isEmpty()) {
             return List.of();
         }
@@ -31,27 +35,44 @@ public class LLMRerankingService {
             return topCandidates;
         }
 
-        // Limit the candidates to send to LLM to max 30 to save tokens and context
-        List<RankedProduct> candidatesToSend = topCandidates.stream().limit(15).collect(Collectors.toList());
+        // Giới hạn tối đa 20 ứng viên đã phân tầng gửi vào LLM để cân bằng độ phủ phân khúc và chi phí token
+        List<RankedProduct> candidatesToSend = topCandidates.stream().limit(20).collect(Collectors.toList());
 
         // Construct the prompt with candidates info
         StringBuilder promptBuilder = new StringBuilder();
         promptBuilder.append("You are an expert sales consultant. The user is looking for a product with the following query:\n");
-        promptBuilder.append("\"").append(originalQuery).append("\"\n\n");
-        promptBuilder.append("Here are the top candidates returned by the database search. Please analyze them and re-rank them to find the absolute best matches for the user's implicit and explicit needs.\n\n");
+        promptBuilder.append("\"").append(originalQuery).append("\"\n");
+        if (categoryCode != null && !categoryCode.isBlank()) {
+            promptBuilder.append("Category: ").append(categoryCode).append("\n");
+        }
+        promptBuilder.append("\nHere are the top candidates returned by the database search. Please analyze them and re-rank them to find the absolute best matches for the user's implicit and explicit needs.\n\n");
         promptBuilder.append("Candidates:\n");
-        
+
         for (RankedProduct rp : candidatesToSend) {
             promptBuilder.append("- ID: ").append(rp.getProductId())
                          .append(", Name: ").append(rp.getName())
+                         .append(", Brand: ").append(rp.getBrand())
                          .append(", Price: ").append(rp.getPrice())
                          .append(", Rating: ").append(rp.getAvgRating())
+                         .append(", ReviewCount: ").append(rp.getReviewCount())
+                         .append(", MCDMScore: ").append(rp.getScore())
                          .append(", Specs: ").append(rp.getSpecs())
                          .append("\n");
         }
-        
-        promptBuilder.append("\nConsider requirements like 'không phải Acer' (brand must not be Acer), 'dân văn phòng' (lightweight), 'sinh viên' (budget-friendly), 'lập trình' (RAM>=16). ")
-                     .append("Return a JSON object containing:\n")
+
+        if ("phone".equalsIgnoreCase(categoryCode)) {
+            promptBuilder.append("\nCategory-specific smartphone rules:\n")
+                         .append("- Personas like 'dân văn phòng' / 'doanh nhân' / 'sinh viên' / 'học online' / 'chơi game' / 'chụp ảnh' / 'xem phim' / 'mạng xã hội' / 'người dùng nhiều' / 'người dùng ít' MUST receive modern smartphones.\n")
+                         .append("- Distinguish 'elderly' (người lớn tuổi using Zalo/YouTube -> large screen >=6.6 inch, battery >=5000mAh, easy to read) from 'basic' (cục gạch / chỉ nghe gọi <= 2M VND).\n")
+                         .append("- Persona tuning: 'entertainment' = large crisp 120Hz/OLED display + big battery; 'social' = smooth 90-120Hz + good front/rear camera + battery; 'heavy_user' = battery >=5500-6000mAh + fast charging >=45W; 'light_user' = affordable, reliable, good battery; 'gamer' = strongest chipset + 120-144Hz + >=8GB RAM; 'compact' (nhỏ gọn/cầm 1 tay) = screen <=6.35 inch.\n")
+                         .append("- NEVER rank basic feature phones / 'điện thoại cục gạch' (e.g., Masstel IZI, Nokia 105/110/220, Series 30+, screen < 4.5 inch) above smartphones unless the user explicitly asks for a basic/cục gạch phone.\n")
+                         .append("- When no explicit budget ceiling is given, balance real-world usability, build quality, chipset, battery, and reliable rating/reviewCount rather than picking only the cheapest entry device.\n")
+                         .append("- Strictly enforce brand exclusions (e.g., 'không phải Samsung', 'ngoại trừ OPPO').\n");
+        } else {
+            promptBuilder.append("\nConsider requirements like 'không phải Acer' (brand must not be Acer), 'dân văn phòng' (lightweight <=1.5kg, good battery), 'sinh viên' (budget-friendly), 'lập trình' (RAM>=16, strong CPU), 'chơi game' (MUST have discrete GPU RTX/GTX, >=120Hz), 'xem phim/giải trí' (large crisp/OLED display & good battery, avoid bulky heavy gaming laptops). \n");
+        }
+
+        promptBuilder.append("Return a JSON object containing:\n")
                      .append("1. 'reasoning': a concise Vietnamese summary explaining your overall ranking logic.\n")
                      .append("2. 'rankedProductIds': a strictly ordered array of the best product IDs (best first).\n")
                      .append("3. 'productReasons': an array of objects {productId, reason} where each 'reason' is 1 short, concrete Vietnamese sentence explaining why that product matches the query.");
