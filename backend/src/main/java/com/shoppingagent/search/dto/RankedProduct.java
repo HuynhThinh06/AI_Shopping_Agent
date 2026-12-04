@@ -32,6 +32,12 @@ public class RankedProduct {
     /** Điểm SpecMatch riêng [0.0 – 1.0] */
     private Double specMatchScore;
 
+    /** Điểm chuẩn hóa giá [0.0 – 1.0] (Log-scale) */
+    private Double priceScore;
+
+    /** Điểm chuẩn hóa đánh giá [0.0 – 1.0] (Bayesian-smoothed) */
+    private Double ratingScore;
+
     /** Hạng trong danh sách kết quả (1 = tốt nhất) */
     private Integer rankPosition;
 

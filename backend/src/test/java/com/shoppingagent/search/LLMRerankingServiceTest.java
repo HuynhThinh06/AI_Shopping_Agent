@@ -106,4 +106,46 @@ class LLMRerankingServiceTest {
         assertThat(persisted.getScore()).isEqualTo(0.9123);
         assertThat(persisted.getReasoning()).isEqualTo("Phù hợp điều kiện loại trừ Acer và RAM 16GB");
     }
+
+    @Test
+    @DisplayName("rerank(categoryCode='phone') — Đưa quy tắc smartphone & chống máy cục gạch vào prompt")
+    void shouldIncludePhoneGuidanceAndAntiFeaturePhoneRuleInPrompt() {
+        LLMRerankingService service = new LLMRerankingService(geminiClient, objectMapper);
+
+        RankedProduct motorola = RankedProduct.builder()
+                .productId(306L).name("Điện thoại Motorola Edge 60 Fusion 5G").brand("Motorola")
+                .price(6_840_000L).avgRating(BigDecimal.valueOf(4.9)).reviewCount(35)
+                .score(0.88).rankPosition(1).specs(Map.of("ram", 8, "storage", 256)).build();
+        RankedProduct samsung = RankedProduct.builder()
+                .productId(186L).name("Điện thoại Samsung Galaxy S26 FE 5G").brand("Samsung")
+                .price(15_840_000L).avgRating(BigDecimal.valueOf(4.7)).reviewCount(40)
+                .score(0.82).rankPosition(2).specs(Map.of("ram", 8, "storage", 128)).build();
+
+        String llmResponse = """
+                {
+                  "reasoning": "Ưu tiên smartphone pin trâu, bộ nhớ 128-256GB và đa nhiệm ổn định cho dân văn phòng.",
+                  "rankedProductIds": [306, 186],
+                  "productReasons": [
+                    {"productId": 306, "reason": "Motorola Edge 60 Fusion pin 5500mAh, sạc nhanh, 256GB tối ưu cho công việc văn phòng."}
+                  ]
+                }
+                """;
+        ArgumentCaptor<String> promptCaptor = ArgumentCaptor.forClass(String.class);
+        when(geminiClient.callWithCustomSchema(promptCaptor.capture(), anyMap())).thenReturn(llmResponse);
+
+        List<RankedProduct> result = service.rerank(
+                "Điện thoại phù hợp cho dân văn phòng",
+                "phone",
+                List.of(motorola, samsung),
+                5
+        );
+
+        assertThat(result).hasSize(2);
+        assertThat(result.get(0).getProductId()).isEqualTo(306L);
+        assertThat(promptCaptor.getValue())
+                .contains("Category: phone")
+                .contains("ReviewCount: 35")
+                .contains("điện thoại cục gạch")
+                .contains("dân văn phòng");
+    }
 }

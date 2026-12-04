@@ -74,7 +74,10 @@ class SearchCategoryAndModelMatchTest {
                 "Motorola 5G",
                 "Nubia V80",
                 "iPhone 18 Pro",
-                "chụp ảnh đẹp dưới 10 triệu"
+                "chụp ảnh đẹp dưới 10 triệu",
+                "máy lướt TikTok Facebook pin trâu",
+                "máy cho người lớn tuổi gọi Zalo",
+                "máy cục gạch nghe gọi cơ bản"
         );
         for (String q : phoneQueries) {
             assertThat(searchService.detectCategory(q))
@@ -92,6 +95,9 @@ class SearchCategoryAndModelMatchTest {
                 "Xiaomi RedmiBook",
                 "Honor MagicBook",
                 "laptop chụp ảnh thiết kế đồ họa",
+                "laptop xem phim",
+                "máy tính pin trâu",
+                "laptop cho người lớn tuổi",
                 "Acer Predator Helios Neo 16S PHN16S",
                 "lap 15 củ học IT",
                 ""

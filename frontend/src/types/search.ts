@@ -12,6 +12,7 @@ export interface ExtractedCriteria {
   excludedBrands?: string[];
   budgetMin?: number | null;
   budgetMax?: number | null;
+  targetBudget?: number | null;
   target?: string | null;
   requiredSpecs?: Record<string, string>;
 }
