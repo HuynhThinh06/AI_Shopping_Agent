@@ -380,25 +380,25 @@ export const AdminWeightsPage: React.FC = () => {
             <div className="p-3.5 rounded-xl bg-warm-bg border-2 border-warm-text font-mono text-xs leading-relaxed">
               <div className="font-bold text-warm-text mb-1">Score(p) =</div>
               <div className="text-amber-800 font-semibold pl-4">
-                + w_rating × Norm(avgRating)
+                + w_rating × Norm(BayesianRating)
               </div>
               <div className="text-emerald-800 font-semibold pl-4">
-                + w_price × Norm(1/price)
+                + w_price × Norm(-ln(price))
               </div>
               <div className="text-sky-800 font-semibold pl-4">
-                + w_spec × SpecMatch(p, criteria)
+                + w_spec × SpecCapability(p, criteria)
               </div>
             </div>
 
             <div className="space-y-2 text-xs text-warm-muted leading-relaxed font-medium">
               <p>
-                <strong>Min-Max Normalization:</strong> Chuẩn hóa mọi thang đo về khoảng [0, 1] để loại trừ chênh lệch đơn vị tiền tệ (VNĐ) và thang điểm sao (1 - 5).
+                <strong>Bayesian Rating Smoothing:</strong> Hiệu chỉnh điểm sao theo số lượt đánh giá thực tế, tránh trường hợp sản phẩm ít review chiếm ưu thế trước các mẫu có độ tin cậy cao.
               </p>
               <p>
-                <strong>Nghịch đảo giá (1 / price):</strong> Giúp sản phẩm có giá thấp hơn nhận điểm số chuẩn hóa cao hơn khi người dùng yêu cầu tối ưu chi phí.
+                <strong>Chuẩn hóa giá theo thang Log (-ln(price)):</strong> Sản phẩm giá tốt vẫn đạt điểm cao hơn nhưng không để một sản phẩm giá quá thấp bóp nghẹt toàn bộ phân khúc tầm trung.
               </p>
               <p>
-                <strong>SpecMatch:</strong> Đếm số thông số phần cứng khớp (RAM, Storage, CPU, GPU, Battery) trên tổng số thông số yêu cầu trong câu hỏi.
+                <strong>SpecCapability:</strong> Kết hợp tỉ lệ khớp thông số yêu cầu (RAM, Storage, CPU/Chipset, Battery) cùng điểm năng lực phần cứng theo đúng đối tượng sử dụng.
               </p>
             </div>
 

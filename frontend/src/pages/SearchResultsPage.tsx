@@ -538,14 +538,39 @@ export const SearchResultsPage: React.FC = () => {
   const processedProducts = useMemo(() => {
     if (!result?.results || result.results.length === 0) return [];
 
-    // 1. Inverse price Min / Max across valid items for normalization (matching Backend RankingService)
-    let minInv = Infinity;
-    let maxInv = -Infinity;
+    // 1. Log-scale price Min / Max & Bayesian Rating pool stats (matching Backend RankingService)
+    let minLogPrice = Infinity;
+    let maxLogPrice = -Infinity;
+    const validRatings: number[] = [];
     result.results.forEach((item) => {
       if (item.price != null && item.price > 0) {
-        const inv = 1.0 / item.price;
-        if (inv < minInv) minInv = inv;
-        if (inv > maxInv) maxInv = inv;
+        const lp = Math.log(item.price);
+        if (lp < minLogPrice) minLogPrice = lp;
+        if (lp > maxLogPrice) maxLogPrice = lp;
+      }
+      if (item.avgRating != null && !Number.isNaN(Number(item.avgRating))) {
+        validRatings.push(Number(item.avgRating));
+      }
+    });
+
+    const BAYES_M = 10.0;
+    const poolMeanRating =
+      validRatings.length > 0
+        ? validRatings.reduce((acc, v) => acc + v, 0) / validRatings.length
+        : 4.0;
+    let minBayes = Infinity;
+    let maxBayes = -Infinity;
+    const computeBayesRating = (item: RankedProduct): number | null => {
+      if (item.avgRating == null || Number.isNaN(Number(item.avgRating))) return null;
+      const r = Number(item.avgRating);
+      const v = item.reviewCount != null && item.reviewCount > 0 ? Number(item.reviewCount) : 5.0;
+      return (v * r + BAYES_M * poolMeanRating) / (v + BAYES_M);
+    };
+    result.results.forEach((item) => {
+      const b = computeBayesRating(item);
+      if (b != null) {
+        if (b < minBayes) minBayes = b;
+        if (b > maxBayes) maxBayes = b;
       }
     });
 
@@ -611,23 +636,49 @@ export const SearchResultsPage: React.FC = () => {
     const computeHardwareStrength = (item: RankedProduct): number => {
       const sp = getSpecs(item);
       const nameStr = getProductName(item).toLowerCase();
-      const cpuStr = `${sp.cpu || sp.chipset || ''} ${nameStr}`.toLowerCase();
-      const ramMatch = String(sp.ram || nameStr).match(/(\d+)\s*gb/i);
-      const ramVal = ramMatch ? parseInt(ramMatch[1], 10) : 0;
-      const ramScore = ramVal >= 32 ? 1.0 : ramVal >= 16 ? 0.85 : ramVal >= 12 ? 0.72 : ramVal >= 8 ? 0.55 : 0.35;
+      const brandStr = (item.brand || '').toLowerCase();
+      const osStr = String(sp.os || '').toLowerCase();
+      const screenNum = sp.screen_size != null ? parseFloat(String(sp.screen_size)) : NaN;
+      const isFeaturePhone =
+        /series\s*30|s30\+|kaios|mocor|rtos/.test(osStr) ||
+        (!Number.isNaN(screenNum) && screenNum > 0 && screenNum < 4.5) ||
+        (sp.ram == null && sp.storage == null && sp.camera == null &&
+          (brandStr === 'masstel' || /cục gạch|phổ thông|\bizi\b|\bfami\b|nokia\s*(105|106|110|215|220)/.test(nameStr)));
+      if (isFeaturePhone) {
+        return 0.10;
+      }
 
-      const storageRaw = String(sp.storage || sp.ssd || sp.rom || nameStr).toLowerCase();
-      const tbMatch = storageRaw.match(/(\d+)\s*tb/);
-      const gbMatch = storageRaw.match(/(256|512|128|64)\s*gb/);
-      const storageScore = tbMatch ? 1.0 : gbMatch && parseInt(gbMatch[1], 10) >= 512 ? 0.85 : gbMatch && parseInt(gbMatch[1], 10) >= 256 ? 0.65 : 0.45;
+      const isIos = osStr.includes('ios') || brandStr.includes('iphone') || nameStr.includes('iphone');
+      const cpuStr = `${sp.cpu || sp.chipset || ''} ${nameStr}`.toLowerCase();
+
+      let ramVal = typeof sp.ram === 'number' ? sp.ram : parseFloat(String(sp.ram || ''));
+      if (Number.isNaN(ramVal)) {
+        const ramMatch = nameStr.match(/(\d+)\s*gb/i);
+        ramVal = ramMatch ? parseInt(ramMatch[1], 10) : (isIos ? (cpuStr.includes('pro') ? 12 : 8) : 0);
+      }
+      const ramScore = ramVal >= 32 ? 1.0 : ramVal >= 16 ? 0.90 : ramVal >= 12 ? 0.80 : ramVal >= 8 ? 0.68 : ramVal >= 6 ? 0.52 : 0.30;
+
+      const stoDirect = typeof sp.storage === 'number' ? sp.storage : parseFloat(String(sp.storage || ''));
+      let stoGb = !Number.isNaN(stoDirect) ? stoDirect : 0;
+      if (stoGb <= 0) {
+        const storageRaw = String(sp.storage || sp.ssd || sp.rom || nameStr).toLowerCase();
+        const tbMatch = storageRaw.match(/(\d+(?:\.\d+)?)\s*tb/);
+        const gbMatch = storageRaw.match(/(\d+)\s*gb/);
+        if (tbMatch) stoGb = parseFloat(tbMatch[1]) * 1024;
+        else if (gbMatch) stoGb = parseInt(gbMatch[1], 10);
+      }
+      const storageScore = stoGb >= 512 ? 0.95 : stoGb >= 256 ? 0.85 : stoGb >= 128 ? 0.70 : stoGb >= 64 ? 0.45 : 0.25;
 
       let chipScore = 0.5;
-      if (/(a18\s*pro|m4|m3\s*pro|snapdragon\s*8\s*(elite|gen\s*[34])|ultra\s*9|i9|ryzen\s*9)/.test(cpuStr)) chipScore = 1.0;
-      else if (/(a18|a17|m3|m2|snapdragon\s*8|dimensity\s*9|ultra\s*7|i7|ryzen\s*7)/.test(cpuStr)) chipScore = 0.85;
-      else if (/(a16|m1|snapdragon\s*7|ultra\s*5|i5|ryzen\s*5)/.test(cpuStr)) chipScore = 0.68;
+      if (/(a19|a18\s*pro|m5|m4|m3\s*pro|snapdragon\s*8\s*(elite|gen\s*[34])|dimensity\s*9[345]00|exynos\s*2[456]00|ultra\s*9|i9|ryzen\s*9)/.test(cpuStr)) chipScore = 1.0;
+      else if (/(a18|a17|m3|m2|snapdragon\s*8|snapdragon\s*7|dimensity\s*9|dimensity\s*8|dimensity\s*7400|dimensity\s*7100|exynos\s*1[45]80|ultra\s*7|core\s*7|i7|ryzen\s*7)/.test(cpuStr)) chipScore = 0.85;
+      else if (/(a16|m1|snapdragon\s*6|dimensity\s*[67]|exynos\s*13|helio\s*g[12]00|ultra\s*5|core\s*5|i5|ryzen\s*5)/.test(cpuStr)) chipScore = 0.68;
+      else if (/(unisoc\s*t1|unisoc\s*ums)/.test(cpuStr)) chipScore = 0.15;
 
+      const hzDirect = typeof sp.refresh_rate === 'number' ? sp.refresh_rate : parseFloat(String(sp.refresh_rate || ''));
       const hzMatch = String(sp.refresh_rate || sp.screen || sp.display || '').match(/(\d+)\s*hz/i);
-      const hzScore = hzMatch && parseInt(hzMatch[1], 10) >= 120 ? 0.9 : 0.55;
+      const hzVal = !Number.isNaN(hzDirect) ? hzDirect : (hzMatch ? parseInt(hzMatch[1], 10) : 0);
+      const hzScore = hzVal >= 120 ? 0.95 : hzVal >= 90 ? 0.75 : 0.55;
 
       return 0.35 * ramScore + 0.35 * chipScore + 0.15 * storageScore + 0.15 * hzScore;
     };
@@ -641,18 +692,30 @@ export const SearchResultsPage: React.FC = () => {
 
       let sPrice = 0.0;
       const price = item.price || 0;
-      if (price > 0 && Number.isFinite(minInv) && Number.isFinite(maxInv)) {
-        if (maxInv === minInv) {
+      const targetBudget = result.extractedCriteria?.targetBudget;
+      if (price > 0 && targetBudget && targetBudget > 0 && algoPreset !== 'price') {
+        const logRatio = Math.log(price / targetBudget);
+        sPrice = Math.max(0.0, Math.min(1.0, Math.exp(-Math.pow(logRatio / 0.35, 2))));
+      } else if (price > 0 && Number.isFinite(minLogPrice) && Number.isFinite(maxLogPrice)) {
+        if (Math.abs(maxLogPrice - minLogPrice) < 1e-9) {
           sPrice = 1.0;
         } else {
-          const inv = 1.0 / price;
-          sPrice = Math.max(0.0, Math.min(1.0, (inv - minInv) / (maxInv - minInv)));
+          const lp = Math.log(price);
+          sPrice = Math.max(0.0, Math.min(1.0, (maxLogPrice - lp) / (maxLogPrice - minLogPrice)));
         }
       }
 
       const hasRating = item.avgRating != null;
       const ratingNum = hasRating ? Number(item.avgRating) : null;
-      const sRating = ratingNum != null ? Math.max(0.0, Math.min(1.0, ratingNum / 5.0)) : 0.5;
+      const bayes = computeBayesRating(item);
+      let sRating = 0.5;
+      if (bayes != null && Number.isFinite(minBayes) && Number.isFinite(maxBayes)) {
+        sRating = Math.abs(maxBayes - minBayes) < 1e-9
+          ? Math.max(0.0, Math.min(1.0, bayes / 5.0))
+          : Math.max(0.0, Math.min(1.0, (bayes - minBayes) / (maxBayes - minBayes)));
+      } else if (validRatings.length > 0) {
+        sRating = 0.0;
+      }
 
       let composite: number;
       let score100: number;
@@ -768,7 +831,7 @@ export const SearchResultsPage: React.FC = () => {
     if (editBudgetMax) {
       const budgetNum = parseInt(editBudgetMax.replace(/\D/g, ''), 10);
       if (!isNaN(budgetNum)) {
-        newQueryTerms.push(`tầm ${Math.round(budgetNum / 1000000)} triệu`);
+        newQueryTerms.push(`dưới ${Math.round(budgetNum / 1000000)} triệu`);
       }
     }
     if (editRam) newQueryTerms.push(`RAM ${editRam}`);
@@ -935,13 +998,19 @@ export const SearchResultsPage: React.FC = () => {
                 </div>
               )}
 
-              {(result.extractedCriteria?.budgetMin || result.extractedCriteria?.budgetMax) && (
+              {(result.extractedCriteria?.budgetMin || result.extractedCriteria?.budgetMax || result.extractedCriteria?.targetBudget) && (
                 <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-100 border-2 border-warm-border font-extrabold text-emerald-950 shadow-brutal-xs">
                   <span className="text-warm-muted font-medium">Ngân sách:</span>
                   <span>
-                    {result.extractedCriteria.budgetMin ? formatVnd(result.extractedCriteria.budgetMin) : '0'}
-                    {' — '}
-                    {result.extractedCriteria.budgetMax ? formatVnd(result.extractedCriteria.budgetMax) : 'Không giới hạn'}
+                    {result.extractedCriteria.targetBudget
+                      ? `Tầm ${formatVnd(result.extractedCriteria.targetBudget)} (${
+                          result.extractedCriteria.budgetMin ? formatVnd(result.extractedCriteria.budgetMin) : '0'
+                        } — ${
+                          result.extractedCriteria.budgetMax ? formatVnd(result.extractedCriteria.budgetMax) : 'Không giới hạn'
+                        })`
+                      : `${result.extractedCriteria.budgetMin ? formatVnd(result.extractedCriteria.budgetMin) : '0'} — ${
+                          result.extractedCriteria.budgetMax ? formatVnd(result.extractedCriteria.budgetMax) : 'Không giới hạn'
+                        }`}
                   </span>
                   <button
                     type="button"
