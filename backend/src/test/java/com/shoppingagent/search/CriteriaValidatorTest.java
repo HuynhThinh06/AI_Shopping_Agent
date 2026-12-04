@@ -337,4 +337,169 @@ class CriteriaValidatorTest {
         assertThat(criteria.getBrand()).isNull();
         assertThat(criteria.getExcludedBrands()).isEmpty();
     }
+
+    @Test
+    @DisplayName("Điện thoại văn phòng: loại bỏ weight kiểu laptop, suy luận target='office', bổ sung storage>=128 và battery>=4000")
+    void shouldNormalizeOfficePhoneQuerySafely() {
+        ExtractedCriteria criteria = new ExtractedCriteria();
+        criteria.setCategoryCode("phone");
+        criteria.setRequiredSpecs(new HashMap<>(Map.of("weight", "<=1.5")));
+        criteria.setWeightPrice(0.35);
+        criteria.setWeightRating(0.20);
+        criteria.setWeightSpec(0.45);
+
+        validatorService.validateAndNormalize(criteria, "Điện thoại phù hợp cho dân văn phòng");
+
+        assertThat(criteria.getTarget()).isEqualTo("office");
+        assertThat(criteria.getRequiredSpecs())
+                .doesNotContainKey("weight")
+                .doesNotContainKey("ram")
+                .containsEntry("storage", ">=128")
+                .containsEntry("battery", ">=4000");
+        assertThat(criteria.getWeightPrice()).isNull();
+        assertThat(criteria.getWeightRating()).isNull();
+        assertThat(criteria.getWeightSpec()).isNull();
+    }
+
+    @Test
+    @DisplayName("Điện thoại chơi game: điều chỉnh RAM>=16 bị dính từ laptop về >=8 và bổ sung refresh_rate>=120")
+    void shouldAdjustPhoneGamerSpecsFromLaptopBleed() {
+        ExtractedCriteria criteria = new ExtractedCriteria();
+        criteria.setCategoryCode("phone");
+        criteria.setRequiredSpecs(new HashMap<>(Map.of("ram", ">=16")));
+
+        validatorService.validateAndNormalize(criteria, "Điện thoại chơi game mượt dưới 12 triệu");
+
+        assertThat(criteria.getTarget()).isEqualTo("gamer");
+        assertThat(criteria.getBudgetMax()).isEqualTo(12_000_000L);
+        assertThat(criteria.getRequiredSpecs())
+                .containsEntry("ram", ">=8")
+                .containsEntry("refresh_rate", ">=120");
+    }
+
+    @Test
+    @DisplayName("Điện thoại cục gạch cho người già dưới 1 triệu: gán target='basic' và không ép cấu hình smartphone")
+    void shouldNotInjectSmartphoneSpecsForFeaturePhoneQuery() {
+        ExtractedCriteria criteria = new ExtractedCriteria();
+        criteria.setCategoryCode("phone");
+        criteria.setBudgetMax(1_000_000L);
+        criteria.setRequiredSpecs(new HashMap<>());
+
+        validatorService.validateAndNormalize(criteria, "Điện thoại cục gạch cho người già dưới 1 triệu");
+
+        assertThat(criteria.getTarget()).isEqualTo("basic");
+        assertThat(criteria.getRequiredSpecs()).isEmpty();
+        assertThat(DeviceClassificationHelper.wantsFeaturePhone("Điện thoại cục gạch cho người già dưới 1 triệu", criteria)).isTrue();
+    }
+
+    @Test
+    @DisplayName("Người lớn tuổi dùng YouTube/Zalo: giữ target='elderly', yêu cầu màn hình to >=6.6 inch, pin >=5000mAh và KHÔNG phải cục gạch")
+    void shouldExtractSmartphoneCriteriaForElderlyAppUsers() {
+        ExtractedCriteria criteria = new ExtractedCriteria();
+        criteria.setCategoryCode("phone");
+
+        validatorService.validateAndNormalize(criteria, "Điện thoại cho người lớn tuổi xem YouTube gọi Zalo");
+
+        assertThat(criteria.getTarget()).isEqualTo("elderly");
+        assertThat(DeviceClassificationHelper.wantsFeaturePhone("Điện thoại cho người lớn tuổi xem YouTube gọi Zalo", criteria)).isFalse();
+        assertThat(criteria.getRequiredSpecs())
+                .containsEntry("screen_size", ">=6.6")
+                .containsEntry("battery", ">=5000");
+    }
+
+    @Test
+    @DisplayName("Xem phim giải trí: sửa lỗi LLM gán nhầm 'designer' thành 'entertainment' và bổ sung tiêu chí màn hình + pin")
+    void shouldCorrectDesignerToEntertainmentForMovieQueries() {
+        ExtractedCriteria criteria = new ExtractedCriteria();
+        criteria.setCategoryCode("phone");
+        criteria.setTarget("designer");
+
+        validatorService.validateAndNormalize(criteria, "Điện thoại xem phim giải trí");
+
+        assertThat(criteria.getTarget()).isEqualTo("entertainment");
+        assertThat(criteria.getRequiredSpecs())
+                .containsEntry("screen_size", ">=6.5")
+                .containsEntry("battery", ">=5000")
+                .containsEntry("refresh_rate", ">=90");
+    }
+
+    @Test
+    @DisplayName("Lướt mạng xã hội (TikTok, Facebook): gán target='social' và tiêu chí màn mượt + pin + bộ nhớ")
+    void shouldExtractSocialMediaPersonaAndSpecs() {
+        ExtractedCriteria criteria = new ExtractedCriteria();
+        criteria.setCategoryCode("phone");
+
+        validatorService.validateAndNormalize(criteria, "Điện thoại lướt TikTok Facebook");
+
+        assertThat(criteria.getTarget()).isEqualTo("social");
+        assertThat(criteria.getRequiredSpecs())
+                .containsEntry("refresh_rate", ">=90")
+                .containsEntry("battery", ">=5000")
+                .containsEntry("storage", ">=128");
+    }
+
+    @Test
+    @DisplayName("Người dùng nhiều vs người dùng ít: phân biệt heavy_user (pin >=5500, 128GB) và light_user (pin >=4500)")
+    void shouldDifferentiateHeavyUserAndLightUserPersonas() {
+        ExtractedCriteria heavy = new ExtractedCriteria();
+        heavy.setCategoryCode("phone");
+        validatorService.validateAndNormalize(heavy, "Điện thoại cho người dùng nhiều chạy Grab");
+        assertThat(heavy.getTarget()).isEqualTo("heavy_user");
+        assertThat(heavy.getRequiredSpecs())
+                .containsEntry("battery", ">=5500")
+                .containsEntry("storage", ">=128");
+
+        ExtractedCriteria light = new ExtractedCriteria();
+        light.setCategoryCode("phone");
+        validatorService.validateAndNormalize(light, "Điện thoại cho người dùng ít nhu cầu cơ bản");
+        assertThat(light.getTarget()).isEqualTo("light_user");
+        assertThat(light.getRequiredSpecs())
+                .containsEntry("battery", ">=4500")
+                .doesNotContainKey("storage");
+    }
+
+    @Test
+    @DisplayName("Ngân sách 'tầm 15 triệu': gán targetBudget=15M và khoảng tiệm cận [10.5M, 17.25M] thay vì rẻ nhất thắng")
+    void shouldExtractTargetBudgetRangeForAroundQueries() {
+        ExtractedCriteria criteria = new ExtractedCriteria();
+        criteria.setCategoryCode("phone");
+        criteria.setBudgetMax(15_000_000L);
+
+        validatorService.validateAndNormalize(criteria, "Điện thoại tầm 15 triệu cho người đi làm");
+
+        assertThat(criteria.getTarget()).isEqualTo("office");
+        assertThat(criteria.getTargetBudget()).isEqualTo(15_000_000L);
+        assertThat(criteria.getBudgetMin()).isEqualTo(10_500_000L);
+        assertThat(criteria.getBudgetMax()).isEqualTo(17_250_000L);
+    }
+
+    @Test
+    @DisplayName("Laptop chơi game: tự động bổ sung vga='card rời', ram>=16, refresh_rate>=120")
+    void shouldEnforceDiscreteGpuForGamingLaptop() {
+        ExtractedCriteria criteria = new ExtractedCriteria();
+        criteria.setCategoryCode("laptop");
+
+        validatorService.validateAndNormalize(criteria, "Laptop chơi game dưới 30 triệu");
+
+        assertThat(criteria.getTarget()).isEqualTo("gamer");
+        assertThat(criteria.getBudgetMax()).isEqualTo(30_000_000L);
+        assertThat(criteria.getTargetBudget()).isNull();
+        assertThat(criteria.getRequiredSpecs())
+                .containsEntry("ram", ">=16")
+                .containsEntry("refresh_rate", ">=120")
+                .containsEntry("vga", "card rời");
+    }
+
+    @Test
+    @DisplayName("Tiện ích nhỏ gọn cầm 1 tay và sạc siêu nhanh: áp screen_size<=6.35 và charging>=65")
+    void shouldExtractCompactAndSuperFastChargingModifiers() {
+        ExtractedCriteria criteria = new ExtractedCriteria();
+        criteria.setCategoryCode("phone");
+
+        validatorService.validateAndNormalize(criteria, "Điện thoại nhỏ gọn cầm 1 tay sạc siêu nhanh");
+
+        assertThat(criteria.getRequiredSpecs())
+                .containsEntry("screen_size", "<=6.35")
+                .containsEntry("charging", ">=65");
+    }
 }

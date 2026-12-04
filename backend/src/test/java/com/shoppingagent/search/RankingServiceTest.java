@@ -147,6 +147,225 @@ class RankingServiceTest {
         assertThat(ratingFocused.get(0).getProductId()).isEqualTo(2L);
     }
 
+    @Test
+    @DisplayName("Điện thoại phổ thông (Masstel 430k) không thể đứng trên smartphone cho nhu cầu văn phòng")
+    void shouldRankOfficeSmartphonesAboveFeaturePhoneEvenWithEmptyRequiredSpecs() {
+        Product masstel = Product.builder()
+                .id(323L).name("Điện thoại Masstel IZI 10 4G Type-C").brand("Masstel")
+                .price(430_000L).avgRating(new BigDecimal("4.60")).reviewCount(5)
+                .specs(Map.of("battery", 1000, "chipset", "Unisoc UMS9117", "screen_size", 1.77, "material", "Khung & Mặt lưng nhựa"))
+                .isActive(true).build();
+
+        Product motorola = Product.builder()
+                .id(306L).name("Điện thoại Motorola Edge 60 Fusion 5G 8GB/256GB").brand("Motorola")
+                .price(6_840_000L).avgRating(new BigDecimal("4.90")).reviewCount(35)
+                .specs(Map.of("os", "Android 15", "ram", 8, "storage", 256, "battery", 5500, "charging", 68,
+                        "chipset", "MediaTek Dimensity 7400 8 nhân", "camera", 50, "screen_size", 6.7, "refresh_rate", 120))
+                .isActive(true).build();
+
+        Product samsung = Product.builder()
+                .id(186L).name("Điện thoại Samsung Galaxy S26 FE 5G 8GB/128GB").brand("Samsung")
+                .price(15_840_000L).avgRating(new BigDecimal("4.70")).reviewCount(40)
+                .specs(Map.of("os", "One UI 9.0 (Android 17)", "ram", 8, "storage", 128, "battery", 4900, "charging", 45,
+                        "chipset", "Exynos 2400e", "camera", 50, "screen_size", 6.7, "refresh_rate", 120, "material", "Khung nhôm & Mặt lưng kính"))
+                .isActive(true).build();
+
+        ExtractedCriteria officePhone = new ExtractedCriteria();
+        officePhone.setCategoryCode("phone");
+        officePhone.setTarget("office");
+        officePhone.setRequiredSpecs(Collections.emptyMap());
+
+        Map<String, Double> phoneWeights = Map.of("price", 0.30, "spec_match", 0.40, "rating", 0.30);
+        List<RankedProduct> results = rankingService.rank(List.of(masstel, motorola, samsung), officePhone, phoneWeights, 10);
+
+        assertThat(results).hasSize(3);
+        assertThat(results.get(0).getProductId()).isEqualTo(306L);
+        assertThat(results.get(2).getProductId()).isEqualTo(323L);
+        RankedProduct masstelRanked = results.get(2);
+        assertThat(masstelRanked.getSpecMatchScore()).isLessThanOrEqualTo(0.15);
+    }
+
+    @Test
+    @DisplayName("Chuẩn hóa giá log-scale tránh outlier giá siêu rẻ bóp nghẹt phân khúc tầm trung")
+    void shouldUseLogScalePriceNormalizationSoMidRangeIsNotCrushed() {
+        Product outlierCheap = buildProduct(1L, "Máy siêu rẻ", 430_000L, new BigDecimal("4.0"), Map.of("ram", 4));
+        Product midRange = buildProduct(2L, "Smartphone 10 triệu", 10_000_000L, new BigDecimal("4.0"), Map.of("ram", 8));
+        Product flagship = buildProduct(3L, "Flagship 50 triệu", 50_000_000L, new BigDecimal("4.0"), Map.of("ram", 16));
+
+        ExtractedCriteria criteria = new ExtractedCriteria();
+        criteria.setCategoryCode("phone");
+
+        List<RankedProduct> results = rankingService.rank(List.of(outlierCheap, midRange, flagship), criteria, WEIGHTS, 10);
+        RankedProduct midRanked = results.stream().filter(r -> r.getProductId().equals(2L)).findFirst().orElseThrow();
+
+        // Với 1/price cũ, 10M trong [430k, 50M] chỉ đạt ~0.035; log-scale giữ > 0.30
+        assertThat(midRanked.getPriceScore()).isGreaterThan(0.30);
+    }
+
+    @Test
+    @DisplayName("Bayesian Rating Smoothing ưu tiên sản phẩm nhiều review đáng tin cậy hơn mẫu quá ít review")
+    void shouldFavorHighReviewConfidenceWithBayesianRatingSmoothing() {
+        Product fewReviews = Product.builder()
+                .id(1L).name("Phone A").brand("BrandA").price(10_000_000L)
+                .avgRating(new BigDecimal("4.80")).reviewCount(2)
+                .specs(Map.of("os", "Android 15", "ram", 8, "storage", 256, "battery", 5000, "screen_size", 6.7))
+                .isActive(true).build();
+
+        Product manyReviews = Product.builder()
+                .id(2L).name("Phone B").brand("BrandB").price(10_000_000L)
+                .avgRating(new BigDecimal("4.75")).reviewCount(80)
+                .specs(Map.of("os", "Android 15", "ram", 8, "storage", 256, "battery", 5000, "screen_size", 6.7))
+                .isActive(true).build();
+
+        Product anchorLow = Product.builder()
+                .id(3L).name("Phone C").brand("BrandC").price(10_000_000L)
+                .avgRating(new BigDecimal("3.80")).reviewCount(40)
+                .specs(Map.of("os", "Android 15", "ram", 8, "storage", 256, "battery", 5000, "screen_size", 6.7))
+                .isActive(true).build();
+
+        ExtractedCriteria criteria = new ExtractedCriteria();
+        criteria.setCategoryCode("phone");
+        Map<String, Double> ratingWeights = Map.of("price", 0.10, "spec_match", 0.20, "rating", 0.70);
+
+        List<RankedProduct> results = rankingService.rank(List.of(fewReviews, manyReviews, anchorLow), criteria, ratingWeights, 10);
+
+        assertThat(results.get(0).getProductId()).isEqualTo(2L);
+        assertThat(results.get(0).getRatingScore()).isGreaterThan(results.get(1).getRatingScore());
+    }
+
+    @Test
+    @DisplayName("iPhone thiếu trường 'ram' vẫn được nhận diện là smartphone cao cấp, không bị nhầm là máy cục gạch")
+    void shouldRecognizeIosSmartphoneWithoutRamKeyAsFullSmartphone() {
+        Product iphone17 = Product.builder()
+                .id(185L).name("Điện thoại iPhone 17 256GB").brand("iPhone")
+                .price(28_990_000L).avgRating(new BigDecimal("4.70")).reviewCount(30)
+                .specs(Map.of("os", "iOS 26", "camera", 48, "battery", 5000, "chipset", "Apple A19 6 nhân",
+                        "storage", 256, "charging", 40, "screen_size", 6.3, "refresh_rate", 120,
+                        "material", "Khung nhôm & Mặt lưng kính cường lực"))
+                .isActive(true).build();
+
+        assertThat(DeviceClassificationHelper.isFeaturePhone(iphone17)).isFalse();
+
+        ExtractedCriteria officePhone = new ExtractedCriteria();
+        officePhone.setCategoryCode("phone");
+        officePhone.setTarget("office");
+        officePhone.setRequiredSpecs(Map.of("storage", ">=128", "battery", ">=4000"));
+
+        List<RankedProduct> results = rankingService.rank(List.of(iphone17), officePhone, WEIGHTS, 5);
+        assertThat(results).hasSize(1);
+        assertThat(results.get(0).getSpecMatchScore()).isEqualTo(1.0);
+        assertThat(rankingService.computeHardwareAndPersonaScore(iphone17, officePhone)).isGreaterThan(0.80);
+    }
+
+    @Test
+    @DisplayName("Phân biệt người lớn tuổi (smartphone màn to) vs người dùng cục gạch ('basic')")
+    void shouldRankLargeScreenSmartphoneAboveFeaturePhoneForElderlyWhileBasicFavorsFeaturePhone() {
+        Product featurePhone = Product.builder()
+                .id(323L).name("Điện thoại Masstel IZI 10 4G Type-C").brand("Masstel")
+                .price(430_000L).avgRating(new BigDecimal("4.60")).reviewCount(5)
+                .specs(Map.of("battery", 1000, "screen_size", 1.77))
+                .isActive(true).build();
+        Product bigSmartphone = Product.builder()
+                .id(251L).name("Điện thoại realme C85 8GB/128GB").brand("realme")
+                .price(6_140_000L).avgRating(new BigDecimal("4.60")).reviewCount(25)
+                .specs(Map.of("os", "Android 15", "ram", 8, "storage", 128, "battery", 7000, "screen_size", 6.8, "refresh_rate", 144))
+                .isActive(true).build();
+
+        Map<String, Double> phoneWeights = Map.of("price", 0.30, "spec_match", 0.40, "rating", 0.30);
+
+        ExtractedCriteria elderly = new ExtractedCriteria();
+        elderly.setCategoryCode("phone");
+        elderly.setTarget("elderly");
+        List<RankedProduct> elderlyRanked = rankingService.rank(List.of(featurePhone, bigSmartphone), elderly, phoneWeights, 5);
+        assertThat(elderlyRanked.get(0).getProductId()).isEqualTo(251L);
+
+        ExtractedCriteria basic = new ExtractedCriteria();
+        basic.setCategoryCode("phone");
+        basic.setTarget("basic");
+        List<RankedProduct> basicRanked = rankingService.rank(List.of(featurePhone, bigSmartphone), basic, phoneWeights, 5);
+        assertThat(basicRanked.get(0).getProductId()).isEqualTo(323L);
+    }
+
+    @Test
+    @DisplayName("targetBudget=15M: máy sát vùng 15 triệu đạt priceScore vượt trội so với máy quá rẻ 6.8 triệu")
+    void shouldScorePricesNearTargetBudgetHighest() {
+        Product tooCheap = Product.builder()
+                .id(1L).name("Phone 6.8M").brand("BrandA").price(6_840_000L)
+                .avgRating(new BigDecimal("4.70")).reviewCount(25)
+                .specs(Map.of("os", "Android 15", "ram", 8, "storage", 128, "battery", 5000, "screen_size", 6.7))
+                .isActive(true).build();
+        Product onTarget = Product.builder()
+                .id(2L).name("Phone 15.8M").brand("Samsung").price(15_840_000L)
+                .avgRating(new BigDecimal("4.70")).reviewCount(25)
+                .specs(Map.of("os", "Android 16", "ram", 8, "storage", 128, "battery", 4900, "screen_size", 6.7))
+                .isActive(true).build();
+
+        ExtractedCriteria criteria = new ExtractedCriteria();
+        criteria.setCategoryCode("phone");
+        criteria.setTarget("office");
+        criteria.setTargetBudget(15_000_000L);
+
+        List<RankedProduct> results = rankingService.rank(List.of(tooCheap, onTarget), criteria, WEIGHTS, 5);
+        assertThat(results.get(0).getProductId()).isEqualTo(2L);
+        assertThat(results.get(0).getPriceScore()).isGreaterThan(0.95);
+        assertThat(results.get(1).getPriceScore()).isLessThan(0.05);
+    }
+
+    @Test
+    @DisplayName("Laptop xem phim giải trí ưu tiên màn OLED/pin lớn thay vì laptop gaming RTX nặng nề")
+    void shouldRankOledEntertainmentLaptopAboveHeavyGamingLaptop() {
+        Product oledSlim = Product.builder()
+                .id(290L).name("Laptop Lenovo Ideapad Slim 5 OLED 14AKP10").brand("Lenovo")
+                .price(25_000_000L).avgRating(new BigDecimal("4.80")).reviewCount(20)
+                .specs(Map.of("cpu", "AMD Ryzen AI 5 - 330", "ram", 16, "storage", 1024, "weight", 1.39, "battery", 60.0, "screen_size", 15.3, "refresh_rate", 120))
+                .isActive(true).build();
+        Product heavyRtx = Product.builder()
+                .id(200L).name("Laptop Asus TUF Gaming FA506NCQ").brand("Asus")
+                .price(25_500_000L).avgRating(new BigDecimal("4.60")).reviewCount(20)
+                .specs(Map.of("cpu", "AMD Ryzen 7 - 170", "ram", 16, "storage", 512, "vga", "Card rời - NVIDIA GeForce RTX 3050", "weight", 2.3, "battery", 48.0, "screen_size", 15.6, "refresh_rate", 144))
+                .isActive(true).build();
+
+        ExtractedCriteria entertainment = new ExtractedCriteria();
+        entertainment.setCategoryCode("laptop");
+        entertainment.setTarget("entertainment");
+
+        List<RankedProduct> ranked = rankingService.rank(List.of(heavyRtx, oledSlim), entertainment, WEIGHTS, 5);
+        assertThat(ranked.get(0).getProductId()).isEqualTo(290L);
+    }
+
+    @Test
+    @DisplayName("Phone chơi game giãn phân bậc chip mạnh và chế độ nhỏ gọn ưu tiên màn hình <=6.35 inch")
+    void shouldDifferentiateGamingChipsetsAndCompactScreens() {
+        Product flagshipChip = Product.builder()
+                .id(1L).name("Phone Flagship").brand("BrandA").price(17_000_000L)
+                .avgRating(new BigDecimal("4.80")).reviewCount(20)
+                .specs(Map.of("os", "Android 15", "ram", 12, "storage", 256, "battery", 5500, "chipset", "Snapdragon 8 Elite", "screen_size", 6.8, "refresh_rate", 144))
+                .isActive(true).build();
+        Product entryChip = Product.builder()
+                .id(2L).name("Phone Entry").brand("BrandB").price(5_000_000L)
+                .avgRating(new BigDecimal("4.50")).reviewCount(20)
+                .specs(Map.of("os", "Android 15", "ram", 8, "storage", 128, "battery", 5000, "chipset", "Unisoc T7250", "screen_size", 6.8, "refresh_rate", 120))
+                .isActive(true).build();
+
+        ExtractedCriteria gamer = new ExtractedCriteria();
+        gamer.setCategoryCode("phone");
+        gamer.setTarget("gamer");
+        assertThat(rankingService.computeHardwareAndPersonaScore(flagshipChip, gamer))
+                .isGreaterThan(rankingService.computeHardwareAndPersonaScore(entryChip, gamer) + 0.25);
+
+        Product compactPhone = Product.builder()
+                .id(3L).name("Galaxy S25 6.2").brand("Samsung").price(16_790_000L)
+                .avgRating(new BigDecimal("4.80")).reviewCount(20)
+                .specs(Map.of("os", "Android 15", "ram", 12, "storage", 256, "battery", 5000, "chipset", "Snapdragon 8 Elite", "screen_size", 6.2, "refresh_rate", 120))
+                .isActive(true).build();
+        ExtractedCriteria compactReq = new ExtractedCriteria();
+        compactReq.setCategoryCode("phone");
+        compactReq.setTarget("office");
+        compactReq.setRequiredSpecs(Map.of("screen_size", "<=6.35"));
+        assertThat(rankingService.computeHardwareAndPersonaScore(compactPhone, compactReq))
+                .isGreaterThan(rankingService.computeHardwareAndPersonaScore(flagshipChip, compactReq));
+    }
+
     private Product buildProduct(Long id, String name, Long price, BigDecimal avgRating, Map<String, Object> specs) {
         return Product.builder()
                 .id(id)
