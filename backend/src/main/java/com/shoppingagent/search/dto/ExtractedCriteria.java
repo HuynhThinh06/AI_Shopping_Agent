@@ -27,6 +27,9 @@ public class ExtractedCriteria {
     /** Ngân sách tối thiểu (VNĐ), null nếu không đề cập */
     private Long budgetMin;
 
+    /** Ngân sách mục tiêu khi khách dùng "tầm X triệu" / "khoảng X triệu" (VNĐ), null nếu là ngưỡng cứng dưới/trên */
+    private Long targetBudget;
+
     /** Đối tượng người dùng: student, gamer, office, designer... null nếu không rõ */
     private String target;
 

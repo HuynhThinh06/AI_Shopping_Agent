@@ -9,6 +9,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -30,11 +31,15 @@ public class CriteriaValidatorService {
     );
 
     private static final Pattern BUDGET_RANGE_MILLION_PATTERN = Pattern.compile(
-            "(?:từ|khoảng)\\s*(\\d+(?:[.,]\\d+)?)\\s*(?:triệu|tr|củ|chai)?\\s*(?:đến|tới|-|~)\\s*(\\d+(?:[.,]\\d+)?)\\s*(?:triệu|tr|củ|chai)(?=\\s|$|[,.;!?])",
+            "(?:từ|khoảng|tầm)\\s*(\\d+(?:[.,]\\d+)?)\\s*(?:triệu|tr|củ|chai)?\\s*(?:đến|tới|-|~)\\s*(\\d+(?:[.,]\\d+)?)\\s*(?:triệu|tr|củ|chai)(?=\\s|$|[,.;!?])",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
     );
     private static final Pattern BUDGET_UPPER_MILLION_PATTERN = Pattern.compile(
-            "(?:dưới|<=|<|tối đa|không quá|tầm|khoảng)\\s*(\\d+(?:[.,]\\d+)?)\\s*(?:triệu|tr|củ|chai)(?=\\s|$|[,.;!?])",
+            "(?:dưới|<=|<|tối đa|không quá)\\s*(\\d+(?:[.,]\\d+)?)\\s*(?:triệu|tr|củ|chai)(?=\\s|$|[,.;!?])",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+    );
+    private static final Pattern BUDGET_AROUND_MILLION_PATTERN = Pattern.compile(
+            "(?<!dưới\\s)(?<!trên\\s)(?<!tối\\sđa\\s)(?:tầm|khoảng|loanh quanh|cỡ)\\s*(\\d+(?:[.,]\\d+)?)\\s*(?:triệu|tr|củ|chai)(?=\\s|$|[,.;!?])",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
     );
     private static final Pattern BUDGET_LOWER_MILLION_PATTERN = Pattern.compile(
@@ -60,8 +65,8 @@ public class CriteriaValidatorService {
 
         normalizeBrand(criteria, queryText);
         normalizeBudgets(criteria, queryText);
+        normalizeTarget(criteria, queryText);
         normalizeSpecs(criteria, queryText);
-        normalizeTarget(criteria);
         normalizeWeights(criteria, queryText);
     }
 
@@ -161,50 +166,64 @@ public class CriteriaValidatorService {
         min = criteria.getBudgetMin();
         max = criteria.getBudgetMax();
 
-        // 2b. Fallback trích xuất ngân sách từ câu truy vấn tiếng Việt nếu LLM bỏ sót
+        // 2b. Fallback trích xuất ngân sách & phân biệt "tầm/khoảng X triệu" vs ngưỡng cứng từ câu truy vấn tiếng Việt
         if (queryText != null && !queryText.isBlank()) {
-            boolean matchedRange = false;
-            if (min == null && max == null) {
-                Matcher rangeMatcher = BUDGET_RANGE_MILLION_PATTERN.matcher(queryText);
-                if (rangeMatcher.find()) {
-                    Long parsedMin = parseMillionValue(rangeMatcher.group(1));
-                    Long parsedMax = parseMillionValue(rangeMatcher.group(2));
-                    if (parsedMin != null) {
-                        criteria.setBudgetMin(parsedMin);
-                        min = parsedMin;
-                    }
-                    if (parsedMax != null) {
-                        criteria.setBudgetMax(parsedMax);
-                        max = parsedMax;
-                    }
-                    matchedRange = parsedMin != null || parsedMax != null;
-                    if (matchedRange) {
-                        log.info("Fallback extracted budget range [{}, {}] from queryText", min, max);
+            Matcher rangeMatcher = BUDGET_RANGE_MILLION_PATTERN.matcher(queryText);
+            boolean matchedRange = rangeMatcher.find();
+            if (matchedRange && min == null && max == null) {
+                Long parsedMin = parseMillionValue(rangeMatcher.group(1));
+                Long parsedMax = parseMillionValue(rangeMatcher.group(2));
+                if (parsedMin != null) {
+                    criteria.setBudgetMin(parsedMin);
+                    min = parsedMin;
+                }
+                if (parsedMax != null) {
+                    criteria.setBudgetMax(parsedMax);
+                    max = parsedMax;
+                }
+                if (parsedMin != null || parsedMax != null) {
+                    log.info("Fallback extracted budget range [{}, {}] from queryText", min, max);
+                }
+            }
+
+            Matcher upperMatcher = BUDGET_UPPER_MILLION_PATTERN.matcher(queryText);
+            boolean hasExplicitUpper = upperMatcher.find();
+            Matcher lowerMatcher = BUDGET_LOWER_MILLION_PATTERN.matcher(queryText);
+            boolean hasExplicitLower = lowerMatcher.find();
+
+            if (!matchedRange && !hasExplicitUpper && !hasExplicitLower) {
+                Matcher aroundMatcher = BUDGET_AROUND_MILLION_PATTERN.matcher(queryText);
+                if (aroundMatcher.find()) {
+                    Long aroundVal = parseMillionValue(aroundMatcher.group(1));
+                    if (aroundVal != null && aroundVal > 0) {
+                        criteria.setTargetBudget(aroundVal);
+                        if (min == null || (max != null && Math.abs(max - aroundVal) <= 500_000L)) {
+                            min = Math.round(aroundVal * 0.70);
+                            max = Math.round(aroundVal * 1.15);
+                            criteria.setBudgetMin(min);
+                            criteria.setBudgetMax(max);
+                            log.info("Normalized around-budget {} into targetBudget={} and range [{}, {}]",
+                                    aroundVal, aroundVal, min, max);
+                        }
                     }
                 }
             }
 
-            if (!matchedRange && max == null) {
-                Matcher upperMatcher = BUDGET_UPPER_MILLION_PATTERN.matcher(queryText);
-                if (upperMatcher.find()) {
-                    Long parsedMax = parseMillionValue(upperMatcher.group(1));
-                    if (parsedMax != null) {
-                        criteria.setBudgetMax(parsedMax);
-                        max = parsedMax;
-                        log.info("Fallback extracted budgetMax={} from queryText", max);
-                    }
+            if (!matchedRange && max == null && hasExplicitUpper) {
+                Long parsedMax = parseMillionValue(upperMatcher.group(1));
+                if (parsedMax != null) {
+                    criteria.setBudgetMax(parsedMax);
+                    max = parsedMax;
+                    log.info("Fallback extracted budgetMax={} from queryText", max);
                 }
             }
 
-            if (!matchedRange && min == null) {
-                Matcher lowerMatcher = BUDGET_LOWER_MILLION_PATTERN.matcher(queryText);
-                if (lowerMatcher.find()) {
-                    Long parsedMin = parseMillionValue(lowerMatcher.group(1));
-                    if (parsedMin != null) {
-                        criteria.setBudgetMin(parsedMin);
-                        min = parsedMin;
-                        log.info("Fallback extracted budgetMin={} from queryText", min);
-                    }
+            if (!matchedRange && min == null && hasExplicitLower) {
+                Long parsedMin = parseMillionValue(lowerMatcher.group(1));
+                if (parsedMin != null) {
+                    criteria.setBudgetMin(parsedMin);
+                    min = parsedMin;
+                    log.info("Fallback extracted budgetMin={} from queryText", min);
                 }
             }
         }
@@ -239,7 +258,7 @@ public class CriteriaValidatorService {
     }
 
     private static final java.util.Set<String> NUMERIC_SPEC_KEYS = java.util.Set.of(
-            "ram", "storage", "battery", "weight", "screen_size", "refresh_rate", "camera"
+            "ram", "storage", "battery", "weight", "screen_size", "refresh_rate", "camera", "charging"
     );
 
     private void normalizeSpecs(ExtractedCriteria criteria) {
@@ -272,8 +291,8 @@ public class CriteriaValidatorService {
                     trimmedVal = (op != null ? op : "") + gbStr;
                 }
 
-                // Xóa các đơn vị bị dính vào do LLM sinh ra, ví dụ: "16GB" -> "16", "120Hz" -> "120", "50MP" -> "50"
-                String cleanVal = trimmedVal.replaceAll("(?i)\\s*(GB|TB|mAh|Wh|inch|Hz|kg|MP)$", "").trim();
+                // Xóa các đơn vị bị dính vào do LLM sinh ra, ví dụ: "16GB" -> "16", "120Hz" -> "120", "50MP" -> "50", "65W" -> "65"
+                String cleanVal = trimmedVal.replaceAll("(?i)\\s*(GB|TB|mAh|Wh|inch|Hz|kg|MP|W)$", "").trim();
 
                 // Kiểm tra thuộc tính định lượng số học: nếu không parse được thành số thì loại bỏ để tránh hỏng query SQL
                 if (NUMERIC_SPEC_KEYS.contains(cleanKey)) {
@@ -296,9 +315,99 @@ public class CriteriaValidatorService {
             }
         }
 
+        // Loại bỏ weight kiểu laptop (kg) bị LLM gán nhầm vào phone
+        boolean isPhoneCategory = "phone".equalsIgnoreCase(criteria.getCategoryCode());
+        if (isPhoneCategory && cleanedSpecs.containsKey("weight")) {
+            Double weightVal = DeviceClassificationHelper.parseFirstDouble(cleanedSpecs.get("weight"));
+            String qLower = queryText != null ? queryText.toLowerCase(Locale.ROOT) : "";
+            boolean explicitGram = qLower.contains("gram") || qLower.contains(" g ");
+            if (weightVal != null && weightVal <= 5.0 && !explicitGram) {
+                cleanedSpecs.remove("weight");
+                log.info("Removed laptop-style weight spec from phone query");
+            }
+        }
+
+        // Tránh laptop-bleed: phone + gamer thường chỉ cần RAM >= 8GB nếu khách không nói rõ 16GB
+        if (isPhoneCategory && "gamer".equals(criteria.getTarget()) && cleanedSpecs.containsKey("ram")) {
+            Double ramVal = DeviceClassificationHelper.parseFirstDouble(cleanedSpecs.get("ram"));
+            String qLower = queryText != null ? queryText.toLowerCase(Locale.ROOT) : "";
+            boolean explicit16 = qLower.contains("16gb") || qLower.contains("16 gb") || qLower.contains("ram 16");
+            if (ramVal != null && ramVal >= 16.0 && !explicit16) {
+                cleanedSpecs.put("ram", ">=8");
+                log.info("Relaxed phone gamer RAM spec from '{}' to '>=8'", cleanedSpecs.get("ram"));
+            }
+        }
+
+        // Bổ sung ngưỡng cấu hình nền cho điện thoại theo đối tượng & tiện ích bổ sung
+        if (isPhoneCategory && queryText != null && !queryText.isBlank()
+                && !DeviceClassificationHelper.wantsFeaturePhone(queryText, criteria)) {
+            Long budgetMax = criteria.getBudgetMax();
+            String target = criteria.getTarget();
+            String qLower = queryText.toLowerCase(Locale.ROOT);
+            if ("office".equals(target) || "business".equals(target)) {
+                if (budgetMax == null || budgetMax >= 4_500_000L) {
+                    cleanedSpecs.putIfAbsent("storage", ">=128");
+                }
+                cleanedSpecs.putIfAbsent("battery", ">=4000");
+            } else if ("student".equals(target)) {
+                cleanedSpecs.putIfAbsent("battery", ">=4500");
+                if (budgetMax == null || budgetMax >= 5_000_000L) {
+                    cleanedSpecs.putIfAbsent("storage", ">=128");
+                }
+            } else if ("elderly".equals(target)) {
+                cleanedSpecs.putIfAbsent("screen_size", ">=6.6");
+                cleanedSpecs.putIfAbsent("battery", ">=5000");
+            } else if ("heavy_user".equals(target)) {
+                cleanedSpecs.putIfAbsent("battery", ">=5500");
+                if (budgetMax == null || budgetMax >= 4_500_000L) {
+                    cleanedSpecs.putIfAbsent("storage", ">=128");
+                }
+            } else if ("light_user".equals(target)) {
+                cleanedSpecs.putIfAbsent("battery", ">=4500");
+            } else if ("entertainment".equals(target)) {
+                cleanedSpecs.putIfAbsent("screen_size", ">=6.5");
+                cleanedSpecs.putIfAbsent("battery", ">=5000");
+                cleanedSpecs.putIfAbsent("refresh_rate", ">=90");
+            } else if ("social".equals(target)) {
+                cleanedSpecs.putIfAbsent("refresh_rate", ">=90");
+                cleanedSpecs.putIfAbsent("battery", ">=5000");
+                if (budgetMax == null || budgetMax >= 4_500_000L) {
+                    cleanedSpecs.putIfAbsent("storage", ">=128");
+                }
+            } else if ("gamer".equals(target)) {
+                cleanedSpecs.putIfAbsent("ram", ">=8");
+                cleanedSpecs.putIfAbsent("refresh_rate", ">=120");
+            }
+
+            if (qLower.contains("nhỏ gọn") || qLower.contains("cầm 1 tay")
+                    || qLower.contains("bỏ túi") || qLower.contains("màn hình nhỏ")) {
+                cleanedSpecs.put("screen_size", "<=6.35");
+            }
+            if (qLower.contains("sạc siêu nhanh")) {
+                cleanedSpecs.putIfAbsent("charging", ">=65");
+            } else if (qLower.contains("sạc nhanh")) {
+                cleanedSpecs.putIfAbsent("charging", ">=45");
+            }
+        } else if ("laptop".equalsIgnoreCase(criteria.getCategoryCode()) && queryText != null && !queryText.isBlank()) {
+            String target = criteria.getTarget();
+            if ("gamer".equals(target)) {
+                cleanedSpecs.putIfAbsent("ram", ">=16");
+                cleanedSpecs.putIfAbsent("refresh_rate", ">=120");
+                cleanedSpecs.putIfAbsent("vga", "card rời");
+            } else if ("entertainment".equals(target) || "elderly".equals(target)) {
+                cleanedSpecs.putIfAbsent("screen_size", ">=15");
+            } else if ("heavy_user".equals(target)) {
+                cleanedSpecs.putIfAbsent("ram", ">=16");
+                cleanedSpecs.putIfAbsent("battery", ">=55");
+            } else if (("student".equals(target) || "light_user".equals(target) || "social".equals(target))
+                    && cleanedSpecs.isEmpty()) {
+                cleanedSpecs.put("ram", ">=8");
+            }
+        }
+
         // Fallback trích xuất tiêu chí camera cho điện thoại khi người dùng nhấn mạnh chụp ảnh đẹp
-        if ("phone".equalsIgnoreCase(criteria.getCategoryCode()) && queryText != null && !queryText.isBlank()) {
-            String qLower = queryText.toLowerCase();
+        if (isPhoneCategory && queryText != null && !queryText.isBlank()) {
+            String qLower = queryText.toLowerCase(Locale.ROOT);
             boolean wantsGoodCamera = qLower.contains("chụp ảnh đẹp")
                     || qLower.contains("chụp hình đẹp")
                     || qLower.contains("camera đẹp")
@@ -615,10 +724,88 @@ public class CriteriaValidatorService {
         return false;
     }
 
-    private void normalizeTarget(ExtractedCriteria criteria) {
+    private void normalizeTarget(ExtractedCriteria criteria, String queryText) {
         if (criteria.getTarget() != null) {
-            String target = criteria.getTarget().trim().toLowerCase();
+            String target = criteria.getTarget().trim().toLowerCase(Locale.ROOT);
             criteria.setTarget(target.isBlank() ? null : target);
+        }
+
+        if (queryText == null || queryText.isBlank()) {
+            return;
+        }
+
+        String q = queryText.toLowerCase(Locale.ROOT);
+
+        // Sửa lỗi LLM gán nhầm "xem phim"/"giải trí" thành "designer"
+        if ("designer".equals(criteria.getTarget())
+                && (q.contains("xem phim") || q.contains("giải trí") || q.contains("netflix") || q.contains("cày phim"))
+                && !(q.contains("đồ họa") || q.contains("thiết kế") || q.contains("render")
+                || q.contains("dựng phim") || q.contains("3d") || q.contains("edit video") || q.contains("photoshop"))) {
+            criteria.setTarget("entertainment");
+            log.info("Corrected target from 'designer' to 'entertainment' for movie/entertainment query");
+        }
+
+        // Phân biệt người lớn tuổi dùng smartphone vs người cần máy cục gạch cơ bản
+        if ("elderly".equals(criteria.getTarget()) && DeviceClassificationHelper.wantsFeaturePhone(queryText, criteria)) {
+            criteria.setTarget("basic");
+            log.info("Normalized feature-phone elderly query target from 'elderly' to 'basic'");
+        }
+
+        if (criteria.getTarget() == null) {
+            boolean isPhone = "phone".equalsIgnoreCase(criteria.getCategoryCode());
+            boolean explicitBasic = q.contains("cục gạch") || q.contains("phím bấm") || q.contains("bàn phím")
+                    || q.contains("chỉ nghe gọi") || q.contains("nghe gọi cơ bản") || q.contains("máy phụ nghe gọi")
+                    || (isPhone && criteria.getBudgetMax() != null && criteria.getBudgetMax() <= 2_000_000L
+                    && !DeviceClassificationHelper.hasSmartphoneAppSignals(queryText));
+
+            if (explicitBasic) {
+                criteria.setTarget("basic");
+            } else if (q.contains("người già") || q.contains("người lớn tuổi") || q.contains("ông bà")
+                    || q.contains("bố mẹ lớn tuổi") || q.contains("cho bố mẹ") || q.contains("cho ba mẹ")
+                    || q.contains("cho cha mẹ") || q.contains("cho mẹ") || q.contains("cho bố") || q.contains("cho ba")) {
+                criteria.setTarget("elderly");
+            } else if (q.contains("chơi game") || q.contains("chiến game")
+                    || q.contains("gaming") || q.contains("game thủ")
+                    || q.contains("pubg") || q.contains("liên quân") || q.contains("genshin")) {
+                criteria.setTarget("gamer");
+            } else if (q.contains("lập trình") || q.contains("developer")
+                    || q.contains("học it") || q.contains("làm it")
+                    || Pattern.compile("(?<![\\p{L}0-9])code(?![\\p{L}0-9])").matcher(q).find()) {
+                criteria.setTarget("developer");
+            } else if (q.contains("đồ họa") || q.contains("thiết kế")
+                    || q.contains("dựng phim") || q.contains("edit video") || q.contains("render")
+                    || q.contains("photoshop") || q.contains("premiere")) {
+                criteria.setTarget("designer");
+            } else if (q.contains("xem phim") || q.contains("giải trí") || q.contains("netflix")
+                    || q.contains("cày phim") || q.contains("coi phim") || q.contains("xem youtube")) {
+                criteria.setTarget("entertainment");
+            } else if (q.contains("mạng xã hội") || q.contains("mxh") || q.contains("tiktok")
+                    || q.contains("facebook") || q.contains("instagram") || q.contains("threads")
+                    || q.contains("lướt web") || q.contains("đọc báo") || q.contains("lướt fb")) {
+                criteria.setTarget("social");
+            } else if (q.contains("dùng nhiều") || q.contains("sử dụng nhiều") || q.contains("dùng liên tục")
+                    || q.contains("cường độ cao") || q.contains("chạy grab") || q.contains("shipper")
+                    || q.contains("tài xế công nghệ") || q.contains("chạy xe công nghệ")
+                    || q.contains("livestream") || q.contains("đa nhiệm nặng")) {
+                criteria.setTarget("heavy_user");
+            } else if (q.contains("dùng ít") || q.contains("ít sử dụng") || q.contains("ít dùng")
+                    || q.contains("nhu cầu cơ bản") || q.contains("dùng cơ bản")
+                    || q.contains("dùng nhẹ") || q.contains("máy phụ")) {
+                criteria.setTarget("light_user");
+            } else if (q.contains("doanh nhân") || q.contains("công tác")) {
+                criteria.setTarget("business");
+            } else if (q.contains("văn phòng") || q.contains("công sở")
+                    || q.contains("đi làm") || q.contains("nhân viên")) {
+                criteria.setTarget("office");
+            } else if (q.contains("sinh viên") || q.contains("học sinh")
+                    || q.contains("học online") || q.contains("đi học")) {
+                criteria.setTarget("student");
+            } else if (isPhone && (q.contains("chụp ảnh đẹp") || q.contains("chụp hình đẹp")
+                    || q.contains("camera đẹp") || q.contains("camera xịn")
+                    || q.contains("chụp ảnh nét") || q.contains("chụp đêm")
+                    || q.contains("quay phim đẹp") || q.contains("quay vlog"))) {
+                criteria.setTarget("photography");
+            }
         }
     }
 }
