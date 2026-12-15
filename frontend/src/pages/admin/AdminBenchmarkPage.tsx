@@ -138,24 +138,6 @@ export const AdminBenchmarkPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
-  // Run benchmark on initial mount and load categories + Ground Truth stats
-  useEffect(() => {
-    getCategoriesList()
-      .then((list) => {
-        if (Array.isArray(list) && list.length > 0) setCategories(list);
-      })
-      .catch(() => {});
-    getBenchmarkStats()
-      .then((data) => setStats(normalizeBenchmarkStats(data)))
-      .catch(() => {});
-    getSystemStats()
-      .then((sys) => {
-        if (typeof sys.totalProducts === 'number') setActiveProductCount(sys.totalProducts);
-      })
-      .catch(() => {});
-    handleRunBenchmark();
-  }, []);
-
   const handleRunBenchmark = async () => {
     setLoading(true);
     setError(null);
@@ -189,6 +171,24 @@ export const AdminBenchmarkPage: React.FC = () => {
       setLoading(false);
     }
   };
+
+  // Run benchmark on initial mount and load categories + Ground Truth stats
+  useEffect(() => {
+    getCategoriesList()
+      .then((list) => {
+        if (Array.isArray(list) && list.length > 0) setCategories(list);
+      })
+      .catch(() => {});
+    getBenchmarkStats()
+      .then((data) => setStats(normalizeBenchmarkStats(data)))
+      .catch(() => {});
+    getSystemStats()
+      .then((sys) => {
+        if (typeof sys.totalProducts === 'number') setActiveProductCount(sys.totalProducts);
+      })
+      .catch(() => {});
+    handleRunBenchmark();
+  }, []);
 
   const copyMarkdownTable = () => {
     if (!result) return;

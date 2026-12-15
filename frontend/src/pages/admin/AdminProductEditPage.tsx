@@ -108,13 +108,22 @@ export const AdminProductEditPage: React.FC = () => {
   const [newOfferOriginalPrice, setNewOfferOriginalPrice] = useState('');
   const [newOfferInStock, setNewOfferInStock] = useState(true);
 
+  const categoryCodeRef = React.useRef(categoryCode);
+  useEffect(() => {
+    categoryCodeRef.current = categoryCode;
+  }, [categoryCode]);
+
   useEffect(() => {
     getCategoriesList()
       .then((list) => {
         if (list && list.length > 0) {
           setCategories(list);
           if (!isEdit) {
-            setSpecs(getInitialSpecsForCategory(categoryCode, list));
+            setSpecs((prev) =>
+              prev.some((s) => s.value.trim())
+                ? prev
+                : getInitialSpecsForCategory(categoryCodeRef.current, list)
+            );
           }
         }
       })

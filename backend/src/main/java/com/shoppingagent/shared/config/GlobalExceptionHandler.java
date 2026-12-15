@@ -118,7 +118,7 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(MaxUploadSizeExceededException.class)
     public ResponseEntity<Map<String, Object>> handleMaxUploadSize(MaxUploadSizeExceededException ex) {
-        return buildResponse(HttpStatus.PAYLOAD_TOO_LARGE, "Payload Too Large", "Kích thước tập tin vượt quá giới hạn cho phép", null);
+        return buildResponse(HttpStatus.CONTENT_TOO_LARGE, "Payload Too Large", "Kích thước tập tin vượt quá giới hạn cho phép", null);
     }
 
     @ExceptionHandler(DataIntegrityViolationException.class)

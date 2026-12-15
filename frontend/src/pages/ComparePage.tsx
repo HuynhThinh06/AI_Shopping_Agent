@@ -154,6 +154,18 @@ export const ComparePage: React.FC = () => {
   }, []);
 
   const [activeCategory, setActiveCategory] = useState<string>(initialCategory);
+  const urlCategoryParam = searchParams.get('category')?.toLowerCase().trim() || '';
+  const prevUrlCategoryRef = useRef(urlCategoryParam);
+
+  useEffect(() => {
+    if (urlCategoryParam !== prevUrlCategoryRef.current) {
+      prevUrlCategoryRef.current = urlCategoryParam;
+      if (urlCategoryParam && urlCategoryParam !== activeCategory) {
+        setActiveCategory(urlCategoryParam);
+      }
+    }
+  }, [urlCategoryParam, activeCategory]);
+
   const [items, setItems] = useState<CompareItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [showOnlyDifferences, setShowOnlyDifferences] = useState<boolean>(false);

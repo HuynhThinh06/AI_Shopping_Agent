@@ -42,10 +42,12 @@ export const SettingsPage: React.FC = () => {
   const [sessions, setSessions] = useState<UserSessionDTO[]>([]);
   const [isLoadingSessions, setIsLoadingSessions] = useState<boolean>(false);
   const [sessionMessage, setSessionMessage] = useState<string | null>(null);
+  const [sessionError, setSessionError] = useState<string | null>(null);
 
   const loadSessions = async () => {
     if (!currentUser?.email) return;
     setIsLoadingSessions(true);
+    setSessionError(null);
     try {
       const list = await authApi.getSessions();
       setSessions(list);
@@ -79,25 +81,29 @@ export const SettingsPage: React.FC = () => {
 
   const handleRevokeSession = async (sessionId: number) => {
     if (!window.confirm('Bạn có chắc chắn muốn đăng xuất khỏi phiên đăng nhập này?')) return;
+    setSessionError(null);
+    setSessionMessage(null);
     try {
       await authApi.revokeSession(sessionId);
       setSessions((prev) => prev.filter((s) => s.id !== sessionId));
       setSessionMessage(`Đã thu hồi phiên làm việc #${sessionId}`);
       setTimeout(() => setSessionMessage(null), 3500);
     } catch (err: any) {
-      alert(err?.response?.data?.message || 'Không thể thu hồi phiên đăng nhập');
+      setSessionError(err?.response?.data?.message || 'Không thể thu hồi phiên đăng nhập');
     }
   };
 
   const handleRevokeOtherSessions = async () => {
     if (!window.confirm('Bạn có chắc muốn đăng xuất khỏi tất cả các thiết bị khác ngoài thiết bị này?')) return;
+    setSessionError(null);
+    setSessionMessage(null);
     try {
       await authApi.revokeOtherSessions();
       await loadSessions();
       setSessionMessage('Đã đăng xuất thành công khỏi tất cả các thiết bị khác!');
       setTimeout(() => setSessionMessage(null), 3500);
     } catch (err: any) {
-      alert(err?.response?.data?.message || 'Không thể đăng xuất các thiết bị khác');
+      setSessionError(err?.response?.data?.message || 'Không thể đăng xuất các thiết bị khác');
     }
   };
 
@@ -484,6 +490,13 @@ export const SettingsPage: React.FC = () => {
           <div className="p-3 rounded-xl bg-emerald-50 border-2 border-emerald-400 text-emerald-800 text-xs font-bold flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
             <span>{sessionMessage}</span>
+          </div>
+        )}
+
+        {sessionError && (
+          <div className="p-3 rounded-xl bg-rose-50 border-2 border-rose-400 text-rose-800 text-xs font-bold flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+            <span>{sessionError}</span>
           </div>
         )}
 
