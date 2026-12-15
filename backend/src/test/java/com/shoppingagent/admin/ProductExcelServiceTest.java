@@ -417,4 +417,58 @@ class ProductExcelServiceTest {
         assertThat(result.getCreatedCount()).isEqualTo(1);
         assertThat(result.getUpdatedCount()).isEqualTo(0);
     }
+
+    @Test
+    @DisplayName("Từ chối giá chuỗi âm ('-5000000'), tồn kho âm và điểm đánh giá > 5 khi import Excel")
+    void shouldRejectNegativeStringPriceStockAndOutOfRangeRating() throws Exception {
+        Category laptopCat = Category.builder().code("laptop").name("Laptop").build();
+        when(categoryRepository.findByCode("laptop")).thenReturn(Optional.of(laptopCat));
+
+        byte[] excelData;
+        try (Workbook wb = new XSSFWorkbook(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            Sheet sheet = wb.createSheet("Import");
+            Row h = sheet.createRow(0);
+            h.createCell(1).setCellValue("SKU");
+            h.createCell(2).setCellValue("Tên");
+            h.createCell(3).setCellValue("Ngành");
+            h.createCell(6).setCellValue("Giá");
+            h.createCell(7).setCellValue("Tồn kho");
+            h.createCell(9).setCellValue("Rating");
+
+            Row r1 = sheet.createRow(1);
+            r1.createCell(1).setCellValue("NEG-PRICE");
+            r1.createCell(2).setCellValue("Negative Price Product");
+            r1.createCell(3).setCellValue("laptop");
+            r1.createCell(6).setCellValue("-5000000");
+
+            Row r2 = sheet.createRow(2);
+            r2.createCell(1).setCellValue("NEG-STOCK");
+            r2.createCell(2).setCellValue("Negative Stock Product");
+            r2.createCell(3).setCellValue("laptop");
+            r2.createCell(6).setCellValue("15000000");
+            r2.createCell(7).setCellValue("-5");
+
+            Row r3 = sheet.createRow(3);
+            r3.createCell(1).setCellValue("BAD-RATING");
+            r3.createCell(2).setCellValue("Bad Rating Product");
+            r3.createCell(3).setCellValue("laptop");
+            r3.createCell(6).setCellValue("15000000");
+            r3.createCell(9).setCellValue("6.0");
+
+            wb.write(out);
+            excelData = out.toByteArray();
+        }
+
+        MockMultipartFile file = new MockMultipartFile("file", "invalid_nums.xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", excelData);
+        ProductExcelImportResultDTO result = productExcelService.importProductsFromExcel(file);
+
+        assertThat(result.getTotalRows()).isEqualTo(3);
+        assertThat(result.getErrorCount()).isEqualTo(3);
+        assertThat(result.getSuccessCount()).isEqualTo(0);
+        assertThat(result.getErrors()).hasSize(3);
+        assertThat(result.getErrors().get(0)).contains("Giá bán không hợp lệ");
+        assertThat(result.getErrors().get(1)).contains("tồn kho không được âm");
+        assertThat(result.getErrors().get(2)).contains("0 đến 5");
+    }
 }

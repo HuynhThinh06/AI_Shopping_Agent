@@ -183,4 +183,21 @@ class ReviewFilterServiceTest {
         assertEquals(1, filtered.size());
         assertEquals("Hiệu năng mượt mà, thiết kế chắc chắn rất đáng mua.", filtered.get(0));
     }
+
+    @Test
+    @DisplayName("Chặn spam lặp ký tự dù có khoảng trắng/prefix nhưng giữ lại dấu ba chấm hợp lệ")
+    void shouldFilterCompactRepeatedCharSpamWhileKeepingNormalEllipsis() {
+        assertFalse(filterService.isValid("ok !!!!!!!!!!!!!!!!"));
+        assertFalse(filterService.isValid("B aaaaaaaaaaaaaaaa"));
+        assertTrue(filterService.isValid("Màn hình đẹp, pin dùng rất ổn... rất đáng mua trong tầm giá."));
+
+        List<String> filtered = filterService.filter(List.of(
+                createReview("ok !!!!!!!!!!!!!!!!"),
+                createReview("B aaaaaaaaaaaaaaaa"),
+                createReview("Màn hình đẹp, pin dùng rất ổn... rất đáng mua trong tầm giá.")
+        ));
+
+        assertEquals(1, filtered.size());
+        assertEquals("Màn hình đẹp, pin dùng rất ổn... rất đáng mua trong tầm giá.", filtered.get(0));
+    }
 }

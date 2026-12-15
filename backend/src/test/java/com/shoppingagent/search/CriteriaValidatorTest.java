@@ -502,4 +502,24 @@ class CriteriaValidatorTest {
                 .containsEntry("screen_size", "<=6.35")
                 .containsEntry("charging", ">=65");
     }
+
+    @Test
+    @DisplayName("Từ chứa chữ 'k' ('khoảng', 'MacBook') không chặn chuẩn hóa ngân sách triệu; hậu tố '50k' giữ nguyên đơn vị VNĐ")
+    void shouldNormalizeMillionUnitUnlessNumericKSuffixPresent() {
+        ExtractedCriteria approxCriteria = new ExtractedCriteria();
+        approxCriteria.setBudgetMax(15L);
+        validatorService.validateAndNormalize(approxCriteria, "Laptop khoảng 15 triệu");
+        assertThat(approxCriteria.getTargetBudget()).isEqualTo(15_000_000L);
+        assertThat(approxCriteria.getBudgetMax()).isEqualTo(17_250_000L);
+
+        ExtractedCriteria macCriteria = new ExtractedCriteria();
+        macCriteria.setBudgetMax(15L);
+        validatorService.validateAndNormalize(macCriteria, "MacBook 15");
+        assertThat(macCriteria.getBudgetMax()).isEqualTo(15_000_000L);
+
+        ExtractedCriteria explicitVndCriteria = new ExtractedCriteria();
+        explicitVndCriteria.setBudgetMax(50_000L);
+        validatorService.validateAndNormalize(explicitVndCriteria, "Tai nghe giá 50k");
+        assertThat(explicitVndCriteria.getBudgetMax()).isEqualTo(50_000L);
+    }
 }

@@ -630,4 +630,57 @@ class AuthServiceTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("2 ký tự");
     }
+
+    @Test
+    @DisplayName("LOW #19: 2 luồng đồng thời refresh cùng 1 refreshToken đều thành công nhờ grace window + lock, không kích hoạt revokeAllByUserId")
+    void shouldSerializeConcurrentRefreshRequestsWithoutFalseTheftRevocation() throws Exception {
+        User user = User.builder()
+                .id(77)
+                .username("concurrent_user")
+                .email("concurrent@example.com")
+                .role("user")
+                .isActive(true)
+                .build();
+
+        UserSession activeSession = UserSession.builder()
+                .id(777L)
+                .user(user)
+                .tokenHash("concurrent-token-hash")
+                .isRevoked(false)
+                .expiresAt(LocalDateTime.now().plusDays(5))
+                .build();
+
+        when(jwtTokenProvider.hashToken("concurrent-raw-token")).thenReturn("concurrent-token-hash");
+        when(userSessionRepository.findByTokenHashForUpdate("concurrent-token-hash"))
+                .thenReturn(Optional.of(activeSession));
+        when(jwtTokenProvider.generateToken(user)).thenReturn("concurrent-new-access");
+        when(jwtTokenProvider.generateRefreshToken()).thenReturn("concurrent-new-refresh");
+        when(jwtTokenProvider.hashToken("concurrent-new-refresh")).thenReturn("concurrent-new-refresh-hash");
+        when(jwtTokenProvider.getJwtExpirationMs()).thenReturn(900000L);
+
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        java.util.concurrent.CountDownLatch readyLatch = new java.util.concurrent.CountDownLatch(2);
+        java.util.concurrent.CountDownLatch startLatch = new java.util.concurrent.CountDownLatch(1);
+        try {
+            java.util.concurrent.Callable<AuthResponse> task = () -> {
+                readyLatch.countDown();
+                startLatch.await();
+                return authService.refreshToken("concurrent-raw-token", null);
+            };
+            java.util.concurrent.Future<AuthResponse> f1 = pool.submit(task);
+            java.util.concurrent.Future<AuthResponse> f2 = pool.submit(task);
+            readyLatch.await();
+            startLatch.countDown();
+
+            AuthResponse r1 = f1.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            AuthResponse r2 = f2.get(5, java.util.concurrent.TimeUnit.SECONDS);
+
+            assertThat(r1.getAccessToken()).isEqualTo("concurrent-new-access");
+            assertThat(r2.getAccessToken()).isEqualTo("concurrent-new-access");
+            verify(userSessionRepository, never()).revokeAllByUserId(anyInt());
+            verify(userSessionRepository, times(1)).findByTokenHashForUpdate("concurrent-token-hash");
+        } finally {
+            pool.shutdownNow();
+        }
+    }
 }

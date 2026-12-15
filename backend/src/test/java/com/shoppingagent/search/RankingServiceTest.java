@@ -366,6 +366,102 @@ class RankingServiceTest {
                 .isGreaterThan(rankingService.computeHardwareAndPersonaScore(flagshipChip, compactReq));
     }
 
+    @Test
+    @DisplayName("CRITICAL #3: Tên máy 'OPPO A18', 'Galaxy A16', 'Vivobook M1502' không nhận nhầm chip Apple flagship")
+    void shouldNotMisclassifyBudgetAndroidOrWindowsModelCodesAsAppleFlagshipChips() {
+        ExtractedCriteria phoneReq = new ExtractedCriteria();
+        phoneReq.setCategoryCode("phone");
+        phoneReq.setTarget("office");
+
+        Product oppoA18 = Product.builder()
+                .id(101L).name("OPPO A18").brand("OPPO").price(3_290_000L)
+                .avgRating(new BigDecimal("4.5")).reviewCount(10)
+                .specs(Map.of("os", "Android 13", "ram", 4, "storage", 128, "battery", 5000,
+                        "chipset", "MediaTek Helio G85", "screen_size", 6.56, "refresh_rate", 90))
+                .isActive(true).build();
+        Product galaxyA16 = Product.builder()
+                .id(102L).name("Samsung Galaxy A16").brand("Samsung").price(3_990_000L)
+                .avgRating(new BigDecimal("4.5")).reviewCount(10)
+                .specs(Map.of("os", "Android 14", "ram", 4, "storage", 128, "battery", 5000,
+                        "chipset", "MediaTek Helio G85", "screen_size", 6.56, "refresh_rate", 90))
+                .isActive(true).build();
+        Product baselineAndroid = Product.builder()
+                .id(103L).name("Xiaomi Redmi Budget").brand("Xiaomi").price(3_290_000L)
+                .avgRating(new BigDecimal("4.5")).reviewCount(10)
+                .specs(Map.of("os", "Android 13", "ram", 4, "storage", 128, "battery", 5000,
+                        "chipset", "MediaTek Helio G85", "screen_size", 6.56, "refresh_rate", 90))
+                .isActive(true).build();
+        Product realIphone16 = Product.builder()
+                .id(104L).name("iPhone 16").brand("Apple").price(21_990_000L)
+                .avgRating(new BigDecimal("4.5")).reviewCount(10)
+                .specs(Map.of("os", "iOS 18", "ram", 4, "storage", 128, "battery", 5000,
+                        "chipset", "Apple A18", "screen_size", 6.56, "refresh_rate", 90))
+                .isActive(true).build();
+
+        double oppoScore = rankingService.computeHardwareAndPersonaScore(oppoA18, phoneReq);
+        double galaxyScore = rankingService.computeHardwareAndPersonaScore(galaxyA16, phoneReq);
+        double baselineScore = rankingService.computeHardwareAndPersonaScore(baselineAndroid, phoneReq);
+        double iphoneScore = rankingService.computeHardwareAndPersonaScore(realIphone16, phoneReq);
+
+        assertThat(oppoScore).isEqualTo(baselineScore);
+        assertThat(galaxyScore).isEqualTo(baselineScore);
+        assertThat(iphoneScore).isGreaterThan(oppoScore);
+
+        ExtractedCriteria laptopReq = new ExtractedCriteria();
+        laptopReq.setCategoryCode("laptop");
+        laptopReq.setTarget("office");
+
+        Product vivobookM1502 = Product.builder()
+                .id(201L).name("Asus Vivobook 15 M1502").brand("Asus").price(12_000_000L)
+                .avgRating(new BigDecimal("4.5")).reviewCount(10)
+                .specs(Map.of("ram", 8, "storage", 512, "cpu", "Intel Core i3"))
+                .isActive(true).build();
+        Product baselineLaptop = Product.builder()
+                .id(202L).name("Asus Vivobook 15 X1502").brand("Asus").price(12_000_000L)
+                .avgRating(new BigDecimal("4.5")).reviewCount(10)
+                .specs(Map.of("ram", 8, "storage", 512, "cpu", "Intel Core i3"))
+                .isActive(true).build();
+        Product macbookM3 = Product.builder()
+                .id(203L).name("MacBook Air M3").brand("Apple").price(27_000_000L)
+                .avgRating(new BigDecimal("4.5")).reviewCount(10)
+                .specs(Map.of("ram", 8, "storage", 512, "cpu", "Apple M3"))
+                .isActive(true).build();
+
+        double m1502Score = rankingService.computeHardwareAndPersonaScore(vivobookM1502, laptopReq);
+        double x1502Score = rankingService.computeHardwareAndPersonaScore(baselineLaptop, laptopReq);
+        double mbM3Score = rankingService.computeHardwareAndPersonaScore(macbookM3, laptopReq);
+
+        assertThat(m1502Score).isEqualTo(x1502Score);
+        assertThat(mbM3Score).isGreaterThan(m1502Score);
+    }
+
+    @Test
+    @DisplayName("effectiveSpecScore phân biệt chất lượng phần cứng khi cả 2 đều đạt specMatchScore = 1.0")
+    void shouldExposeEffectiveSpecScoreWhilePreservingExplicitSpecMatchScore() {
+        Product strongLaptop = buildProduct(
+                301L, "Asus Zenbook Ultra", 22_000_000L, new BigDecimal("4.7"),
+                Map.of("ram", 16, "storage", 1024, "cpu", "Intel Core Ultra 7")
+        );
+        Product weakLaptop = buildProduct(
+                302L, "Laptop Cơ Bản", 22_000_000L, new BigDecimal("4.7"),
+                Map.of("ram", 16, "storage", 256, "cpu", "Intel Core i3")
+        );
+
+        ExtractedCriteria criteria = new ExtractedCriteria();
+        criteria.setCategoryCode("laptop");
+        criteria.setRequiredSpecs(Map.of("ram", ">=16"));
+
+        List<RankedProduct> ranked = rankingService.rank(List.of(weakLaptop, strongLaptop), criteria, WEIGHTS, 5);
+
+        assertThat(ranked).hasSize(2);
+        assertThat(ranked.get(0).getProductId()).isEqualTo(301L);
+        assertThat(ranked.get(0).getRankPosition()).isEqualTo(1);
+        assertThat(ranked.get(0).getSpecMatchScore()).isEqualTo(1.0);
+        assertThat(ranked.get(1).getSpecMatchScore()).isEqualTo(1.0);
+        assertThat(ranked.get(0).getEffectiveSpecScore())
+                .isGreaterThan(ranked.get(1).getEffectiveSpecScore());
+    }
+
     private Product buildProduct(Long id, String name, Long price, BigDecimal avgRating, Map<String, Object> specs) {
         return Product.builder()
                 .id(id)
