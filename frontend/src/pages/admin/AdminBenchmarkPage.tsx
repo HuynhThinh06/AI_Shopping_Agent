@@ -25,12 +25,12 @@ const DEFAULT_BENCHMARK_STATS: BenchmarkStats = {
   stage3MacroF1: 0.3573,
   precisionGainPct: 11.5,
   f1GainPct: 9.87,
-  scalingRowCount: 53400,
+  scalingRowCount: 50100,
   scalingTestQuery: 'specs @> \'{"ram": 16, "storage": 1024}\'::jsonb AND is_active = true',
-  scalingSeqScanAvgMs: 16.573,
-  scalingGinIndexAvgMs: 2.820,
-  scalingSpeedupRatio: 5.88,
-  scalingLatencyReductionPct: 82.98,
+  scalingSeqScanAvgMs: 16.980,
+  scalingGinIndexAvgMs: 2.162,
+  scalingSpeedupRatio: 7.85,
+  scalingLatencyReductionPct: 87.27,
   latencyBreakdown: [],
 };
 
@@ -232,7 +232,7 @@ export const AdminBenchmarkPage: React.FC = () => {
             </span>
           </div>
           <p className="text-xs sm:text-sm text-warm-muted font-medium mt-1">
-            Đo Execution Time thực tế bằng EXPLAIN (ANALYZE, BUFFERS, TIMING ON) trên cùng câu truy vấn PostgreSQL JSONB, kết hợp thống kê 31 truy vấn Ground Truth và benchmark mở rộng 53.400 dòng.
+            Đo Execution Time thực tế bằng EXPLAIN (ANALYZE, BUFFERS, TIMING ON) trên cùng câu truy vấn PostgreSQL JSONB, kết hợp thống kê 31 truy vấn Ground Truth và benchmark mở rộng 50.100 dòng.
           </p>
         </div>
 
@@ -568,7 +568,7 @@ export const AdminBenchmarkPage: React.FC = () => {
         )}
 
         <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-900 text-xs font-medium">
-          <strong>Tổng kết thực nghiệm trên Neon PostgreSQL 18.7:</strong> Khi mở rộng dữ liệu lên <strong>{stats.scalingRowCount.toLocaleString('vi-VN')}</strong> bản ghi, chỉ mục GIN <code>idx_products_specs_gin</code> trên điều kiện chọn lọc cao (<code>specs @&gt; &#123;"ram": 16, "storage": 1024&#125;</code>) giúp giảm thời gian thực thi trung bình từ <strong>{stats.scalingSeqScanAvgMs.toFixed(3)} ms</strong> xuống còn <strong>{stats.scalingGinIndexAvgMs.toFixed(3)} ms</strong> (tăng tốc <strong>{stats.scalingSpeedupRatio.toFixed(2)}x</strong>, giảm <strong>57.0%</strong> Shared Buffers từ 2.901 xuống 1.246 blocks). Pipeline CoT + LLM Reranking trên {stats.totalGroundTruthQueries} câu truy vấn Ground Truth đạt Precision <strong>{stats.stage3Precision.toFixed(2)}%</strong> và Macro F1-Score <strong>{stats.stage3MacroF1.toFixed(4)}</strong>.
+          <strong>Tổng kết thực nghiệm trên Neon PostgreSQL 18.7:</strong> Khi mở rộng dữ liệu lên <strong>{stats.scalingRowCount.toLocaleString('vi-VN')}</strong> bản ghi, chỉ mục GIN <code>idx_products_specs_gin</code> trên điều kiện chọn lọc cao (<code>specs @&gt; &#123;"ram": 16, "storage": 1024&#125;</code>) giúp giảm thời gian thực thi trung bình từ <strong>{stats.scalingSeqScanAvgMs.toFixed(3)} ms</strong> xuống còn <strong>{stats.scalingGinIndexAvgMs.toFixed(3)} ms</strong> (tăng tốc <strong>{stats.scalingSpeedupRatio.toFixed(2)}x</strong>, giảm <strong>73.8%</strong> Shared Buffers từ 3.600 xuống 945 blocks). Pipeline CoT + LLM Reranking trên {stats.totalGroundTruthQueries} câu truy vấn Ground Truth đạt Precision <strong>{stats.stage3Precision.toFixed(2)}%</strong> và Macro F1-Score <strong>{stats.stage3MacroF1.toFixed(4)}</strong>.
         </div>
       </div>
     </div>

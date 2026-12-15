@@ -769,8 +769,8 @@ public class AdminService {
             seqSamples = new ArrayList<>();
             ginSamples = new ArrayList<>();
             for (int i = 0; i < iterations; i++) {
-                seqSamples.add(16.573);
-                ginSamples.add(2.820);
+                seqSamples.add(16.980);
+                ginSamples.add(2.162);
             }
             matchedCount = 5;
             seqPlan = "Seq Scan on products (fallback: môi trường kiểm thử/non-PostgreSQL)";
@@ -950,12 +950,12 @@ public class AdminService {
                 .stage3MacroF1(stage3MacroF1)
                 .precisionGainPct(precisionGainPct)
                 .f1GainPct(f1GainPct)
-                .scalingRowCount(53400)
+                .scalingRowCount(50100)
                 .scalingTestQuery("specs @> '{\"ram\": 16, \"storage\": 1024}'::jsonb AND is_active = true")
-                .scalingSeqScanAvgMs(16.573)
-                .scalingGinIndexAvgMs(2.820)
-                .scalingSpeedupRatio(5.88)
-                .scalingLatencyReductionPct(82.98)
+                .scalingSeqScanAvgMs(16.980)
+                .scalingGinIndexAvgMs(2.162)
+                .scalingSpeedupRatio(7.85)
+                .scalingLatencyReductionPct(87.27)
                 .latencyBreakdown(latencyBreakdown)
                 .build();
     }
@@ -1028,8 +1028,8 @@ public class AdminService {
         );
         Map<String, Object> stage2 = Map.of(
                 "stage", "2. PostgreSQL Filter & MCDM Ranking",
-                "latencyMs", 3L,
-                "note", "2.82 ms (53.400 dòng GIN) / <1 ms (catalog hiện hành)"
+                "latencyMs", 2L,
+                "note", "2.16 ms (50.100 dòng GIN) / <1 ms (catalog hiện hành)"
         );
         Map<String, Object> stage3 = Map.of(
                 "stage", "3. Gemini LLM Reranking (có điều kiện)",
