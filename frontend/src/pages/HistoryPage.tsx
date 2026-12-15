@@ -4,11 +4,13 @@ import { getSearchHistory, clearSearchHistory, getAuthUser, type SearchHistoryIt
 import { apiClient } from '../api/client';
 import { formatCategoryLabel, formatTargetLabel } from '../utils/specFormatter';
 import { formatVnDateTime } from '../utils/dateFormat';
-import { History, Trash2, Search, ArrowRight, Sparkles, Clock } from 'lucide-react';
+import { History, Trash2, Search, ArrowRight, Sparkles, Clock, AlertCircle } from 'lucide-react';
 
 export const HistoryPage: React.FC = () => {
   const navigate = useNavigate();
   const [history, setHistory] = useState<SearchHistoryItem[]>(() => getSearchHistory());
+  const [clearError, setClearError] = useState<string | null>(null);
+  const [clearing, setClearing] = useState(false);
 
   useEffect(() => {
     const handleUpdate = () => setHistory(getSearchHistory());
@@ -19,7 +21,7 @@ export const HistoryPage: React.FC = () => {
     if (user?.email) {
       apiClient.get<any[]>('/search/history')
         .then((res) => {
-          if (Array.isArray(res.data) && res.data.length > 0) {
+          if (Array.isArray(res.data)) {
             const backendItems: SearchHistoryItem[] = res.data.map((d) => ({
               id: d.id,
               queryText: d.queryText,
@@ -28,6 +30,9 @@ export const HistoryPage: React.FC = () => {
               budgetMax: d.budgetMax,
               timestamp: d.timestamp || new Date().toISOString(),
             }));
+            if (backendItems.length === 0) {
+              clearSearchHistory(user.email);
+            }
             setHistory(backendItems);
           }
         })
@@ -40,9 +45,22 @@ export const HistoryPage: React.FC = () => {
     };
   }, []);
 
-  const handleClear = () => {
-    clearSearchHistory();
-    setHistory([]);
+  const handleClear = async () => {
+    setClearError(null);
+    setClearing(true);
+    try {
+      const user = getAuthUser();
+      if (user?.email) {
+        await apiClient.delete('/search/history');
+      }
+      clearSearchHistory();
+      setHistory([]);
+    } catch (err: any) {
+      console.error('Failed to clear search history:', err);
+      setClearError(err?.response?.data?.message || 'Không thể xóa lịch sử trên máy chủ. Vui lòng thử lại.');
+    } finally {
+      setClearing(false);
+    }
   };
 
   const handleSearchAgain = (query: string) => {
@@ -79,14 +97,22 @@ export const HistoryPage: React.FC = () => {
         {history.length > 0 && (
           <button
             type="button"
+            disabled={clearing}
             onClick={handleClear}
-            className="px-3.5 py-2 rounded-xl bg-warm-bg hover:bg-rose-100 text-rose-700 font-black text-xs border border-warm-text shadow-brutal-xs flex items-center gap-1.5 cursor-pointer shrink-0"
+            className="px-3.5 py-2 rounded-xl bg-warm-bg hover:bg-rose-100 text-rose-700 font-black text-xs border border-warm-text shadow-brutal-xs flex items-center gap-1.5 cursor-pointer shrink-0 disabled:opacity-50"
           >
             <Trash2 className="w-3.5 h-3.5" />
-            <span>Xóa lịch sử</span>
+            <span>{clearing ? 'Đang xóa...' : 'Xóa lịch sử'}</span>
           </button>
         )}
       </div>
+
+      {clearError && (
+        <div className="p-3 rounded-xl bg-rose-50 border-2 border-rose-500 text-rose-800 text-xs font-bold flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+          <span>{clearError}</span>
+        </div>
+      )}
 
       {/* History Items */}
       {history.length === 0 ? (

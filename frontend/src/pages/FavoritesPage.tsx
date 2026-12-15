@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { apiClient } from '../api/client';
 import type { ProductDetailDTO } from '../types/product';
@@ -17,16 +17,17 @@ import {
   formatSpecValue,
   formatRatingDisplay,
 } from '../utils/specFormatter';
-import { Heart, Trash2, Scale, Star, Sparkles, ShoppingBag, LogIn } from 'lucide-react';
+import { Heart, Trash2, Scale, Star, Sparkles, ShoppingBag, LogIn, AlertTriangle, RefreshCw } from 'lucide-react';
 
 export const FavoritesPage: React.FC = () => {
   const navigate = useNavigate();
   const [user, setUser] = useState<AuthUser | null>(() => getAuthUser());
   const [products, setProducts] = useState<ProductDetailDTO[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [compares, setCompares] = useState<number[]>(() => getCompareIds());
 
-  const loadFavorites = async (skipBackendSync = false) => {
+  const loadFavorites = useCallback(async (skipBackendSync = false) => {
     let ids = getFavoriteIds();
 
     if (!skipBackendSync) {
@@ -38,24 +39,45 @@ export const FavoritesPage: React.FC = () => {
 
     if (!ids || ids.length === 0) {
       setProducts([]);
+      setLoadError(null);
       setLoading(false);
       return;
     }
 
     setLoading(true);
+    setLoadError(null);
     try {
-      // Gom tất cả ID vào 1 request duy nhất (1 câu SQL SELECT IN)
-      const res = await apiClient.get<ProductDetailDTO[]>('/products/by-ids', {
-        params: { ids: ids.join(',') },
+      // Chia batch <= 20 ID mỗi request để tuân thủ giới hạn MAX_BATCH_IDS = 20 ở Backend
+      const BATCH_SIZE = 20;
+      const chunks: number[][] = [];
+      for (let i = 0; i < ids.length; i += BATCH_SIZE) {
+        chunks.push(ids.slice(i, i + BATCH_SIZE));
+      }
+      const responses = await Promise.all(
+        chunks.map((chunk) =>
+          apiClient.get<ProductDetailDTO[]>('/products/by-ids', {
+            params: { ids: chunk.join(',') },
+          })
+        )
+      );
+      const merged: ProductDetailDTO[] = [];
+      const seen = new Set<number>();
+      responses.forEach((res) => {
+        (res.data || []).forEach((item) => {
+          if (item?.id != null && !seen.has(item.id)) {
+            seen.add(item.id);
+            merged.push(item);
+          }
+        });
       });
-      const list = res.data || [];
-      setProducts(list);
+      setProducts(merged);
     } catch (err) {
       console.error('Failed to load favorites:', err);
+      setLoadError('Không thể tải danh sách sản phẩm yêu thích lúc này. Vui lòng thử lại.');
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     if (!user) {
@@ -65,11 +87,11 @@ export const FavoritesPage: React.FC = () => {
 
     const handleAuth = () => {
       setUser(getAuthUser());
-      loadFavorites(false);
+      void loadFavorites(false);
     };
     const handleFav = () => {
       // Storage already updated locally, skip backend re-sync to prevent event loop
-      loadFavorites(true);
+      void loadFavorites(true);
     };
     const handleComp = () => setCompares(getCompareIds());
 
@@ -77,14 +99,17 @@ export const FavoritesPage: React.FC = () => {
     window.addEventListener('favorites-updated', handleFav);
     window.addEventListener('compare-updated', handleComp);
 
-    loadFavorites(false);
+    const timer = window.setTimeout(() => {
+      void loadFavorites(false);
+    }, 0);
 
     return () => {
+      window.clearTimeout(timer);
       window.removeEventListener('auth-updated', handleAuth);
       window.removeEventListener('favorites-updated', handleFav);
       window.removeEventListener('compare-updated', handleComp);
     };
-  }, [user?.email]);
+  }, [user, navigate, loadFavorites]);
 
   if (!user) {
     return (
@@ -180,6 +205,26 @@ export const FavoritesPage: React.FC = () => {
               </div>
             </div>
           ))}
+        </div>
+      ) : loadError && products.length === 0 ? (
+        <div className="bg-warm-surface border-2 border-warm-border rounded-2xl p-8 sm:p-12 shadow-brutal text-center space-y-4">
+          <div className="w-16 h-16 rounded-2xl bg-rose-100 border-2 border-warm-border mx-auto flex items-center justify-center shadow-brutal-xs">
+            <AlertTriangle className="w-8 h-8 text-rose-600" />
+          </div>
+          <div className="max-w-md mx-auto">
+            <h2 className="text-lg font-black text-warm-text">Không thể tải sản phẩm yêu thích</h2>
+            <p className="text-xs text-warm-muted mt-1 leading-relaxed">{loadError}</p>
+          </div>
+          <div className="pt-2">
+            <button
+              type="button"
+              onClick={() => loadFavorites(false)}
+              className="brutal-btn px-5 py-2.5 text-xs font-black shadow-brutal-xs inline-flex items-center gap-2 cursor-pointer"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>Thử lại ngay</span>
+            </button>
+          </div>
         </div>
       ) : products.length === 0 ? (
         <div className="bg-warm-surface border-2 border-warm-border rounded-2xl p-8 sm:p-12 shadow-brutal text-center space-y-4">

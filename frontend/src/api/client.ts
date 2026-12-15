@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { getAuthToken, getAuthUser, saveAuthToken, saveAuthUser, logoutUser } from '../utils/storage';
+import { getAuthToken, getAuthUser, saveAuthToken, saveAuthUser, removeAuthToken, logoutUser } from '../utils/storage';
 
 // ── Axios Client for React app ─────────────────────────────────────────────
 export const apiClient = axios.create({
@@ -74,12 +74,15 @@ const processQueue = (error: unknown, token: string | null = null) => {
   failedQueue = [];
 };
 
-async function executeRefreshRequest(): Promise<string> {
-  // Nếu tab khác vừa làm mới access token và phát qua BroadcastChannel/RAM, sử dụng ngay nếu còn hạn
+async function executeRefreshRequest(forceRefresh = false, rejectedToken?: string | null): Promise<string> {
+  // Nếu tab khác vừa làm mới access token và phát qua BroadcastChannel/RAM, sử dụng ngay nếu không trùng token vừa bị từ chối 401
   const existingValidToken = getAuthToken();
-  if (existingValidToken) {
+  if (existingValidToken && (!forceRefresh || (rejectedToken != null && existingValidToken !== rejectedToken))) {
     lastBootstrapExpired = false;
     return existingValidToken;
+  }
+  if (forceRefresh) {
+    removeAuthToken();
   }
 
   const refreshResponse = await axios.post<{
@@ -121,16 +124,18 @@ async function executeRefreshRequest(): Promise<string> {
   return newAccessToken;
 }
 
-async function performSilentRefresh(): Promise<string> {
+async function performSilentRefresh(forceRefresh = false, rejectedToken?: string | null): Promise<string> {
   if (refreshPromise) {
     return refreshPromise;
   }
 
   const run = async () => {
     if (typeof navigator !== 'undefined' && navigator.locks?.request) {
-      return navigator.locks.request('shopping_agent_auth_refresh', async () => executeRefreshRequest());
+      return navigator.locks.request('shopping_agent_auth_refresh', async () =>
+        executeRefreshRequest(forceRefresh, rejectedToken)
+      );
     }
-    return executeRefreshRequest();
+    return executeRefreshRequest(forceRefresh, rejectedToken);
   };
 
   refreshPromise = run().finally(() => {
@@ -196,7 +201,12 @@ apiClient.interceptors.response.use(
       isRefreshing = true;
 
       try {
-        const newAccessToken = await performSilentRefresh();
+        const authHeader = originalRequest.headers?.Authorization;
+        const rejectedToken =
+          typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+            ? authHeader.slice(7).trim()
+            : null;
+        const newAccessToken = await performSilentRefresh(true, rejectedToken);
         processQueue(null, newAccessToken);
         originalRequest.headers.Authorization = `Bearer ${newAccessToken}`;
         return apiClient(originalRequest);

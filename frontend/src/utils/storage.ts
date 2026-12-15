@@ -56,12 +56,12 @@ if (typeof window !== 'undefined') {
   }
 }
 
-export type CompareCategory = 'laptop' | 'phone';
+export type CompareCategory = string;
 
-export interface CompareBuckets {
+export type CompareBuckets = Record<string, number[]> & {
   laptop: number[];
   phone: number[];
-}
+};
 
 export interface CompareNotification {
   type: 'success' | 'warning' | 'info';
@@ -134,8 +134,8 @@ export function isFavoriteId(id: number, explicitEmail?: string): boolean {
 }
 
 /**
- * Đồng bộ danh sách yêu thích từ Database Backend xuống client state của User
- * Áp dụng nguyên lý Hợp nhất (Merge Union) và bảo toàn dữ liệu: Tuyệt đối không xóa local khi API lỗi hoặc remote rỗng.
+ * Đồng bộ danh sách yêu thích từ Database Backend xuống client state của User.
+ * Lấy Database Backend làm Source of Truth (chỉ giữ local khi API lỗi/offline).
  */
 export async function syncFavoritesFromBackend(explicitEmail?: string): Promise<number[]> {
   const user = getAuthUser();
@@ -153,25 +153,17 @@ export async function syncFavoritesFromBackend(explicitEmail?: string): Promise<
       return currentLocal;
     }
 
-    // 2. Nếu remote rỗng nhưng local có dữ liệu -> Đồng bộ ngược từ local lên backend
-    if (remoteIds.length === 0 && currentLocal.length > 0) {
-      currentLocal.forEach((id) => {
-        toggleUserFavorite(id).catch(() => {});
-      });
-      return currentLocal;
-    }
-
-    // 3. Hợp nhất hai chiều (Merge Union)
-    const merged = Array.from(new Set([...currentLocal, ...remoteIds]));
+    // 2. Lấy DB Backend làm Source of Truth (tránh hồi sinh mục đã xóa trên thiết bị khác)
+    const authoritativeIds = Array.from(new Set(remoteIds));
     const isDifferent =
-      merged.length !== currentLocal.length ||
-      merged.some((id, idx) => id !== currentLocal[idx]);
+      authoritativeIds.length !== currentLocal.length ||
+      authoritativeIds.some((id, idx) => id !== currentLocal[idx]);
 
     if (isDifferent) {
-      localStorage.setItem(key, JSON.stringify(merged));
+      localStorage.setItem(key, JSON.stringify(authoritativeIds));
       window.dispatchEvent(new Event('favorites-updated'));
     }
-    return merged;
+    return authoritativeIds;
   } catch (err) {
     console.warn('[Favorites Sync] Failed to sync from backend:', err);
     return currentLocal;
@@ -179,6 +171,18 @@ export async function syncFavoritesFromBackend(explicitEmail?: string): Promise<
 }
 
 // --- Compare Categories & Buckets ---
+const normalizeCompareBucketKey = (category?: string | null): string => {
+  const code = (category || 'laptop').toLowerCase().trim();
+  if (!code) return 'laptop';
+  if (code.includes('phone') || code.includes('smartphone') || code.includes('dien thoai') || code.includes('điện thoại')) {
+    return 'phone';
+  }
+  if (code.includes('laptop') || code.includes('macbook') || code.includes('may tinh') || code.includes('máy tính')) {
+    return 'laptop';
+  }
+  return code;
+};
+
 export function getCompareBuckets(explicitEmail?: string): CompareBuckets {
   const user = getAuthUser();
   const email = explicitEmail || user?.email;
@@ -189,10 +193,15 @@ export function getCompareBuckets(explicitEmail?: string): CompareBuckets {
     const raw = localStorage.getItem(key);
     if (raw) {
       const parsed = JSON.parse(raw);
-      return {
-        laptop: Array.isArray(parsed?.laptop) ? parsed.laptop : [],
-        phone: Array.isArray(parsed?.phone) ? parsed.phone : [],
-      };
+      const buckets: CompareBuckets = { laptop: [], phone: [] };
+      if (parsed && typeof parsed === 'object') {
+        Object.entries(parsed).forEach(([k, val]) => {
+          if (Array.isArray(val)) {
+            buckets[k.toLowerCase()] = val.filter((x): x is number => typeof x === 'number');
+          }
+        });
+      }
+      return buckets;
     }
 
     // Tự động di chuyển dữ liệu cũ từ key phẳng (Migration)
@@ -202,12 +211,9 @@ export function getCompareBuckets(explicitEmail?: string): CompareBuckets {
       const oldParsed = JSON.parse(oldRaw);
       if (Array.isArray(oldParsed) && oldParsed.length > 0) {
         const catKey = getScopedKey('shopping_agent_compare_category', email);
-        const savedCat = (localStorage.getItem(catKey) || 'laptop').toLowerCase();
-        const targetCat: CompareCategory = savedCat.includes('phone') ? 'phone' : 'laptop';
-        const migrated: CompareBuckets = {
-          laptop: targetCat === 'laptop' ? oldParsed.slice(-3) : [],
-          phone: targetCat === 'phone' ? oldParsed.slice(-3) : [],
-        };
+        const savedCat = normalizeCompareBucketKey(localStorage.getItem(catKey) || 'laptop');
+        const migrated: CompareBuckets = { laptop: [], phone: [] };
+        migrated[savedCat] = oldParsed.slice(-3);
         localStorage.setItem(key, JSON.stringify(migrated));
         return migrated;
       }
@@ -225,33 +231,44 @@ export function saveCompareBuckets(buckets: CompareBuckets, explicitEmail?: stri
   if (!email) return;
 
   try {
+    const normalized: CompareBuckets = { laptop: [], phone: [] };
+    Object.entries(buckets).forEach(([k, val]) => {
+      if (Array.isArray(val)) {
+        normalized[k] = val;
+      }
+    });
     const key = getScopedKey(COMPARE_BUCKETS_KEY, email);
-    localStorage.setItem(key, JSON.stringify(buckets));
+    localStorage.setItem(key, JSON.stringify(normalized));
     // Đồng bộ key phẳng để tương thích ngược
     const oldKey = getScopedKey(COMPARE_KEY, email);
-    localStorage.setItem(oldKey, JSON.stringify([...buckets.laptop, ...buckets.phone]));
+    const flatIds = Array.from(new Set(Object.values(normalized).flat()));
+    localStorage.setItem(oldKey, JSON.stringify(flatIds));
   } catch (err) {
     console.error('[Compare Storage] Error saving buckets:', err);
   }
 }
 
 export function getCompareIdsByCategory(category: string, explicitEmail?: string): number[] {
-  const normCat: CompareCategory = category.toLowerCase().includes('phone') ? 'phone' : 'laptop';
+  const normCat = normalizeCompareBucketKey(category);
   const buckets = getCompareBuckets(explicitEmail);
   return buckets[normCat] || [];
 }
 
 export function getCompareIds(explicitEmail?: string): number[] {
   const buckets = getCompareBuckets(explicitEmail);
-  return [...buckets.laptop, ...buckets.phone];
+  return Array.from(new Set(Object.values(buckets).flat()));
 }
 
 export function setCompareCategoryIds(category: string, ids: number[], explicitEmail?: string): void {
-  const normCat: CompareCategory = category.toLowerCase().includes('phone') ? 'phone' : 'laptop';
+  const normCat = normalizeCompareBucketKey(category);
   const buckets = getCompareBuckets(explicitEmail);
   buckets[normCat] = ids.slice(0, 3);
-  saveCompareBuckets(buckets, explicitEmail);
+  saveCompareBuckets(buckets, emailFromOpt(explicitEmail));
   window.dispatchEvent(new Event('compare-updated'));
+}
+
+function emailFromOpt(explicitEmail?: string): string | undefined {
+  return explicitEmail;
 }
 
 export function detectProductCategory(
@@ -259,14 +276,8 @@ export function detectProductCategory(
   productName?: string,
   specs?: Record<string, any>
 ): CompareCategory {
-  if (categoryCode) {
-    const code = categoryCode.toLowerCase().trim();
-    if (code.includes('phone') || code.includes('smartphone') || code.includes('dien thoai') || code.includes('diện thoại')) {
-      return 'phone';
-    }
-    if (code.includes('laptop') || code.includes('macbook') || code.includes('may tinh')) {
-      return 'laptop';
-    }
+  if (categoryCode && categoryCode.trim()) {
+    return normalizeCompareBucketKey(categoryCode);
   }
 
   const name = (productName || '').toLowerCase();
@@ -330,6 +341,12 @@ export function getCompareCategory(explicitEmail?: string): string | null {
   }
 }
 
+const formatCompareCatLabel = (cat: string): string => {
+  if (cat === 'phone') return 'Điện thoại';
+  if (cat === 'laptop') return 'Laptop';
+  return cat.toUpperCase();
+};
+
 export function toggleCompareId(
   id: number,
   categoryCode?: string,
@@ -353,17 +370,17 @@ export function toggleCompareId(
   let normCat: CompareCategory;
   if (categoryCode || productName || specs) {
     normCat = detectProductCategory(categoryCode, productName, specs);
-  } else if (buckets.phone.includes(id)) {
-    normCat = 'phone';
-  } else if (buckets.laptop.includes(id)) {
-    normCat = 'laptop';
   } else {
-    const savedCat = getCompareCategory(email);
-    normCat = savedCat && savedCat.includes('phone') ? 'phone' : 'laptop';
+    const foundBucket = Object.keys(buckets).find((k) => buckets[k]?.includes(id));
+    if (foundBucket) {
+      normCat = foundBucket;
+    } else {
+      normCat = normalizeCompareBucketKey(getCompareCategory(email) || 'laptop');
+    }
   }
 
-  const catLabel = normCat === 'phone' ? 'Điện thoại' : 'Laptop';
-  const currentList = buckets[normCat];
+  const catLabel = formatCompareCatLabel(normCat);
+  const currentList = buckets[normCat] || [];
   const exists = currentList.includes(id);
 
   if (exists) {
@@ -403,10 +420,10 @@ export function isInCompare(id: number, explicitEmail?: string): boolean {
   const email = explicitEmail || user?.email;
   if (!email) return false;
   const buckets = getCompareBuckets(email);
-  return buckets.laptop.includes(id) || buckets.phone.includes(id);
+  return Object.values(buckets).some((list) => Array.isArray(list) && list.includes(id));
 }
 
-export function clearCompare(category?: 'laptop' | 'phone' | 'all', explicitEmail?: string): void {
+export function clearCompare(category?: string, explicitEmail?: string): void {
   const user = getAuthUser();
   const email = explicitEmail || user?.email;
   if (!email) return;
@@ -424,10 +441,11 @@ export function clearCompare(category?: 'laptop' | 'phone' | 'all', explicitEmai
         message: 'Đã xóa toàn bộ sản phẩm khỏi danh sách so sánh.',
       });
     } else {
+      const normCat = normalizeCompareBucketKey(category);
       const buckets = getCompareBuckets(email);
-      buckets[category] = [];
+      buckets[normCat] = [];
       saveCompareBuckets(buckets, email);
-      const catLabel = category === 'phone' ? 'Điện thoại' : 'Laptop';
+      const catLabel = formatCompareCatLabel(normCat);
       dispatchCompareNotify({
         type: 'info',
         message: `Đã xóa danh sách so sánh ${catLabel}.`,

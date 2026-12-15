@@ -36,6 +36,7 @@ import {
   Lightbulb,
   Laptop,
   Smartphone,
+  Layers,
   Check,
   LogIn,
 } from 'lucide-react';
@@ -143,11 +144,13 @@ export const ComparePage: React.FC = () => {
 
   // Tự động phát hiện tab ban đầu từ URL hoặc dựa trên khoang có sản phẩm
   const initialCategory = useMemo(() => {
-    const paramCat = searchParams.get('category')?.toLowerCase();
-    if (paramCat === 'phone' || paramCat === 'laptop') return paramCat;
+    const paramCat = searchParams.get('category')?.toLowerCase().trim();
+    if (paramCat) return paramCat;
     const b = getCompareBuckets();
-    if (b.laptop.length === 0 && b.phone.length > 0) return 'phone';
-    return 'laptop';
+    if (b.laptop.length > 0) return 'laptop';
+    if (b.phone.length > 0) return 'phone';
+    const otherBucket = Object.keys(b).find((k) => Array.isArray(b[k]) && b[k].length > 0);
+    return otherBucket || 'laptop';
   }, []);
 
   const [activeCategory, setActiveCategory] = useState<string>(initialCategory);
@@ -180,8 +183,8 @@ export const ComparePage: React.FC = () => {
     if (idsParam) {
       ids = idsParam.split(',').map((x) => parseInt(x.trim(), 10)).filter(Boolean);
     } else {
-      // Tải tất cả các ID từ cả 2 khoang để tự động phân loại đúng danh mục (Self-Healing)
-      ids = Array.from(new Set([...currentBuckets.laptop, ...currentBuckets.phone]));
+      // Tải tất cả các ID từ tất cả khoang để tự động phân loại đúng danh mục (Self-Healing)
+      ids = Array.from(new Set(Object.values(currentBuckets).flat()));
     }
 
     if (ids.length === 0) {
@@ -204,16 +207,20 @@ export const ComparePage: React.FC = () => {
         const correctBuckets: CompareBuckets = { laptop: [], phone: [] };
         prodList.forEach((p) => {
           const trueCat = detectProductCategory(p.categoryCode, p.name, p.specs);
+          if (!Array.isArray(correctBuckets[trueCat])) {
+            correctBuckets[trueCat] = [];
+          }
           if (correctBuckets[trueCat].length < 3 && !correctBuckets[trueCat].includes(p.id)) {
             correctBuckets[trueCat].push(p.id);
           }
         });
 
-        const isMismatched =
-          currentBuckets.laptop.length !== correctBuckets.laptop.length ||
-          currentBuckets.phone.length !== correctBuckets.phone.length ||
-          currentBuckets.laptop.some((id) => !correctBuckets.laptop.includes(id)) ||
-          currentBuckets.phone.some((id) => !correctBuckets.phone.includes(id));
+        const allKeys = Array.from(new Set([...Object.keys(currentBuckets), ...Object.keys(correctBuckets)]));
+        const isMismatched = allKeys.some((k) => {
+          const cur = currentBuckets[k] || [];
+          const cor = correctBuckets[k] || [];
+          return cur.length !== cor.length || cur.some((id) => !cor.includes(id));
+        });
 
         if (isMismatched) {
           saveCompareBuckets(correctBuckets);
@@ -438,6 +445,20 @@ export const ComparePage: React.FC = () => {
     if (activeItems.length === 0) return 0;
     return Math.max(...activeItems.map((x) => x.product.avgRating || 0));
   }, [activeItems]);
+
+  const dynamicBucketKeys = useMemo(() => {
+    const keys = new Set<string>(['laptop', 'phone']);
+    Object.entries(buckets).forEach(([k, val]) => {
+      if (Array.isArray(val) && val.length > 0) keys.add(k);
+    });
+    if (activeCategory) keys.add(activeCategory);
+    return Array.from(keys);
+  }, [buckets, activeCategory]);
+
+  const totalComparedAcrossBuckets = useMemo(
+    () => Object.values(buckets).reduce((sum, list) => sum + (Array.isArray(list) ? list.length : 0), 0),
+    [buckets]
+  );
 
   // Current intent options based on category
   const currentIntentOptions = activeCategory === 'phone' ? PHONE_INTENTS : LAPTOP_INTENTS;
@@ -745,6 +766,18 @@ export const ComparePage: React.FC = () => {
     );
   }
 
+  const getCategoryDisplayName = (cat: string) => {
+    if (cat === 'phone') return 'Điện thoại';
+    if (cat === 'laptop') return 'Laptop';
+    return cat.toUpperCase();
+  };
+
+  const renderCategoryIcon = (cat: string, className = 'w-4 h-4') => {
+    if (cat === 'phone') return <Smartphone className={className} />;
+    if (cat === 'laptop') return <Laptop className={className} />;
+    return <Layers className={className} />;
+  };
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -755,7 +788,7 @@ export const ComparePage: React.FC = () => {
               So sánh đa chiều theo ngành hàng
             </span>
             <span className="text-xs text-warm-muted font-bold font-mono">
-              {activeItems.length} / 3 sản phẩm ({activeCategory === 'phone' ? 'Điện thoại' : 'Laptop'})
+              {activeItems.length} / 3 sản phẩm ({getCategoryDisplayName(activeCategory)})
             </span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-black text-warm-text tracking-tight mt-1 flex items-center gap-2">
@@ -789,83 +822,62 @@ export const ComparePage: React.FC = () => {
               type="button"
               onClick={handleClearCategory}
               className="px-3.5 py-2 rounded-xl bg-warm-bg hover:bg-rose-100 text-rose-700 font-black text-xs border border-warm-text shadow-brutal-xs flex items-center gap-1.5 cursor-pointer"
-              title={`Xóa danh sách so sánh ${activeCategory === 'phone' ? 'Điện thoại' : 'Laptop'}`}
+              title={`Xóa danh sách so sánh ${getCategoryDisplayName(activeCategory)}`}
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span>Xóa {activeCategory === 'phone' ? 'Điện thoại' : 'Laptop'}</span>
+              <span>Xóa {getCategoryDisplayName(activeCategory)}</span>
             </button>
           )}
 
-          {(buckets.laptop.length > 0 || buckets.phone.length > 0) && (
+          {totalComparedAcrossBuckets > 0 && (
             <button
               type="button"
               onClick={handleClearAll}
               className="px-3 py-2 rounded-xl bg-warm-bg hover:bg-stone-200 text-stone-600 font-bold text-xs border border-warm-text/30 flex items-center gap-1 cursor-pointer"
-              title="Xóa toàn bộ cả 2 ngành hàng"
+              title="Xóa toàn bộ tất cả ngành hàng"
             >
-              <span>Xóa tất cả (cả 2)</span>
+              <span>Xóa tất cả ({totalComparedAcrossBuckets})</span>
             </button>
           )}
         </div>
       </div>
 
       {/* Category Buckets Tab Switcher */}
-      <div className="flex border-b-2 border-warm-text gap-3 pt-1">
-        <button
-          type="button"
-          onClick={() => {
-            setActiveCategory('laptop');
-            setSearchParams((prev) => {
-              const p = new URLSearchParams(prev);
-              p.set('category', 'laptop');
-              p.delete('ids');
-              return p;
-            });
-          }}
-          className={`px-5 py-3 font-black text-xs sm:text-sm border-2 border-b-0 border-warm-text rounded-t-xl flex items-center gap-2 cursor-pointer transition-all ${
-            activeCategory === 'laptop'
-              ? 'bg-amber-400 text-stone-950 shadow-brutal-xs -translate-y-1'
-              : 'bg-warm-surface text-warm-muted hover:text-warm-text hover:bg-warm-secondary'
-          }`}
-        >
-          <Laptop className="w-4 h-4" />
-          <span>So sánh Laptop</span>
-          <span
-            className={`px-2 py-0.5 rounded-full text-xs font-mono font-bold ${
-              activeCategory === 'laptop' ? 'bg-stone-950 text-amber-300' : 'bg-warm-bg text-warm-muted'
-            }`}
-          >
-            {buckets.laptop.length}/3
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            setActiveCategory('phone');
-            setSearchParams((prev) => {
-              const p = new URLSearchParams(prev);
-              p.set('category', 'phone');
-              p.delete('ids');
-              return p;
-            });
-          }}
-          className={`px-5 py-3 font-black text-xs sm:text-sm border-2 border-b-0 border-warm-text rounded-t-xl flex items-center gap-2 cursor-pointer transition-all ${
-            activeCategory === 'phone'
-              ? 'bg-amber-400 text-stone-950 shadow-brutal-xs -translate-y-1'
-              : 'bg-warm-surface text-warm-muted hover:text-warm-text hover:bg-warm-secondary'
-          }`}
-        >
-          <Smartphone className="w-4 h-4" />
-          <span>So sánh Điện thoại</span>
-          <span
-            className={`px-2 py-0.5 rounded-full text-xs font-mono font-bold ${
-              activeCategory === 'phone' ? 'bg-stone-950 text-amber-300' : 'bg-warm-bg text-warm-muted'
-            }`}
-          >
-            {buckets.phone.length}/3
-          </span>
-        </button>
+      <div className="flex flex-wrap border-b-2 border-warm-text gap-3 pt-1">
+        {dynamicBucketKeys.map((bucketKey) => {
+          const isTabActive = activeCategory === bucketKey;
+          const bucketCount = Array.isArray(buckets[bucketKey]) ? buckets[bucketKey].length : 0;
+          return (
+            <button
+              key={bucketKey}
+              type="button"
+              onClick={() => {
+                setActiveCategory(bucketKey);
+                setSearchParams((prev) => {
+                  const p = new URLSearchParams(prev);
+                  p.set('category', bucketKey);
+                  p.delete('ids');
+                  return p;
+                });
+              }}
+              className={`px-5 py-3 font-black text-xs sm:text-sm border-2 border-b-0 border-warm-text rounded-t-xl flex items-center gap-2 cursor-pointer transition-all ${
+                isTabActive
+                  ? 'bg-amber-400 text-stone-950 shadow-brutal-xs -translate-y-1'
+                  : 'bg-warm-surface text-warm-muted hover:text-warm-text hover:bg-warm-secondary'
+              }`}
+            >
+              {renderCategoryIcon(bucketKey)}
+              <span>So sánh {getCategoryDisplayName(bucketKey)}</span>
+              <span
+                className={`px-2 py-0.5 rounded-full text-xs font-mono font-bold ${
+                  isTabActive ? 'bg-stone-950 text-amber-300' : 'bg-warm-bg text-warm-muted'
+                }`}
+              >
+                {bucketCount}/3
+              </span>
+            </button>
+          );
+        })}
       </div>
 
       {/* Category Mismatch Warning Banner */}
@@ -902,9 +914,9 @@ export const ComparePage: React.FC = () => {
                           : 'bg-warm-bg text-warm-text hover:bg-warm-secondary'
                       }`}
                     >
-                      {cat === 'phone' ? <Smartphone className="w-3.5 h-3.5" /> : <Laptop className="w-3.5 h-3.5" />}
+                      {renderCategoryIcon(cat, 'w-3.5 h-3.5')}
                       <span>
-                        Chỉ so sánh {cat === 'phone' ? 'Điện thoại' : 'Laptop'} ({count} máy)
+                        Chỉ so sánh {getCategoryDisplayName(cat)} ({count} máy)
                       </span>
                     </button>
                   );
@@ -936,14 +948,14 @@ export const ComparePage: React.FC = () => {
       ) : activeItems.length === 0 ? (
         <div className="bg-warm-surface border-2 border-warm-text rounded-2xl p-8 sm:p-12 shadow-brutal text-center space-y-4">
           <div className="w-16 h-16 rounded-2xl bg-warm-secondary border-2 border-warm-text mx-auto flex items-center justify-center text-3xl shadow-brutal-xs">
-            {activeCategory === 'phone' ? '📱' : '💻'}
+            {activeCategory === 'phone' ? '📱' : activeCategory === 'laptop' ? '💻' : '📦'}
           </div>
           <div className="max-w-md mx-auto">
             <h2 className="text-lg font-black text-warm-text">
-              Chưa có {activeCategory === 'phone' ? 'điện thoại' : 'laptop'} nào trong bảng so sánh (Tối đa 3 máy)
+              Chưa có sản phẩm {getCategoryDisplayName(activeCategory)} nào trong bảng so sánh (Tối đa 3 máy)
             </h2>
             <p className="text-xs text-warm-muted mt-1 leading-relaxed">
-              Bạn có thể bấm vào biểu tượng cán cân (⚖️) trên bất kỳ thẻ sản phẩm nào ở trang Tìm kiếm hoặc Danh mục để đưa vào khoang {activeCategory === 'phone' ? 'Điện thoại' : 'Laptop'}.
+              Bạn có thể bấm vào biểu tượng cán cân (⚖️) trên bất kỳ thẻ sản phẩm nào ở trang Tìm kiếm hoặc Danh mục để đưa vào khoang {getCategoryDisplayName(activeCategory)}.
             </p>
           </div>
 
@@ -956,7 +968,7 @@ export const ComparePage: React.FC = () => {
               >
                 Thử so sánh mẫu Laptop: MacBook Air M5 vs Vivobook 16
               </button>
-            ) : (
+            ) : activeCategory === 'phone' ? (
               <button
                 type="button"
                 onClick={() => handleAddSample([192, 193], 'phone')}
@@ -964,12 +976,12 @@ export const ComparePage: React.FC = () => {
               >
                 Thử so sánh mẫu Điện thoại: Nothing Phone (4a) vs Galaxy A37
               </button>
-            )}
+            ) : null}
             <Link
               to={`/category?type=${activeCategory}`}
               className="px-4 py-2 rounded-xl bg-warm-bg text-warm-text font-bold text-xs border border-warm-text shadow-brutal-xs hover:bg-warm-secondary"
             >
-              Duyệt danh mục {activeCategory === 'phone' ? 'Điện thoại' : 'Laptop'}
+              Duyệt danh mục {getCategoryDisplayName(activeCategory)}
             </Link>
           </div>
         </div>
@@ -981,7 +993,7 @@ export const ComparePage: React.FC = () => {
               <div className="flex items-center gap-2">
                 <Target className="w-4 h-4 text-warm-primary" />
                 <h3 className="text-xs sm:text-sm font-black uppercase tracking-wider text-warm-text">
-                  Bạn đang tìm {activeCategory === 'phone' ? 'điện thoại' : 'laptop'} phục vụ cho nhu cầu gì?
+                  Bạn đang tìm {getCategoryDisplayName(activeCategory).toLowerCase()} phục vụ cho nhu cầu gì?
                 </h3>
               </div>
               <span className="text-[11px] text-warm-muted font-bold">
@@ -1170,7 +1182,7 @@ export const ComparePage: React.FC = () => {
                                 />
                               ) : (
                                 <span className="text-4xl text-warm-muted">
-                                  {activeCategory === 'phone' ? '📱' : '💻'}
+                                  {activeCategory === 'phone' ? '📱' : activeCategory === 'laptop' ? '💻' : '📦'}
                                 </span>
                               )}
 

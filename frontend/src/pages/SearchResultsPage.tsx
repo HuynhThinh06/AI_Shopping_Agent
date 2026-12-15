@@ -369,14 +369,17 @@ export const SearchResultsPage: React.FC = () => {
     return new Intl.NumberFormat('vi-VN').format(price) + ' đ';
   };
 
-  // Category Detection
-  const category = useMemo<'laptop' | 'phone'>(() => {
-    const catCode = (result?.extractedCriteria?.categoryCode || '').toLowerCase();
-    if (catCode.includes('phone') || catCode.includes('thoai') || catCode.includes('mobile')) {
-      return 'phone';
-    }
-    if (catCode.includes('laptop') || catCode.includes('may tinh') || catCode.includes('macbook')) {
-      return 'laptop';
+  // Category Detection (hỗ trợ ngành hàng động từ backend)
+  const category = useMemo<string>(() => {
+    const rawCatCode = (result?.extractedCriteria?.categoryCode || '').trim().toLowerCase();
+    if (rawCatCode) {
+      if (rawCatCode.includes('phone') || rawCatCode.includes('thoai') || rawCatCode.includes('mobile')) {
+        return 'phone';
+      }
+      if (rawCatCode.includes('laptop') || rawCatCode.includes('may tinh') || rawCatCode.includes('macbook')) {
+        return 'laptop';
+      }
+      return rawCatCode;
     }
     const q = queryParam.toLowerCase();
     if (q.includes('điện thoại') || q.includes('dien thoai') || q.includes('phone') || q.includes('iphone') || q.includes('smartphone')) {
@@ -589,15 +592,32 @@ export const SearchResultsPage: React.FC = () => {
       const specs = getSpecs(item);
       const nameLower = getProductName(item).toLowerCase();
 
-      // RAM
+      // RAM (so khớp chính xác giá trị RAM số, tránh match nhầm dung lượng bộ nhớ 128GB/256GB/64GB)
       if (selectedRams.size > 0) {
-        const ramVal = (specs.ram || specs.RAM || '').toString();
+        const rawSpecRam = specs.ram ?? specs.RAM;
+        const specRamMatch = rawSpecRam != null ? String(rawSpecRam).match(/\d+/) : null;
+        const specRamNum = specRamMatch ? parseInt(specRamMatch[0], 10) : NaN;
         let ramMatched = false;
         for (const selRam of selectedRams) {
-          const num = selRam.replace(/\D/g, '');
-          if (ramVal.includes(num) || nameLower.includes(selRam.toLowerCase()) || nameLower.includes(num + 'gb')) {
-            ramMatched = true;
-            break;
+          const selNum = parseInt(selRam.replace(/\D/g, ''), 10);
+          if (Number.isNaN(selNum)) continue;
+          if (!Number.isNaN(specRamNum) && specRamNum > 0) {
+            if (specRamNum === selNum) {
+              ramMatched = true;
+              break;
+            }
+          } else {
+            const nameSlashMatch = nameLower.match(/(?:^|\s|-)(\d+)\s*gb\s*\//);
+            const nameExplicitRamMatch = nameLower.match(/\bram\s*(\d+)\s*gb\b/);
+            const parsedNameRam = nameExplicitRamMatch
+              ? parseInt(nameExplicitRamMatch[1], 10)
+              : nameSlashMatch
+                ? parseInt(nameSlashMatch[1], 10)
+                : NaN;
+            if (!Number.isNaN(parsedNameRam) && parsedNameRam === selNum) {
+              ramMatched = true;
+              break;
+            }
           }
         }
         if (!ramMatched) return false;
