@@ -10,7 +10,6 @@ import {
   Lock,
   Mail,
   User,
-  Phone,
   ArrowRight,
   Eye,
   EyeOff,
@@ -22,9 +21,6 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 
-// Regex kiểm tra số điện thoại chuẩn các nhà mạng Việt Nam:
-// 10 chữ số, bắt đầu bằng 03, 05, 07, 08, 09 (hoặc +84)
-const VN_PHONE_REGEX = /^(0|\+84)(3[2-9]|5[2689]|7[06-9]|8[1-9]|9[0-9])[0-9]{7}$/;
 // Regex kiểm tra email chuẩn
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
@@ -48,7 +44,6 @@ export const AuthPage: React.FC = () => {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [phone, setPhone] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(false);
@@ -72,7 +67,6 @@ export const AuthPage: React.FC = () => {
     email?: string;
     password?: string;
     confirmPassword?: string;
-    phone?: string;
     newPassword?: string;
     confirmNewPassword?: string;
     general?: string;
@@ -301,7 +295,6 @@ export const AuthPage: React.FC = () => {
       email?: string;
       password?: string;
       confirmPassword?: string;
-      phone?: string;
     } = {};
 
     // 1. Kiểm tra Họ và tên (chế độ đăng ký)
@@ -351,17 +344,6 @@ export const AuthPage: React.FC = () => {
         newErrors.confirmPassword = 'Vui lòng nhập lại mật khẩu để xác nhận.';
       } else if (password !== confirmPassword) {
         newErrors.confirmPassword = 'Mật khẩu xác nhận không trùng khớp.';
-      }
-    }
-
-    // 5. Kiểm tra Số điện thoại (chế độ đăng ký hoặc nếu có nhập)
-    if (mode === 'register' || phone.trim() !== '') {
-      const cleanPhone = phone.replace(/[\s.-]/g, '');
-      if (!cleanPhone && mode === 'register') {
-        newErrors.phone = 'Vui lòng nhập số điện thoại liên hệ.';
-      } else if (cleanPhone && !VN_PHONE_REGEX.test(cleanPhone)) {
-        newErrors.phone =
-          'Số điện thoại không hợp lệ. Phải gồm 10 chữ số thuộc các đầu số nhà mạng VN (VD: 0988 123 456, 03x, 05x, 07x, 08x, 09x).';
       }
     }
 
@@ -1110,42 +1092,6 @@ export const AuthPage: React.FC = () => {
                 <p className="text-[11px] text-rose-600 font-bold mt-1 flex items-center gap-1">
                   <AlertCircle className="w-3 h-3 shrink-0" />
                   <span>{errors.confirmPassword}</span>
-                </p>
-              )}
-            </div>
-          )}
-
-          {/* Phone Number */}
-          {mode === 'register' && (
-            <div>
-              <label className="block text-xs font-black text-warm-text mb-1">
-                Số điện thoại liên hệ <span className="text-rose-600">*</span>
-              </label>
-              <div className="relative">
-                <input
-                  type="tel"
-                  value={phone}
-                  onChange={(e) => {
-                    setPhone(e.target.value);
-                    if (errors.phone) setErrors((prev) => ({ ...prev, phone: undefined }));
-                  }}
-                  placeholder="0988 123 456 (10 chữ số)"
-                  className={`w-full pl-9 pr-3 py-2 rounded-xl border-2 text-xs font-bold focus:outline-none transition-colors ${
-                    errors.phone
-                      ? 'border-rose-500 bg-rose-50/50 text-rose-900 focus:ring-1 focus:ring-rose-500'
-                      : 'border-warm-text bg-warm-bg text-warm-text'
-                  }`}
-                />
-                <Phone className="w-4 h-4 text-warm-muted absolute left-3 top-2.5" />
-              </div>
-              {errors.phone ? (
-                <p className="text-[11px] text-rose-600 font-bold mt-1 flex items-center gap-1">
-                  <AlertCircle className="w-3 h-3 shrink-0" />
-                  <span>{errors.phone}</span>
-                </p>
-              ) : (
-                <p className="text-[10px] text-warm-muted mt-1">
-                  Định dạng 10 chữ số hợp lệ thuộc các nhà mạng Việt Nam (03x, 05x, 07x, 08x, 09x).
                 </p>
               )}
             </div>

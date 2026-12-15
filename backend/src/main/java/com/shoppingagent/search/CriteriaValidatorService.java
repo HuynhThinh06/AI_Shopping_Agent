@@ -145,7 +145,8 @@ public class CriteriaValidatorService {
         boolean hasExplicitVnd = false;
         if (queryText != null) {
             String q = queryText.toLowerCase();
-            hasExplicitVnd = q.contains("vnđ") || q.contains("vnd") || q.contains("đồng") || q.contains(" đ") || q.contains("k");
+            hasExplicitVnd = q.contains("vnđ") || q.contains("vnd") || q.contains("đồng") || q.contains(" đ")
+                    || Pattern.compile("\\d\\s*k(?![\\p{L}0-9])").matcher(q).find();
         }
 
         // LLM đôi khi quên nhân với 1.000.000 khi khách dùng số rút gọn theo đơn vị triệu (vd: 15 thay vì 15.000.000 khi khách nói 15 củ / 15 triệu)
@@ -333,8 +334,9 @@ public class CriteriaValidatorService {
             String qLower = queryText != null ? queryText.toLowerCase(Locale.ROOT) : "";
             boolean explicit16 = qLower.contains("16gb") || qLower.contains("16 gb") || qLower.contains("ram 16");
             if (ramVal != null && ramVal >= 16.0 && !explicit16) {
+                String prevRam = cleanedSpecs.get("ram");
                 cleanedSpecs.put("ram", ">=8");
-                log.info("Relaxed phone gamer RAM spec from '{}' to '>=8'", cleanedSpecs.get("ram"));
+                log.info("Relaxed phone gamer RAM spec from '{}' to '>=8'", prevRam);
             }
         }
 

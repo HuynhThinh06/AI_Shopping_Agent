@@ -278,10 +278,20 @@ public class GeminiClient implements LlmClient {
 
                 List<Map<String, Object>> candidates =
                         (List<Map<String, Object>>) parsed.get("candidates");
-                Map<String, Object> content =
-                        (Map<String, Object>) candidates.get(0).get("content");
-                List<Map<String, Object>> parts =
-                        (List<Map<String, Object>>) content.get("parts");
+                if (candidates == null || candidates.isEmpty()) {
+                    throw new LlmParseException("Gemini returned empty candidates list (possibly safety-blocked)", null);
+                }
+                Map<String, Object> firstCandidate = candidates.get(0);
+                Object finishReason = firstCandidate != null ? firstCandidate.get("finishReason") : null;
+                Map<String, Object> content = firstCandidate != null
+                        ? (Map<String, Object>) firstCandidate.get("content")
+                        : null;
+                List<Map<String, Object>> parts = content != null
+                        ? (List<Map<String, Object>>) content.get("parts")
+                        : null;
+                if (parts == null || parts.isEmpty() || parts.get(0) == null || parts.get(0).get("text") == null) {
+                    throw new LlmParseException("Gemini candidate has no content parts (finishReason=" + finishReason + ")", null);
+                }
                 responseJson = (String) parts.get(0).get("text");
                 responseJson = stripMarkdownCodeFence(responseJson);
 
@@ -325,6 +335,9 @@ public class GeminiClient implements LlmClient {
     }
 
     static boolean isRetryableException(Exception e) {
+        if (e instanceof LlmParseException || e instanceof NullPointerException) {
+            return false;
+        }
         if (e instanceof RestClientResponseException httpEx) {
             int code = httpEx.getStatusCode().value();
             return code == 408 || code == 429 || code >= 500;

@@ -110,9 +110,7 @@ public class AdminService {
         try {
             List<SearchQuery> sqList = searchQueryRepository.findTop10ByOrderByIdDesc();
             if (sqList != null) {
-                recentQueries = sqList.stream()
-                        .map(this::toRecentQueryDTO)
-                        .collect(Collectors.toList());
+                recentQueries = buildRecentQueryDTOs(sqList);
             }
         } catch (Exception ignored) {}
 
@@ -158,10 +156,13 @@ public class AdminService {
 
         double estimatedCost = Math.round(totalTokensUsed * 0.00000015 * 10000.0) / 10000.0;
 
-        List<AdminRecentQueryDTO> recentQueries = searchQueryRepository.findTop10ByOrderByIdDesc()
-                .stream()
-                .map(this::toRecentQueryDTO)
-                .collect(Collectors.toList());
+        List<AdminRecentQueryDTO> recentQueries = Collections.emptyList();
+        try {
+            List<SearchQuery> sqList = searchQueryRepository.findTop10ByOrderByIdDesc();
+            if (sqList != null) {
+                recentQueries = buildRecentQueryDTOs(sqList);
+            }
+        } catch (Exception ignored) {}
 
         return AdminStatsDTO.builder()
                 .totalProducts(totalProducts)
@@ -178,7 +179,77 @@ public class AdminService {
                 .build();
     }
 
+    private List<AdminRecentQueryDTO> buildRecentQueryDTOs(List<SearchQuery> sqList) {
+        if (sqList == null || sqList.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<Long> queryIds = sqList.stream()
+                .map(SearchQuery::getId)
+                .filter(Objects::nonNull)
+                .toList();
+
+        Map<Long, Integer> latencyByQueryId = new HashMap<>();
+        Map<Long, String> statusByQueryId = new HashMap<>();
+        if (!queryIds.isEmpty()) {
+            try {
+                List<Object[]> logRows = llmLogRepository.findLatencyAndStatusBySearchQueryIds(queryIds);
+                if (logRows != null) {
+                    for (Object[] row : logRows) {
+                        if (row == null || row.length < 4 || row[0] == null) continue;
+                        long qid = ((Number) row[0]).longValue();
+                        int sumLat = row[1] instanceof Number n ? n.intValue() : 0;
+                        long okCount = row[2] instanceof Number n ? n.longValue() : 0L;
+                        long totalCount = row[3] instanceof Number n ? n.longValue() : 0L;
+                        latencyByQueryId.put(qid, Math.max(0, sumLat));
+                        if (totalCount > 0) {
+                            statusByQueryId.put(qid, okCount > 0 ? "200 OK" : "500 Error");
+                        }
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+
+        Map<Long, String> topRecByQueryId = new HashMap<>();
+        if (!queryIds.isEmpty() && entityManager != null) {
+            try {
+                Query topQuery = entityManager.createNativeQuery(
+                        "SELECT sr.query_id, p.name FROM search_results sr " +
+                        "JOIN products p ON p.id = sr.product_id " +
+                        "WHERE sr.query_id IN (:queryIds) AND sr.rank_position = 1"
+                );
+                if (topQuery != null) {
+                    topQuery.setParameter("queryIds", queryIds);
+                    @SuppressWarnings("unchecked")
+                    List<Object[]> rows = topQuery.getResultList();
+                    if (rows != null) {
+                        for (Object[] row : rows) {
+                            if (row != null && row.length >= 2 && row[0] != null && row[1] != null) {
+                                topRecByQueryId.putIfAbsent(((Number) row[0]).longValue(), String.valueOf(row[1]));
+                            }
+                        }
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+
+        return sqList.stream()
+                .map(sq -> toRecentQueryDTO(
+                        sq,
+                        topRecByQueryId.getOrDefault(sq.getId(), "Đã xếp hạng AI"),
+                        latencyByQueryId.getOrDefault(sq.getId(), 0),
+                        statusByQueryId.getOrDefault(sq.getId(), "200 OK")
+                ))
+                .collect(Collectors.toList());
+    }
+
     private AdminRecentQueryDTO toRecentQueryDTO(SearchQuery sq) {
+        return toRecentQueryDTO(sq, "Đã xếp hạng AI", 0, "200 OK");
+    }
+
+    private AdminRecentQueryDTO toRecentQueryDTO(SearchQuery sq,
+                                                 String topRecommendation,
+                                                 int latencyMs,
+                                                 String status) {
         String criteriaStr = "—";
         if (sq.getExtractedCriteria() != null && !sq.getExtractedCriteria().isEmpty()) {
             criteriaStr = sq.getExtractedCriteria().entrySet().stream()
@@ -195,9 +266,9 @@ public class AdminService {
                 .queryText(sq.getQueryText())
                 .category(catName)
                 .criteriaSummary(criteriaStr)
-                .topRecommendation("Đã xếp hạng AI")
-                .latencyMs(0)
-                .status("200 OK")
+                .topRecommendation(topRecommendation)
+                .latencyMs(latencyMs)
+                .status(status)
                 .createdAt(sq.getCreatedAt() != null ? sq.getCreatedAt() : LocalDateTime.now())
                 .build();
     }
@@ -557,9 +628,17 @@ public class AdminService {
             if (!ALLOWED_CRITERIA.contains(criteria)) {
                 throw new IllegalArgumentException("Tiêu chí không hợp lệ: '" + criteria + "'. Chỉ hỗ trợ: " + ALLOWED_CRITERIA);
             }
-            if (entry.getValue() == null || entry.getValue() < 0) {
-                throw new IllegalArgumentException("Trọng số cho tiêu chí '" + criteria + "' không được âm");
+            Double rawVal = entry.getValue();
+            if (rawVal == null || !Double.isFinite(rawVal) || rawVal < 0 || rawVal > 100.0) {
+                throw new IllegalArgumentException("Trọng số cho tiêu chí '" + criteria + "' phải nằm trong khoảng 0 đến 1 (hoặc 0% - 100%)");
             }
+        }
+
+        Map<String, Double> effectiveWeights = new LinkedHashMap<>(beforeWeights);
+        effectiveWeights.putAll(newWeights);
+        double effectiveSum = effectiveWeights.values().stream().mapToDouble(Double::doubleValue).sum();
+        if (effectiveSum <= 0) {
+            throw new IllegalArgumentException("Tổng các trọng số phải lớn hơn 0");
         }
 
         if (newWeights.size() >= 3) {
@@ -1040,11 +1119,11 @@ public class AdminService {
                         : "Chỉ kích hoạt khi có phủ định/so sánh (190 lượt RERANK)"
         );
         Map<String, Object> stage4 = Map.of(
-                "stage", "4. Review Summarizer (Cache Hit vs Miss)",
-                "latencyMs", summarizeStats != null && summarizeStats[0] > 0 ? summarizeStats[1] : 5L,
+                "stage", "4. Review Summarizer (Gemini Cache Miss)",
+                "latencyMs", summarizeStats != null && summarizeStats[0] > 0 ? summarizeStats[1] : 3500L,
                 "note", summarizeStats != null && summarizeStats[0] > 0
                         ? "Cache Miss trung bình " + summarizeStats[0] + " lượt Gemini (Neon llm_request_logs); <5 ms khi Cache Hit"
-                        : "<5 ms khi trùng reviewHash; ~3.500 ms khi gọi Gemini (35 lượt)"
+                        : "~3.500 ms khi Cache Miss (gọi Gemini); <5 ms khi trùng reviewHash (Cache Hit)"
         );
         return List.of(stage1, stage2, stage3, stage4);
     }

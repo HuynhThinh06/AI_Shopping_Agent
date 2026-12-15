@@ -44,6 +44,10 @@ public class AuthService {
 
     private record RotatedTokenCacheEntry(AuthResponse response, long expiresAtMs) {}
     private final ConcurrentHashMap<String, RotatedTokenCacheEntry> recentlyRotatedTokens = new ConcurrentHashMap<>();
+    private static final int REFRESH_LOCK_STRIPES = 64;
+    private final Object[] refreshTokenLocks = java.util.stream.IntStream.range(0, REFRESH_LOCK_STRIPES)
+            .mapToObj(i -> new Object())
+            .toArray();
 
     private final UserRepository userRepository;
     private final UserSessionRepository userSessionRepository;
@@ -324,65 +328,68 @@ public class AuthService {
         }
 
         String tokenHash = jwtTokenProvider.hashToken(rawRefreshToken);
+        Object lockObj = refreshTokenLocks[Math.floorMod(tokenHash.hashCode(), REFRESH_LOCK_STRIPES)];
 
-        // Concurrent tab / React StrictMode grace window (10s): trả về token mới đã rotate thay vì báo mất cắp nhầm
-        RotatedTokenCacheEntry cachedRotation = recentlyRotatedTokens.get(tokenHash);
-        if (cachedRotation != null) {
-            if (System.currentTimeMillis() <= cachedRotation.expiresAtMs()) {
-                log.debug("[Auth] Serving recently rotated token within grace window");
-                return cachedRotation.response();
+        synchronized (lockObj) {
+            // Concurrent tab / React StrictMode grace window (10s): trả về token mới đã rotate thay vì báo mất cắp nhầm
+            RotatedTokenCacheEntry cachedRotation = recentlyRotatedTokens.get(tokenHash);
+            if (cachedRotation != null) {
+                if (System.currentTimeMillis() <= cachedRotation.expiresAtMs()) {
+                    log.debug("[Auth] Serving recently rotated token within grace window");
+                    return cachedRotation.response();
+                }
+                recentlyRotatedTokens.remove(tokenHash);
             }
-            recentlyRotatedTokens.remove(tokenHash);
-        }
 
-        Optional<UserSession> sessionOpt = userSessionRepository.findByTokenHash(tokenHash);
+            Optional<UserSession> sessionOpt = userSessionRepository.findByTokenHashForUpdate(tokenHash);
 
-        if (sessionOpt.isEmpty()) {
-            log.warn("[Auth Security] Unrecognized refresh token attempted");
-            throw new SecurityException("Phiên đăng nhập không tồn tại hoặc đã hết hạn");
-        }
-
-        UserSession session = sessionOpt.get();
-
-        // Theft Detection: Nếu token đã bị thu hồi trước đó mà lại được gửi lên -> Hủy toàn bộ phiên
-        if (Boolean.TRUE.equals(session.getIsRevoked())) {
-            Integer compromisedUserId = session.getUser().getId();
-            log.error("[Auth Security Alert] Reused revoked token detected for userId={}! Revoking all sessions.", compromisedUserId);
-            userSessionRepository.revokeAllByUserId(compromisedUserId);
-            if (sessionAuthCacheService != null) {
-                sessionAuthCacheService.evictAllSessions();
+            if (sessionOpt.isEmpty()) {
+                log.warn("[Auth Security] Unrecognized refresh token attempted");
+                throw new SecurityException("Phiên đăng nhập không tồn tại hoặc đã hết hạn");
             }
-            throw new SecurityException("Cảnh báo an toàn: Phát hiện phiên đăng nhập bất thường. Toàn bộ phiên làm việc đã bị thu hồi vì lý do bảo mật.");
-        }
 
-        if (session.getExpiresAt().isBefore(LocalDateTime.now())) {
+            UserSession session = sessionOpt.get();
+
+            // Theft Detection: Nếu token đã bị thu hồi trước đó mà lại được gửi lên -> Hủy toàn bộ phiên
+            if (Boolean.TRUE.equals(session.getIsRevoked())) {
+                Integer compromisedUserId = session.getUser().getId();
+                log.error("[Auth Security Alert] Reused revoked token detected for userId={}! Revoking all sessions.", compromisedUserId);
+                userSessionRepository.revokeAllByUserId(compromisedUserId);
+                if (sessionAuthCacheService != null) {
+                    sessionAuthCacheService.evictAllSessions();
+                }
+                throw new SecurityException("Cảnh báo an toàn: Phát hiện phiên đăng nhập bất thường. Toàn bộ phiên làm việc đã bị thu hồi vì lý do bảo mật.");
+            }
+
+            if (session.getExpiresAt().isBefore(LocalDateTime.now())) {
+                session.setIsRevoked(true);
+                userSessionRepository.save(session);
+                if (sessionAuthCacheService != null && session.getId() != null) {
+                    sessionAuthCacheService.evictSession(session.getId());
+                }
+                throw new SecurityException("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
+            }
+
+            User user = session.getUser();
+            if (Boolean.FALSE.equals(user.getIsActive())) {
+                throw new IllegalStateException("Tài khoản của bạn đã bị khóa");
+            }
+
+            // Thu hồi token cũ (Rotation)
             session.setIsRevoked(true);
             userSessionRepository.save(session);
             if (sessionAuthCacheService != null && session.getId() != null) {
                 sessionAuthCacheService.evictSession(session.getId());
             }
-            throw new SecurityException("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
-        }
 
-        User user = session.getUser();
-        if (Boolean.FALSE.equals(user.getIsActive())) {
-            throw new IllegalStateException("Tài khoản của bạn đã bị khóa");
+            AuthResponse rotated = createSessionAndGenerateTokens(user, httpRequest);
+            if (recentlyRotatedTokens.size() > 500) {
+                long nowMs = System.currentTimeMillis();
+                recentlyRotatedTokens.entrySet().removeIf(e -> e.getValue().expiresAtMs() < nowMs);
+            }
+            recentlyRotatedTokens.put(tokenHash, new RotatedTokenCacheEntry(rotated, System.currentTimeMillis() + ROTATION_GRACE_WINDOW_MS));
+            return rotated;
         }
-
-        // Thu hồi token cũ (Rotation)
-        session.setIsRevoked(true);
-        userSessionRepository.save(session);
-        if (sessionAuthCacheService != null && session.getId() != null) {
-            sessionAuthCacheService.evictSession(session.getId());
-        }
-
-        AuthResponse rotated = createSessionAndGenerateTokens(user, httpRequest);
-        if (recentlyRotatedTokens.size() > 500) {
-            long nowMs = System.currentTimeMillis();
-            recentlyRotatedTokens.entrySet().removeIf(e -> e.getValue().expiresAtMs() < nowMs);
-        }
-        recentlyRotatedTokens.put(tokenHash, new RotatedTokenCacheEntry(rotated, System.currentTimeMillis() + ROTATION_GRACE_WINDOW_MS));
-        return rotated;
     }
 
     @Transactional

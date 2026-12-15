@@ -279,7 +279,7 @@ class AuthServiceTest {
                 .build();
 
         when(jwtTokenProvider.hashToken("valid-raw-refresh-token")).thenReturn("hashed-refresh-token");
-        when(userSessionRepository.findByTokenHash("hashed-refresh-token")).thenReturn(Optional.of(activeSession));
+        when(userSessionRepository.findByTokenHashForUpdate("hashed-refresh-token")).thenReturn(Optional.of(activeSession));
 
         when(jwtTokenProvider.generateToken(user)).thenReturn("new-access-token");
         when(jwtTokenProvider.generateRefreshToken()).thenReturn("new-raw-refresh-token");
@@ -312,7 +312,7 @@ class AuthServiceTest {
                 .build();
 
         when(jwtTokenProvider.hashToken("stolen-token")).thenReturn("stolen-token-hash");
-        when(userSessionRepository.findByTokenHash("stolen-token-hash")).thenReturn(Optional.of(revokedSession));
+        when(userSessionRepository.findByTokenHashForUpdate("stolen-token-hash")).thenReturn(Optional.of(revokedSession));
 
         assertThatThrownBy(() -> authService.refreshToken("stolen-token", null))
                 .isInstanceOf(SecurityException.class)
@@ -348,7 +348,7 @@ class AuthServiceTest {
                 .build();
 
         when(jwtTokenProvider.hashToken("expired-token")).thenReturn("expired-token-hash");
-        when(userSessionRepository.findByTokenHash("expired-token-hash")).thenReturn(Optional.of(expiredSession));
+        when(userSessionRepository.findByTokenHashForUpdate("expired-token-hash")).thenReturn(Optional.of(expiredSession));
 
         assertThatThrownBy(() -> authService.refreshToken("expired-token", null))
                 .isInstanceOf(SecurityException.class)
@@ -532,7 +532,7 @@ class AuthServiceTest {
                 .build();
 
         when(jwtTokenProvider.hashToken("raw-refresh-1")).thenReturn("hash-raw-1");
-        when(userSessionRepository.findByTokenHash("hash-raw-1")).thenReturn(Optional.of(activeSession));
+        when(userSessionRepository.findByTokenHashForUpdate("hash-raw-1")).thenReturn(Optional.of(activeSession));
         when(jwtTokenProvider.generateToken(user)).thenReturn("rotated-jwt-token");
         when(jwtTokenProvider.generateRefreshToken()).thenReturn("rotated-refresh-2");
         when(jwtTokenProvider.hashToken("rotated-refresh-2")).thenReturn("hash-rotated-2");
@@ -545,8 +545,8 @@ class AuthServiceTest {
         assertThat(first.getAccessToken()).isEqualTo("rotated-jwt-token");
         assertThat(concurrentSecond).isSameAs(first);
         verify(userSessionRepository, never()).revokeAllByUserId(any());
-        // Session cũ chỉ query findByTokenHash đúng 1 lần (lần 2 hit grace window cache)
-        verify(userSessionRepository, times(1)).findByTokenHash("hash-raw-1");
+        // Session cũ chỉ query findByTokenHashForUpdate đúng 1 lần (lần 2 hit grace window cache)
+        verify(userSessionRepository, times(1)).findByTokenHashForUpdate("hash-raw-1");
     }
 
     @Test

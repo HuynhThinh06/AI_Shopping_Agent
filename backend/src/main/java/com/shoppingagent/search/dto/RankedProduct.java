@@ -32,6 +32,9 @@ public class RankedProduct {
     /** Điểm SpecMatch riêng [0.0 – 1.0] */
     private Double specMatchScore;
 
+    /** Điểm SpecCapability hiệu chỉnh theo năng lực phần cứng & persona [0.0 – 1.0] */
+    private Double effectiveSpecScore;
+
     /** Điểm chuẩn hóa giá [0.0 – 1.0] (Log-scale) */
     private Double priceScore;
 

@@ -292,6 +292,7 @@ public class RankingService {
                     .specs(p.getSpecs())
                     .score(round4(score))
                     .specMatchScore(round4(specMatchScore))
+                    .effectiveSpecScore(round4(effectiveSpecScore))
                     .priceScore(round4(normPrice))
                     .ratingScore(round4(normRating))
                     .build());

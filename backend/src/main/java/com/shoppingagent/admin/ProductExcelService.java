@@ -505,6 +505,24 @@ public class ProductExcelService {
             return;
         }
 
+        if (stock != null && stock < 0) {
+            result.getErrors().add("Dòng " + humanRowNum + ": Số lượng tồn kho không được âm.");
+            result.setErrorCount(result.getErrorCount() + 1);
+            return;
+        }
+
+        if (avgRating != null && (avgRating.compareTo(BigDecimal.ZERO) < 0 || avgRating.compareTo(BigDecimal.valueOf(5)) > 0)) {
+            result.getErrors().add("Dòng " + humanRowNum + ": Điểm đánh giá phải nằm trong khoảng 0 đến 5.");
+            result.setErrorCount(result.getErrorCount() + 1);
+            return;
+        }
+
+        if (reviewCount != null && reviewCount < 0) {
+            result.getErrors().add("Dòng " + humanRowNum + ": Số lượng đánh giá không được âm.");
+            result.setErrorCount(result.getErrorCount() + 1);
+            return;
+        }
+
         if (!productUrl.isBlank() && !UrlValidator.isValidHttpUrl(productUrl)) {
             result.getErrors().add("Dòng " + humanRowNum + ": Đường dẫn sản phẩm gốc không hợp lệ (chỉ chấp nhận http:// hoặc https://).");
             result.setErrorCount(result.getErrorCount() + 1);
@@ -762,8 +780,17 @@ public class ProductExcelService {
             if (cell.getCellType() == CellType.NUMERIC) {
                 return (long) cell.getNumericCellValue();
             } else if (cell.getCellType() == CellType.STRING) {
-                String clean = cell.getStringCellValue().replaceAll("[^0-9]", "");
-                return clean.isBlank() ? null : Long.parseLong(clean);
+                String raw = cell.getStringCellValue().trim();
+                if (raw.isEmpty()) return null;
+                boolean negative = raw.startsWith("-");
+                String clean = raw.replaceAll("(?i)[đvnd\\s.,_]+", "");
+                if (clean.startsWith("-")) {
+                    negative = true;
+                    clean = clean.substring(1);
+                }
+                if (!clean.matches("\\d+")) return null;
+                long val = Long.parseLong(clean);
+                return negative ? -val : val;
             }
         } catch (Exception ignored) {}
         return null;
@@ -780,8 +807,9 @@ public class ProductExcelService {
             if (cell.getCellType() == CellType.NUMERIC) {
                 return BigDecimal.valueOf(cell.getNumericCellValue());
             } else if (cell.getCellType() == CellType.STRING) {
-                String clean = cell.getStringCellValue().replaceAll("[^0-9.]", "");
-                return clean.isBlank() ? null : new BigDecimal(clean);
+                String raw = cell.getStringCellValue().trim().replace(',', '.');
+                String clean = raw.replaceAll("[^0-9.\\-]", "");
+                return clean.matches("^-?\\d+(?:\\.\\d+)?$") ? new BigDecimal(clean) : null;
             }
         } catch (Exception ignored) {}
         return null;

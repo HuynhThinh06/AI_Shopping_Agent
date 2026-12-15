@@ -192,8 +192,13 @@ export const AdminBenchmarkPage: React.FC = () => {
 
   const copyMarkdownTable = () => {
     if (!result) return;
+    const formattedVal = result.specValue
+      ? (/^-?\d+(?:\.\d+)?$/.test(result.specValue.trim())
+          ? result.specValue.trim()
+          : JSON.stringify(result.specValue.trim()))
+      : '';
     const conditionText = result.specValue
-      ? `specs @> '{"${result.specKey}": ${result.specValue}}'::jsonb`
+      ? `specs @> '{"${result.specKey}": ${formattedVal}}'::jsonb`
       : `jsonb_exists(specs, '${result.specKey}')`;
     const md = `### Bảng Số Liệu Thực Nghiệm EXPLAIN (ANALYZE, BUFFERS, TIMING ON) (PostgreSQL)
 | Tham số đo đạc | Sequential Scan | GIN / Index Scan | Tỷ lệ đối sánh |

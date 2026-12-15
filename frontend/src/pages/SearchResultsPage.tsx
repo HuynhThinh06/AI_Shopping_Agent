@@ -343,16 +343,6 @@ export const SearchResultsPage: React.FC = () => {
     }
   };
 
-  useEffect(() => {
-    const cleanQ = queryParam.trim();
-    if (cleanQ && lastSearchedQueryRef.current !== cleanQ) {
-      lastSearchedQueryRef.current = cleanQ;
-      setQueryInput(cleanQ);
-      resetAllFilters(false);
-      fetchResults(cleanQ);
-    }
-  }, [queryParam]);
-
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const nextQ = queryInput.trim();
@@ -485,6 +475,16 @@ export const SearchResultsPage: React.FC = () => {
       showToast('Đã thiết lập lại bộ lọc!');
     }
   };
+
+  useEffect(() => {
+    const cleanQ = queryParam.trim();
+    if (cleanQ && lastSearchedQueryRef.current !== cleanQ) {
+      lastSearchedQueryRef.current = cleanQ;
+      setQueryInput(cleanQ);
+      resetAllFilters(false);
+      fetchResults(cleanQ);
+    }
+  }, [queryParam]);
 
   // Toggle filter helpers
   const handlePricePresetSelect = (idx: number) => {
@@ -726,11 +726,18 @@ export const SearchResultsPage: React.FC = () => {
     };
 
     const scored = filtered.map((item) => {
-      const backendSpecScore = Math.max(0.0, Math.min(1.0, item.specMatchScore ?? item.score ?? 0));
+      const effectiveBackendSpec = Math.max(
+        0.0,
+        Math.min(1.0, item.effectiveSpecScore ?? item.specMatchScore ?? item.score ?? 0)
+      );
+      const explicitBackendSpec = Math.max(
+        0.0,
+        Math.min(1.0, item.specMatchScore ?? item.effectiveSpecScore ?? item.score ?? 0)
+      );
       const hwStrength = computeHardwareStrength(item);
       const sSpec = algoPreset === 'spec'
-        ? Math.max(0.0, Math.min(1.0, 0.55 * backendSpecScore + 0.45 * hwStrength))
-        : backendSpecScore;
+        ? Math.max(0.0, Math.min(1.0, 0.55 * explicitBackendSpec + 0.45 * hwStrength))
+        : effectiveBackendSpec;
 
       let sPrice = 0.0;
       const price = item.price || 0;
