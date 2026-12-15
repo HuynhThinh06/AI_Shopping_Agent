@@ -3,16 +3,22 @@ package com.shoppingagent.product;
 import com.shoppingagent.product.dto.CategoryFacetDTO;
 import com.shoppingagent.product.dto.FacetOptionDTO;
 import com.shoppingagent.shared.entity.CategoryAttribute;
+import com.shoppingagent.shared.entity.Product;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Service quản lý siêu dữ liệu bộ lọc động (Metadata-Driven Facets) cho từng ngành hàng.
- * Phục vụ nguyên lý OCP (Open-Closed Principle): Cho phép mở rộng chip và tiện ích từ Backend
+ * Phục vụ nguyên lý OCP (Open-Closed Principle): Cho phép mở rộng từ CSDL category_attributes
  * mà không cần sửa code giao diện Frontend.
  */
 @Slf4j
@@ -23,16 +29,26 @@ public class CategoryFacetService {
     private final CategoryRepository categoryRepository;
     private final ProductRepository productRepository;
 
+    private static final Set<String> CURATED_CORE_KEYS = Set.of(
+            "cpu", "chipset", "ram", "battery", "screen_size", "weight",
+            "refresh_rate", "camera", "rear_camera", "vga", "gpu"
+    );
+
     /**
      * Lấy cấu hình các nhóm bộ lọc cho một ngành hàng cụ thể.
      *
-     * @param categoryCode mã ngành hàng (vd: 'laptop', 'phone')
+     * @param categoryCode mã ngành hàng (vd: 'laptop', 'phone', 'tablet', ...)
      * @return Danh sách các nhóm bộ lọc động
      */
     @org.springframework.cache.annotation.Cacheable(value = "categoryFacets", key = "#categoryCode != null ? #categoryCode.trim().toLowerCase() : 'laptop'")
     public List<CategoryFacetDTO> getFacetsForCategory(String categoryCode) {
-        String cleanCode = (categoryCode != null ? categoryCode.trim().toLowerCase() : "laptop");
+        String cleanCode = (categoryCode != null && !categoryCode.isBlank())
+                ? categoryCode.trim().toLowerCase(Locale.ROOT)
+                : "laptop";
         List<CategoryAttribute> attributes = categoryRepository.findByCategoryCodeAndFilterable(cleanCode);
+        if (attributes == null) {
+            attributes = List.of();
+        }
 
         List<CategoryFacetDTO> facetGroups = new ArrayList<>();
 
@@ -42,14 +58,22 @@ public class CategoryFacetService {
         // 2. Nhóm Mức giá (Price Presets)
         facetGroups.add(buildPriceFacetGroup(cleanCode));
 
-        // 3. Nhóm Chipset / CPU (Dynamic Processor Generations)
-        facetGroups.add(buildChipsetFacetGroup(cleanCode));
+        boolean isPhone = "phone".equals(cleanCode);
+        boolean isLaptop = "laptop".equals(cleanCode);
 
-        // 4. Nhóm Dung lượng RAM
-        facetGroups.add(buildRamFacetGroup(cleanCode));
+        if (isPhone || isLaptop) {
+            // 3. Nhóm Chipset / CPU (Dynamic Processor Generations)
+            facetGroups.add(buildChipsetFacetGroup(cleanCode));
 
-        // 5. Nhóm Tính năng & Tiện ích nổi bật (Key Features)
-        facetGroups.add(buildFeatureFacetGroup(cleanCode));
+            // 4. Nhóm Dung lượng RAM
+            facetGroups.add(buildRamFacetGroup(cleanCode));
+
+            // 5. Nhóm Tính năng & Tiện ích nổi bật (curated + thuộc tính mở rộng từ DB)
+            facetGroups.add(buildFeatureFacetGroup(cleanCode, attributes));
+        } else {
+            // Ngành hàng động mới thêm (vd: tablet, smartwatch...): sinh facet hoàn toàn từ category_attributes & dữ liệu DB
+            buildDynamicAttributeFacetGroups(cleanCode, attributes, facetGroups);
+        }
 
         return facetGroups;
     }
@@ -62,13 +86,18 @@ public class CategoryFacetService {
             options.add(FacetOptionDTO.builder().id("p3").label("10 - 15 triệu").min(10000000L).max(15000000L).build());
             options.add(FacetOptionDTO.builder().id("p4").label("15 - 20 triệu").min(15000000L).max(20000000L).build());
             options.add(FacetOptionDTO.builder().id("p5").label("Trên 20 triệu").min(20000000L).max(null).build());
-        } else {
-            // laptop / default
+        } else if ("laptop".equals(categoryCode)) {
             options.add(FacetOptionDTO.builder().id("p1").label("< 15 triệu").min(0L).max(15000000L).build());
             options.add(FacetOptionDTO.builder().id("p2").label("15 - 20 triệu").min(15000000L).max(20000000L).build());
             options.add(FacetOptionDTO.builder().id("p3").label("20 - 25 triệu").min(20000000L).max(25000000L).build());
             options.add(FacetOptionDTO.builder().id("p4").label("25 - 30 triệu").min(25000000L).max(30000000L).build());
             options.add(FacetOptionDTO.builder().id("p5").label("Trên 30 triệu").min(30000000L).max(null).build());
+        } else {
+            options.add(FacetOptionDTO.builder().id("p1").label("< 2 triệu").min(0L).max(2000000L).build());
+            options.add(FacetOptionDTO.builder().id("p2").label("2 - 5 triệu").min(2000000L).max(5000000L).build());
+            options.add(FacetOptionDTO.builder().id("p3").label("5 - 10 triệu").min(5000000L).max(10000000L).build());
+            options.add(FacetOptionDTO.builder().id("p4").label("10 - 20 triệu").min(10000000L).max(20000000L).build());
+            options.add(FacetOptionDTO.builder().id("p5").label("Trên 20 triệu").min(20000000L).max(null).build());
         }
 
         return CategoryFacetDTO.builder()
@@ -169,7 +198,7 @@ public class CategoryFacetService {
                 .build();
     }
 
-    private CategoryFacetDTO buildFeatureFacetGroup(String categoryCode) {
+    private CategoryFacetDTO buildFeatureFacetGroup(String categoryCode, List<CategoryAttribute> attributes) {
         List<FacetOptionDTO> options = new ArrayList<>();
         if ("phone".equals(categoryCode)) {
             options.add(FacetOptionDTO.builder()
@@ -239,12 +268,171 @@ public class CategoryFacetService {
                     .build());
         }
 
+        for (CategoryAttribute attr : attributes) {
+            if (attr == null || attr.getAttributeKey() == null) continue;
+            String key = attr.getAttributeKey().trim().toLowerCase(Locale.ROOT);
+            if (CURATED_CORE_KEYS.contains(key)) continue;
+            String label = attr.getAttributeLabel() != null && !attr.getAttributeLabel().isBlank()
+                    ? attr.getAttributeLabel().trim()
+                    : key;
+            if ("boolean".equalsIgnoreCase(attr.getDataType())) {
+                options.add(FacetOptionDTO.builder()
+                        .id("attr_" + key)
+                        .label(label)
+                        .specKey(key)
+                        .operator("==")
+                        .value("true")
+                        .build());
+            }
+        }
+
         return CategoryFacetDTO.builder()
                 .groupKey("feature")
                 .groupLabel("Tính năng & Tiện ích nổi bật")
                 .filterType("multiselect")
                 .options(options)
                 .build();
+    }
+
+    private void buildDynamicAttributeFacetGroups(String categoryCode,
+                                                  List<CategoryAttribute> attributes,
+                                                  List<CategoryFacetDTO> facetGroups) {
+        if (attributes == null || attributes.isEmpty()) {
+            return;
+        }
+        List<Product> products = productRepository.findByCategoryCode(categoryCode);
+        if (products == null) {
+            products = List.of();
+        }
+
+        List<FacetOptionDTO> featureOptions = new ArrayList<>();
+        for (CategoryAttribute attr : attributes) {
+            if (attr == null || attr.getAttributeKey() == null || attr.getAttributeKey().isBlank()) continue;
+            String key = attr.getAttributeKey().trim();
+            String lowerKey = key.toLowerCase(Locale.ROOT);
+            String label = (attr.getAttributeLabel() != null && !attr.getAttributeLabel().isBlank())
+                    ? attr.getAttributeLabel().trim()
+                    : key;
+            String unitSuffix = (attr.getUnit() != null && !attr.getUnit().isBlank())
+                    ? " (" + attr.getUnit().trim() + ")"
+                    : "";
+
+            if ("ram".equals(lowerKey)) {
+                List<FacetOptionDTO> ramOpts = collectDistinctTextOptions(products, key, attr.getUnit());
+                if (ramOpts.isEmpty()) {
+                    for (String r : List.of("4GB", "8GB", "16GB")) {
+                        ramOpts.add(FacetOptionDTO.builder().id(r.toLowerCase()).label(r).queryPattern(r).build());
+                    }
+                }
+                facetGroups.add(CategoryFacetDTO.builder()
+                        .groupKey("ram")
+                        .groupLabel(label)
+                        .filterType("multiselect")
+                        .options(ramOpts)
+                        .build());
+                continue;
+            }
+
+            if ("chipset".equals(lowerKey) || "cpu".equals(lowerKey)) {
+                List<FacetOptionDTO> chipOpts = collectDistinctTextOptions(products, key, null);
+                if (!chipOpts.isEmpty()) {
+                    facetGroups.add(CategoryFacetDTO.builder()
+                            .groupKey("chipset")
+                            .groupLabel(label)
+                            .filterType("multiselect")
+                            .options(chipOpts)
+                            .build());
+                }
+                continue;
+            }
+
+            if ("boolean".equalsIgnoreCase(attr.getDataType())) {
+                featureOptions.add(FacetOptionDTO.builder()
+                        .id("attr_" + lowerKey)
+                        .label("Có " + label)
+                        .specKey(key)
+                        .operator("==")
+                        .value("true")
+                        .build());
+            } else if ("number".equalsIgnoreCase(attr.getDataType())) {
+                Double medianVal = computeMedianNumericSpec(products, key);
+                if (medianVal != null && medianVal > 0) {
+                    String numText = (medianVal == Math.floor(medianVal))
+                            ? String.valueOf(medianVal.longValue())
+                            : String.valueOf(medianVal);
+                    featureOptions.add(FacetOptionDTO.builder()
+                            .id("attr_" + lowerKey)
+                            .label(label + " ≥ " + numText + (attr.getUnit() != null ? " " + attr.getUnit().trim() : ""))
+                            .specKey(key)
+                            .operator(">=")
+                            .value(medianVal)
+                            .build());
+                }
+            } else {
+                List<FacetOptionDTO> textOpts = collectDistinctTextOptions(products, key, null);
+                for (FacetOptionDTO opt : textOpts) {
+                    opt.setLabel(label + unitSuffix + ": " + opt.getLabel());
+                    featureOptions.add(opt);
+                }
+            }
+        }
+
+        if (!featureOptions.isEmpty()) {
+            facetGroups.add(CategoryFacetDTO.builder()
+                    .groupKey("feature")
+                    .groupLabel("Thuộc tính & Tiện ích nổi bật")
+                    .filterType("multiselect")
+                    .options(featureOptions)
+                    .build());
+        }
+    }
+
+    private List<FacetOptionDTO> collectDistinctTextOptions(List<Product> products, String specKey, String unit) {
+        Set<String> seen = new LinkedHashSet<>();
+        List<FacetOptionDTO> opts = new ArrayList<>();
+        for (Product p : products) {
+            Map<String, Object> specs = p.getSpecs();
+            if (specs == null) continue;
+            Object raw = specs.get(specKey);
+            if (raw == null) continue;
+            String val = String.valueOf(raw).trim();
+            if (val.isEmpty()) continue;
+            String dedupKey = val.toLowerCase(Locale.ROOT);
+            if (!seen.add(dedupKey)) continue;
+            String display = (unit != null && !unit.isBlank() && !val.toLowerCase(Locale.ROOT).contains(unit.trim().toLowerCase(Locale.ROOT)))
+                    ? val + unit.trim()
+                    : val;
+            opts.add(FacetOptionDTO.builder()
+                    .id((specKey + "_" + dedupKey).replaceAll("[^a-z0-9_]", "_"))
+                    .label(display)
+                    .specKey(specKey)
+                    .operator("==")
+                    .value(val)
+                    .queryPattern(Pattern.quote(val))
+                    .build());
+            if (opts.size() >= 8) break;
+        }
+        return opts;
+    }
+
+    private Double computeMedianNumericSpec(List<Product> products, String specKey) {
+        List<Double> nums = new ArrayList<>();
+        for (Product p : products) {
+            Map<String, Object> specs = p.getSpecs();
+            if (specs == null) continue;
+            Object raw = specs.get(specKey);
+            if (raw instanceof Number n) {
+                nums.add(n.doubleValue());
+            } else if (raw != null) {
+                try {
+                    String s = String.valueOf(raw).replaceAll("[^0-9.]", "");
+                    if (!s.isBlank()) nums.add(Double.parseDouble(s));
+                } catch (NumberFormatException ignored) {}
+            }
+        }
+        if (nums.isEmpty()) return null;
+        nums.sort(Double::compareTo);
+        return nums.get(nums.size() / 2);
     }
 
     private CategoryFacetDTO buildBrandFacetGroup(String categoryCode) {

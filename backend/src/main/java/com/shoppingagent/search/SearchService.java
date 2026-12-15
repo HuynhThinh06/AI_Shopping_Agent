@@ -506,7 +506,37 @@ public class SearchService {
             return "phone";
         }
 
+        // 3. Dynamic active categories từ CSDL (hỗ trợ mở rộng Schema-less ngoài laptop/phone)
+        try {
+            var categories = categoryRepository.findAll();
+            if (categories != null) {
+                for (var cat : categories) {
+                    if (cat == null || Boolean.FALSE.equals(cat.getIsActive()) || cat.getCode() == null) {
+                        continue;
+                    }
+                    String code = cat.getCode().trim().toLowerCase(Locale.ROOT);
+                    if ("laptop".equals(code) || "phone".equals(code) || code.isEmpty()) {
+                        continue;
+                    }
+                    if (matchesWholeToken(lower, code)
+                            || (cat.getName() != null && !cat.getName().isBlank()
+                                && matchesWholeToken(lower, cat.getName().trim().toLowerCase(Locale.ROOT)))) {
+                        return code;
+                    }
+                }
+            }
+        } catch (Exception ex) {
+            log.debug("[Search] Could not check dynamic categories: {}", ex.getMessage());
+        }
+
         return "laptop"; // mặc định
+    }
+
+    private static boolean matchesWholeToken(String text, String token) {
+        if (token == null || token.isBlank()) return false;
+        Pattern p = Pattern.compile("(?<![\\p{L}0-9])" + Pattern.quote(token) + "(?![\\p{L}0-9])",
+                Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+        return p.matcher(text).find();
     }
 
     List<Product> filterByQueryModelTokens(List<Product> candidates, String queryText) {

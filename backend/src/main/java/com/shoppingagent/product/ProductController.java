@@ -194,7 +194,9 @@ public class ProductController {
 
     private String buildCategoryAwareFallbackAnswer(ProductDetailDTO product, String question) {
         Map<String, Object> specs = product.getSpecs() != null ? product.getSpecs() : Map.of();
-        boolean isPhone = product.getCategoryCode() != null && product.getCategoryCode().toLowerCase().contains("phone");
+        String catLower = product.getCategoryCode() != null ? product.getCategoryCode().toLowerCase() : "";
+        boolean isPhone = catLower.contains("phone");
+        boolean isLaptop = catLower.isEmpty() || catLower.contains("laptop") || catLower.contains("macbook");
         String qLower = question != null ? question.toLowerCase() : "";
         String priceStr = product.getPrice() != null ? String.format("%,d đ", product.getPrice()) : "đang cập nhật";
 
@@ -232,20 +234,23 @@ public class ProductController {
                     ram != null ? ram + (String.valueOf(ram).toUpperCase().contains("GB") ? "" : " GB") : "đủ dùng",
                     battery != null ? battery + (String.valueOf(battery).toUpperCase().contains("MAH") ? "" : " mAh") : "bền bỉ",
                     priceStr);
-        } else {
+        } else if (isLaptop) {
             Object cpu = specs.get("cpu");
             Object vga = specs.getOrDefault("vga", specs.get("gpu"));
             Object ram = specs.get("ram");
             Object battery = specs.get("battery");
+            String ramFormatted = ram != null
+                    ? ram + (String.valueOf(ram).toUpperCase().contains("GB") ? "" : " GB")
+                    : null;
 
             if (qLower.contains("game") || qLower.contains("đồ họa") || qLower.contains("chơi")) {
                 String vgaStr = vga != null ? String.valueOf(vga) : "đồ họa tích hợp";
                 boolean hasDedicatedGpu = vgaStr.toLowerCase().contains("rtx") || vgaStr.toLowerCase().contains("gtx");
                 return hasDedicatedGpu
                         ? String.format("%s sử dụng card rời %s kết hợp CPU %s và RAM %s, đáp ứng tốt cả game eSports lẫn dựng phim/đồ họa 3D ở phân khúc %s.",
-                                product.getName(), vgaStr, cpu != null ? cpu : "mạnh mẽ", ram != null ? ram + " GB" : "dồi dào", priceStr)
+                                product.getName(), vgaStr, cpu != null ? cpu : "mạnh mẽ", ramFormatted != null ? ramFormatted : "dồi dào", priceStr)
                         : String.format("%s dùng %s và CPU %s (RAM %s), tối ưu cho học tập, văn phòng, code web và chơi mượt các game nhẹ như LOL ở mức thiết lập phù hợp.",
-                                product.getName(), vgaStr, cpu != null ? cpu : "tiết kiệm điện", ram != null ? ram + " GB" : "tiêu chuẩn");
+                                product.getName(), vgaStr, cpu != null ? cpu : "tiết kiệm điện", ramFormatted != null ? ramFormatted : "tiêu chuẩn");
             }
             if (qLower.contains("pin") || qLower.contains("thời lượng")) {
                 return String.format("%s trang bị pin %s cùng bộ xử lý %s, đáp ứng tốt một buổi làm việc văn phòng hoặc học tập di động không cần cắm sạc liên tục.",
@@ -256,8 +261,18 @@ public class ProductController {
             return String.format("Dựa trên cấu hình thực tế của %s (CPU %s, RAM %s, giá %s), máy đáp ứng ổn định các tác vụ làm việc, học tập và đa nhiệm trong phân khúc.",
                     product.getName(),
                     cpu != null ? cpu : "chính hãng",
-                    ram != null ? ram + (String.valueOf(ram).toUpperCase().contains("GB") ? "" : " GB") : "tiêu chuẩn",
+                    ramFormatted != null ? ramFormatted : "tiêu chuẩn",
                     priceStr);
+        } else {
+            String specsSnippet = specs.isEmpty()
+                    ? "thông số đang được cập nhật"
+                    : specs.entrySet().stream()
+                            .filter(e -> e.getValue() != null && !String.valueOf(e.getValue()).isBlank())
+                            .limit(4)
+                            .map(e -> e.getKey() + ": " + e.getValue())
+                            .collect(Collectors.joining(", "));
+            return String.format("Dựa trên dữ liệu thực tế của %s (ngành hàng %s, giá %s, thông số: %s), sản phẩm đáp ứng tốt nhu cầu sử dụng tương ứng trong phân khúc.",
+                    product.getName(), product.getCategoryCode(), priceStr, specsSnippet);
         }
     }
 

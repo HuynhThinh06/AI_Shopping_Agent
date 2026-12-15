@@ -20,10 +20,28 @@ public interface GroundTruthLabelRepository extends JpaRepository<GroundTruthLab
     List<Object[]> findAllRelevantLabelsRaw();
 
     @Query(value = """
-            SELECT sq.id, sq.query_text, sr.product_id
-            FROM search_queries sq
-            JOIN search_results sr ON sr.query_id = sq.id
-            ORDER BY sq.id DESC, sr.rank_position ASC
+            WITH gt_keys AS (
+                SELECT DISTINCT TRIM(REGEXP_REPLACE(LOWER(sq.query_text), '[^[:alnum:]]+', ' ', 'g')) AS norm_key
+                FROM ground_truth_labels gt
+                JOIN search_queries sq ON sq.id = gt.query_id
+                WHERE gt.is_relevant = true
+            ),
+            ranked_runs AS (
+                SELECT sq.id,
+                       sq.query_text,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY TRIM(REGEXP_REPLACE(LOWER(sq.query_text), '[^[:alnum:]]+', ' ', 'g'))
+                           ORDER BY sq.id DESC
+                       ) AS rn
+                FROM search_queries sq
+                WHERE EXISTS (SELECT 1 FROM search_results sr0 WHERE sr0.query_id = sq.id)
+                  AND TRIM(REGEXP_REPLACE(LOWER(sq.query_text), '[^[:alnum:]]+', ' ', 'g')) IN (SELECT norm_key FROM gt_keys)
+            )
+            SELECT rr.id, rr.query_text, sr.product_id
+            FROM ranked_runs rr
+            JOIN search_results sr ON sr.query_id = rr.id
+            WHERE rr.rn = 1 AND sr.rank_position <= 5
+            ORDER BY rr.id DESC, sr.rank_position ASC
             """, nativeQuery = true)
     List<Object[]> findLatestSearchRunsRaw();
 }

@@ -9,9 +9,12 @@ import com.shoppingagent.shared.entity.ReviewSummary;
 import com.shoppingagent.shared.llm.LlmClient;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -35,7 +38,9 @@ public class SummarizerService {
     @Value("${llm.gemini.model:gemini-3.5-flash-lite}")
     private String llmModel;
 
-    @Transactional
+    @Autowired(required = false)
+    private PlatformTransactionManager transactionManager;
+
     public SummaryDTO getSummary(Long productId) {
         Product product = productRepository.findById(productId)
                 .orElseThrow(() -> new ProductNotFoundException(productId));
@@ -64,25 +69,56 @@ public class SummarizerService {
             return emptyDTO();
         }
 
-        // 5. Gọi LLM tóm tắt
+        // 5. Gọi LLM tóm tắt BÊN NGOÀI DB transaction (tránh giữ HikariCP connection và rollback mất log failed)
         log.info("[Summarizer] Calling LLM for product {} ({} reviews)", productId, filteredContents.size());
         SummaryDTO result = llmClient.summarizeReviews(product.getName(), filteredContents);
 
-        // 6. Lưu kết quả vào DB
-        ReviewSummary summary = (cached != null) ? cached : new ReviewSummary();
-        summary.setProduct(product);
+        // 6. Lưu kết quả vào DB trong transaction ngắn (an toàn trước race condition chèn trùng PK)
+        ReviewSummary savedSummary = persistSummarySafe(productId, product, result, currentHash);
+
+        result.setLlmModelUsed(savedSummary.getLlmModelUsed());
+        result.setGeneratedAt(savedSummary.getGeneratedAt());
+        result.setCached(false);
+        return result;
+    }
+
+    private ReviewSummary persistSummarySafe(Long productId, Product fallbackProduct, SummaryDTO result, String currentHash) {
+        try {
+            if (transactionManager != null) {
+                TransactionTemplate txTemplate = new TransactionTemplate(transactionManager);
+                return txTemplate.execute(status -> saveOrUpdateSummary(productId, fallbackProduct, result, currentHash));
+            }
+            return saveOrUpdateSummary(productId, fallbackProduct, result, currentHash);
+        } catch (DataIntegrityViolationException ex) {
+            log.warn("[Summarizer] Concurrent insert detected for product {}, returning existing summary", productId);
+            return reviewSummaryRepository.findById(productId)
+                    .orElseGet(() -> ReviewSummary.builder()
+                            .productId(productId)
+                            .summaryText(result.getSummaryText())
+                            .pros(result.getPros())
+                            .cons(result.getCons())
+                            .llmModelUsed(llmModel)
+                            .reviewHash(currentHash)
+                            .generatedAt(LocalDateTime.now())
+                            .build());
+        }
+    }
+
+    private ReviewSummary saveOrUpdateSummary(Long productId, Product fallbackProduct, SummaryDTO result, String currentHash) {
+        ReviewSummary existing = reviewSummaryRepository.findById(productId).orElse(null);
+        ReviewSummary summary = (existing != null) ? existing : new ReviewSummary();
+        if (existing == null || summary.getProduct() == null) {
+            Product managedProduct = productRepository.findById(productId).orElse(fallbackProduct);
+            summary.setProduct(managedProduct);
+        }
         summary.setSummaryText(result.getSummaryText());
         summary.setPros(result.getPros());
         summary.setCons(result.getCons());
         summary.setLlmModelUsed(llmModel);
         summary.setReviewHash(currentHash);
         summary.setGeneratedAt(LocalDateTime.now());
-        reviewSummaryRepository.save(summary);
-
-        result.setLlmModelUsed(llmModel);
-        result.setGeneratedAt(summary.getGeneratedAt());
-        result.setCached(false);
-        return result;
+        ReviewSummary saved = reviewSummaryRepository.save(summary);
+        return saved != null ? saved : summary;
     }
 
     /**

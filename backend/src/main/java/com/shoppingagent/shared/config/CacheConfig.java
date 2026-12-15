@@ -31,7 +31,8 @@ public class CacheConfig {
                 buildCache("categoryFacets", 200, Duration.ofMinutes(30)),
                 buildCache("categoryWeights", 200, Duration.ofMinutes(30)),
                 buildCache("adminSystemStats", 20, Duration.ofMinutes(5)),
-                buildCache("adminDashboardStats", 20, Duration.ofMinutes(5))
+                buildCache("adminDashboardStats", 20, Duration.ofMinutes(5)),
+                buildCache("adminBenchmarkStats", 10, Duration.ofMinutes(5))
         ));
         return manager;
     }

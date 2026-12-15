@@ -853,6 +853,7 @@ public class AdminService {
     }
 
     @Transactional(readOnly = true)
+    @Cacheable(value = "adminBenchmarkStats")
     public BenchmarkStatsDTO getBenchmarkStats() {
         int totalQueries = 31;
         int totalLabels = 0;

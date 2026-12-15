@@ -15,6 +15,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.*;
@@ -95,5 +96,21 @@ public class SearchController {
             result.add(map);
         }
         return ResponseEntity.ok(result);
+    }
+
+    @DeleteMapping("/history")
+    @Transactional
+    @Operation(
+        summary = "Xóa lịch sử tìm kiếm của tài khoản đang đăng nhập",
+        description = "Gỡ liên kết lịch sử tìm kiếm cá nhân của người dùng hiện tại mà vẫn bảo toàn dữ liệu benchmark/audit."
+    )
+    public ResponseEntity<Void> clearSearchHistory(
+            @AuthenticationPrincipal UserPrincipal principal
+    ) {
+        if (principal == null || principal.getId() == null) {
+            return ResponseEntity.status(401).build();
+        }
+        searchQueryRepository.detachUserHistory(principal.getId());
+        return ResponseEntity.noContent().build();
     }
 }
