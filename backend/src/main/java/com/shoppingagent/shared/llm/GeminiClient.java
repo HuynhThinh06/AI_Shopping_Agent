@@ -13,10 +13,13 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 
+import java.net.http.HttpClient;
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -40,6 +43,7 @@ public class GeminiClient implements LlmClient {
     private final EntityManager entityManager;
     private final LlmRequestLogRepository llmRequestLogRepository;
     private final RestClient restClient;
+    private final int timeoutSeconds;
 
     @Value("${llm.gemini.api-key}")
     private String apiKey;
@@ -55,18 +59,50 @@ public class GeminiClient implements LlmClient {
     @Autowired
     public GeminiClient(ObjectMapper objectMapper,
                         EntityManager entityManager,
-                        LlmRequestLogRepository llmRequestLogRepository) {
-        this(objectMapper, entityManager, llmRequestLogRepository, RestClient.create());
+                        LlmRequestLogRepository llmRequestLogRepository,
+                        @Value("${llm.gemini.timeout-seconds:30}") int timeoutSeconds) {
+        this(objectMapper, entityManager, llmRequestLogRepository, buildTimeoutRestClient(timeoutSeconds), timeoutSeconds);
+    }
+
+    GeminiClient(ObjectMapper objectMapper,
+                 EntityManager entityManager,
+                 LlmRequestLogRepository llmRequestLogRepository) {
+        this(objectMapper, entityManager, llmRequestLogRepository, buildTimeoutRestClient(30), 30);
     }
 
     GeminiClient(ObjectMapper objectMapper,
                  EntityManager entityManager,
                  LlmRequestLogRepository llmRequestLogRepository,
                  RestClient restClient) {
+        this(objectMapper, entityManager, llmRequestLogRepository, restClient, 30);
+    }
+
+    GeminiClient(ObjectMapper objectMapper,
+                 EntityManager entityManager,
+                 LlmRequestLogRepository llmRequestLogRepository,
+                 RestClient restClient,
+                 int timeoutSeconds) {
         this.objectMapper = objectMapper;
         this.entityManager = entityManager;
         this.llmRequestLogRepository = llmRequestLogRepository;
         this.restClient = restClient;
+        this.timeoutSeconds = Math.max(1, timeoutSeconds);
+    }
+
+    static RestClient buildTimeoutRestClient(int timeoutSeconds) {
+        int safeSec = Math.max(1, timeoutSeconds);
+        HttpClient httpClient = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(Math.min(10, safeSec)))
+                .build();
+        JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
+        requestFactory.setReadTimeout(Duration.ofSeconds(safeSec));
+        return RestClient.builder()
+                .requestFactory(requestFactory)
+                .build();
+    }
+
+    int getTimeoutSeconds() {
+        return timeoutSeconds;
     }
 
     private static final List<String> DEFAULT_SPEC_KEYS = List.of(

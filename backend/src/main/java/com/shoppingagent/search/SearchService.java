@@ -170,6 +170,9 @@ public class SearchService {
             } catch (Exception e) {
                 log.warn("[Search] LLM Reranking failed, using DSS ranking: {}", e.getMessage());
                 ranked = fullRanked.stream().limit(request.getTopK()).collect(Collectors.toList());
+                for (int i = 0; i < ranked.size(); i++) {
+                    ranked.get(i).setRankPosition(i + 1);
+                }
             }
         } else {
             ranked = rankingService.rank(candidates, criteria, weights, request.getTopK());

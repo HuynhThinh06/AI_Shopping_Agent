@@ -1,6 +1,6 @@
 -- =============================================================
 --  AI Shopping Agent — PostgreSQL Schema
---  Phiên bản: 2.0 (đã sửa lỗi FK, seed id, bổ sung log columns)
+--  Phiên bản: 3.0 (đồng bộ đầy đủ 18 bảng JPA Hibernate validate)
 --  Target: PostgreSQL 16+ (triển khai thực tế trên Neon Serverless PostgreSQL 18.7)
 -- =============================================================
 
@@ -66,19 +66,22 @@ COMMENT ON COLUMN "ranking_weights"."weight"   IS 'Giá trị 0.00 – 1.00; t�
 -- Bảng trung tâm, chứa tất cả sản phẩm mọi ngành hàng
 -- -------------------------------------------------------------
 CREATE TABLE "products" (
-  "id"           SERIAL        PRIMARY KEY,
-  "category_id"  INTEGER       NOT NULL,
-  "sku"          VARCHAR(100)  UNIQUE,
-  "name"         VARCHAR(500)  NOT NULL,
-  "brand"        VARCHAR(100),
-  "price"        BIGINT        NOT NULL CHECK ("price" >= 0),
-  "product_url"  TEXT,
-  "avg_rating"   DECIMAL(3,2)  CHECK ("avg_rating" >= 0 AND "avg_rating" <= 5),
-  "review_count" INTEGER       DEFAULT 0,
-  "specs"        JSONB         NOT NULL DEFAULT '{}',
-  "is_active"    BOOLEAN       DEFAULT TRUE,
-  "created_at"   TIMESTAMP     DEFAULT NOW(),
-  "updated_at"   TIMESTAMP     DEFAULT NOW()
+  "id"               BIGSERIAL     PRIMARY KEY,
+  "category_id"      INTEGER       NOT NULL,
+  "sku"              VARCHAR(100)  UNIQUE,
+  "name"             VARCHAR(500)  NOT NULL,
+  "brand"            VARCHAR(100),
+  "stock_quantity"   INTEGER       NOT NULL DEFAULT 0,
+  "price"            BIGINT        NOT NULL CHECK ("price" >= 0),
+  "original_price"   BIGINT,
+  "price_updated_at" TIMESTAMP,
+  "product_url"      TEXT,
+  "avg_rating"       DECIMAL(3,2)  CHECK ("avg_rating" >= 0 AND "avg_rating" <= 5),
+  "review_count"     INTEGER       DEFAULT 0,
+  "specs"            JSONB         NOT NULL DEFAULT '{}',
+  "is_active"        BOOLEAN       DEFAULT TRUE,
+  "created_at"       TIMESTAMP     DEFAULT NOW(),
+  "updated_at"       TIMESTAMP     DEFAULT NOW()
 );
 
 COMMENT ON TABLE  "products"               IS 'Bảng trung tâm, lưu mọi sản phẩm thuộc mọi ngành hàng (laptop + điện thoại).';
@@ -95,10 +98,11 @@ COMMENT ON COLUMN "products"."updated_at"  IS 'Spring Boot @UpdateTimestamp';
 -- Ảnh sản phẩm (1 sản phẩm có nhiều ảnh)
 -- -------------------------------------------------------------
 CREATE TABLE "product_images" (
-  "id"         SERIAL   PRIMARY KEY,
-  "product_id" INTEGER  NOT NULL,
-  "image_url"  TEXT     NOT NULL,
-  "is_primary" BOOLEAN  DEFAULT FALSE
+  "id"            SERIAL   PRIMARY KEY,
+  "product_id"    BIGINT   NOT NULL,
+  "image_url"     TEXT     NOT NULL,
+  "is_primary"    BOOLEAN  DEFAULT FALSE,
+  "display_order" INTEGER  DEFAULT 0
 );
 
 -- -------------------------------------------------------------
@@ -106,8 +110,9 @@ CREATE TABLE "product_images" (
 -- Đánh giá của người dùng về sản phẩm
 -- -------------------------------------------------------------
 CREATE TABLE "reviews" (
-  "id"            SERIAL       PRIMARY KEY,
-  "product_id"    INTEGER      NOT NULL,
+  "id"            BIGSERIAL    PRIMARY KEY,
+  "product_id"    BIGINT       NOT NULL,
+  "user_id"       INTEGER      NOT NULL,
   "reviewer_name" VARCHAR(255),
   "content"       TEXT         NOT NULL,
   "rating"        SMALLINT     CHECK ("rating" >= 1 AND "rating" <= 5),
@@ -127,20 +132,20 @@ COMMENT ON COLUMN "reviews"."updated_at" IS 'Spring Boot @UpdateTimestamp';
 -- Cache kết quả tóm tắt review do LLM sinh ra (quan hệ 1-1 với products)
 -- -------------------------------------------------------------
 CREATE TABLE "review_summaries" (
-  "product_id"               INTEGER   PRIMARY KEY,
+  "product_id"               BIGINT       PRIMARY KEY,
   "summary_text"             TEXT,
   "pros"                     TEXT,
   "cons"                     TEXT,
   "llm_model_used"           VARCHAR(100),
-  "review_count_at_generate" INTEGER,
-  "generated_at"             TIMESTAMP DEFAULT NOW()
+  "review_hash"              VARCHAR(64)  NOT NULL,
+  "generated_at"             TIMESTAMP    DEFAULT NOW()
 );
 
-COMMENT ON TABLE  "review_summaries"                            IS 'Cache kết quả tóm tắt review do LLM sinh ra, tránh gọi API lặp lại.';
-COMMENT ON COLUMN "review_summaries"."product_id"               IS 'Vừa là PK vừa là FK → products.id (quan hệ 1-1 optional)';
-COMMENT ON COLUMN "review_summaries"."pros"                     IS 'Danh sách ưu điểm LLM tổng hợp';
-COMMENT ON COLUMN "review_summaries"."cons"                     IS 'Danh sách nhược điểm LLM tổng hợp';
-COMMENT ON COLUMN "review_summaries"."review_count_at_generate" IS 'So sánh với products.review_count để quyết định có cần gọi LLM tóm tắt lại không';
+COMMENT ON TABLE  "review_summaries"                IS 'Cache kết quả tóm tắt review do LLM sinh ra, tránh gọi API lặp lại.';
+COMMENT ON COLUMN "review_summaries"."product_id"   IS 'Vừa là PK vừa là FK → products.id (quan hệ 1-1 optional)';
+COMMENT ON COLUMN "review_summaries"."pros"         IS 'Danh sách ưu điểm LLM tổng hợp';
+COMMENT ON COLUMN "review_summaries"."cons"         IS 'Danh sách nhược điểm LLM tổng hợp';
+COMMENT ON COLUMN "review_summaries"."review_hash"  IS 'SHA-256 fingerprint của tập review để kiểm tra cache hit/miss';
 
 -- -------------------------------------------------------------
 -- BẢNG 8: users
@@ -170,7 +175,7 @@ COMMENT ON COLUMN "users"."updated_at"   IS 'Spring Boot @UpdateTimestamp';
 CREATE TABLE "user_favorites" (
   "id"         SERIAL    PRIMARY KEY,
   "user_id"    INTEGER   NOT NULL,
-  "product_id" INTEGER   NOT NULL,
+  "product_id" BIGINT    NOT NULL,
   "created_at" TIMESTAMP DEFAULT NOW()
 );
 
@@ -179,7 +184,7 @@ CREATE TABLE "user_favorites" (
 -- Lịch sử truy vấn tìm kiếm (cả khách và user đăng nhập)
 -- -------------------------------------------------------------
 CREATE TABLE "search_queries" (
-  "id"                  SERIAL    PRIMARY KEY,
+  "id"                  BIGSERIAL PRIMARY KEY,
   "user_id"             INTEGER,
   "session_id"          VARCHAR(100),
   "query_text"          TEXT      NOT NULL,
@@ -200,11 +205,12 @@ COMMENT ON COLUMN "search_queries"."is_test_query"        IS 'TRUE nếu thuộc
 -- Kết quả xếp hạng trả về cho mỗi truy vấn (N-N)
 -- -------------------------------------------------------------
 CREATE TABLE "search_results" (
-  "id"            SERIAL        PRIMARY KEY,
-  "query_id"      INTEGER       NOT NULL,
-  "product_id"    INTEGER       NOT NULL,
-  "rank_position" SMALLINT      NOT NULL,
-  "score"         DECIMAL(6,4)  NOT NULL
+  "id"            BIGSERIAL        PRIMARY KEY,
+  "query_id"      BIGINT           NOT NULL,
+  "product_id"    BIGINT           NOT NULL,
+  "rank_position" INTEGER          NOT NULL,
+  "score"         DOUBLE PRECISION NOT NULL,
+  "reasoning"     TEXT
 );
 
 COMMENT ON TABLE "search_results" IS 'Sản phẩm nào được trả về cho truy vấn nào, hạng mấy, điểm tổng hợp bao nhiêu.';
@@ -215,8 +221,8 @@ COMMENT ON TABLE "search_results" IS 'Sản phẩm nào được trả về cho 
 -- -------------------------------------------------------------
 CREATE TABLE "ground_truth_labels" (
   "id"          SERIAL   PRIMARY KEY,
-  "query_id"    INTEGER  NOT NULL,
-  "product_id"  INTEGER  NOT NULL,
+  "query_id"    BIGINT   NOT NULL,
+  "product_id"  BIGINT   NOT NULL,
   "is_relevant" BOOLEAN  NOT NULL
 );
 
@@ -227,8 +233,8 @@ COMMENT ON TABLE "ground_truth_labels" IS 'Nhãn đúng/sai do người gán tay
 -- Log toàn bộ request/response gọi LLM API
 -- -------------------------------------------------------------
 CREATE TABLE "llm_request_logs" (
-  "id"           SERIAL       PRIMARY KEY,
-  "query_id"     INTEGER,
+  "id"           BIGSERIAL    PRIMARY KEY,
+  "query_id"     BIGINT,
   "request_type" VARCHAR(50)  NOT NULL,
   "prompt_text"  TEXT,
   "response_text" TEXT,
@@ -239,7 +245,7 @@ CREATE TABLE "llm_request_logs" (
   "created_at"   TIMESTAMP    DEFAULT NOW()
 );
 
-COMMENT ON COLUMN "llm_request_logs"."request_type" IS 'extract_query / summarize_review';
+COMMENT ON COLUMN "llm_request_logs"."request_type" IS 'extract_query / summarize_review / RERANK / ask_product_ai';
 COMMENT ON COLUMN "llm_request_logs"."status"       IS 'success / failed / retried';
 COMMENT ON COLUMN "llm_request_logs"."latency_ms"   IS 'Thời gian gọi LLM (ms), đo từ lúc gửi đến khi nhận response';
 COMMENT ON COLUMN "llm_request_logs"."tokens_used"  IS 'Tổng số token tiêu thụ (Gemini trả về trong usageMetadata)';
@@ -262,6 +268,78 @@ CREATE TABLE IF NOT EXISTS "admin_audit_logs" (
 );
 
 COMMENT ON TABLE "admin_audit_logs" IS 'Nhật ký thao tác quản trị (CRUD sản phẩm, ngành hàng, trọng số, review, user, bulk action).';
+
+-- -------------------------------------------------------------
+-- BẢNG 15: user_sessions
+-- Quản lý phiên đăng nhập & Refresh Token Rotation (RTR)
+-- -------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS "user_sessions" (
+  "id"             BIGSERIAL     PRIMARY KEY,
+  "user_id"        INTEGER       NOT NULL,
+  "token_hash"     VARCHAR(64)   NOT NULL,
+  "device_info"    VARCHAR(255),
+  "ip_address"     VARCHAR(64),
+  "expires_at"     TIMESTAMP     NOT NULL,
+  "is_revoked"     BOOLEAN       NOT NULL DEFAULT FALSE,
+  "created_at"     TIMESTAMP     DEFAULT NOW(),
+  "last_active_at" TIMESTAMP     DEFAULT NOW()
+);
+
+-- -------------------------------------------------------------
+-- BẢNG 16: email_verifications
+-- Mã OTP xác thực đăng ký và khôi phục mật khẩu
+-- -------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS "email_verifications" (
+  "id"                   BIGSERIAL    PRIMARY KEY,
+  "email"                VARCHAR(255) NOT NULL,
+  "otp_hash"             VARCHAR(64)  NOT NULL,
+  "type"                 VARCHAR(50)  NOT NULL,
+  "registration_payload" TEXT,
+  "expires_at"           TIMESTAMP    NOT NULL,
+  "attempts"             INTEGER      NOT NULL DEFAULT 0,
+  "resend_count"         INTEGER      NOT NULL DEFAULT 0,
+  "last_sent_at"         TIMESTAMP,
+  "is_used"              BOOLEAN      NOT NULL DEFAULT FALSE,
+  "created_at"           TIMESTAMP    DEFAULT NOW()
+);
+
+-- -------------------------------------------------------------
+-- BẢNG 17: product_offers
+-- Đối soát giá đa nhà bán lẻ (TGDĐ, FPT Shop, CellphoneS...)
+-- -------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS "product_offers" (
+  "id"             BIGSERIAL     PRIMARY KEY,
+  "product_id"     BIGINT        NOT NULL,
+  "retailer_code"  VARCHAR(30)   NOT NULL,
+  "retailer_name"  VARCHAR(100)  NOT NULL,
+  "product_url"    VARCHAR(1000) NOT NULL,
+  "retailer_sku"   VARCHAR(120),
+  "price"          BIGINT        NOT NULL,
+  "original_price" BIGINT,
+  "in_stock"       BOOLEAN       NOT NULL DEFAULT TRUE,
+  "is_active"      BOOLEAN       NOT NULL DEFAULT TRUE,
+  "last_synced_at" TIMESTAMP,
+  "last_sync_note" VARCHAR(255),
+  "created_at"     TIMESTAMP     DEFAULT NOW(),
+  "updated_at"     TIMESTAMP     DEFAULT NOW(),
+  CONSTRAINT "uk_product_offers_url" UNIQUE ("product_url")
+);
+
+-- -------------------------------------------------------------
+-- BẢNG 18: product_price_history
+-- Biến động giá theo ngày của từng sản phẩm
+-- -------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS "product_price_history" (
+  "id"             BIGSERIAL    PRIMARY KEY,
+  "product_id"     BIGINT       NOT NULL,
+  "recorded_date"  DATE         NOT NULL,
+  "price"          BIGINT       NOT NULL,
+  "original_price" BIGINT,
+  "source"         VARCHAR(30)  NOT NULL,
+  "note"           VARCHAR(255),
+  "recorded_at"    TIMESTAMP    NOT NULL,
+  CONSTRAINT "uk_price_history_product_date" UNIQUE ("product_id", "recorded_date")
+);
 
 -- =============================================================
 -- INDEXES
@@ -302,6 +380,15 @@ CREATE INDEX IF NOT EXISTS "idx_search_results_query_id" ON "search_results" ("q
 -- llm_request_logs: tra cứu log theo query
 CREATE INDEX IF NOT EXISTS "idx_llm_request_logs_query_id" ON "llm_request_logs" ("query_id");
 
+-- user_sessions, email_verifications, product_offers, product_price_history
+CREATE INDEX IF NOT EXISTS "idx_user_sessions_token_hash" ON "user_sessions" ("token_hash");
+CREATE INDEX IF NOT EXISTS "idx_user_sessions_user_id" ON "user_sessions" ("user_id");
+CREATE INDEX IF NOT EXISTS "idx_email_verif_email" ON "email_verifications" ("email");
+CREATE INDEX IF NOT EXISTS "idx_email_verif_type" ON "email_verifications" ("type");
+CREATE INDEX IF NOT EXISTS "idx_product_offers_product" ON "product_offers" ("product_id");
+CREATE INDEX IF NOT EXISTS "idx_product_offers_retailer" ON "product_offers" ("retailer_code");
+CREATE INDEX IF NOT EXISTS "idx_price_history_product_date" ON "product_price_history" ("product_id", "recorded_date");
+
 -- =============================================================
 -- FOREIGN KEYS
 -- =============================================================
@@ -323,6 +410,9 @@ ALTER TABLE "product_images"
 
 ALTER TABLE "reviews"
   ADD FOREIGN KEY ("product_id") REFERENCES "products" ("id") DEFERRABLE INITIALLY IMMEDIATE;
+
+ALTER TABLE "reviews"
+  ADD FOREIGN KEY ("user_id") REFERENCES "users" ("id") DEFERRABLE INITIALLY IMMEDIATE;
 
 -- ✅ ĐÚNG CHIỀU: review_summaries → products (quan hệ 1-1 optional)
 ALTER TABLE "review_summaries"
@@ -351,6 +441,15 @@ ALTER TABLE "ground_truth_labels"
 
 ALTER TABLE "llm_request_logs"
   ADD FOREIGN KEY ("query_id") REFERENCES "search_queries" ("id") DEFERRABLE INITIALLY IMMEDIATE;
+
+ALTER TABLE "user_sessions"
+  ADD FOREIGN KEY ("user_id") REFERENCES "users" ("id") DEFERRABLE INITIALLY IMMEDIATE;
+
+ALTER TABLE "product_offers"
+  ADD FOREIGN KEY ("product_id") REFERENCES "products" ("id") DEFERRABLE INITIALLY IMMEDIATE;
+
+ALTER TABLE "product_price_history"
+  ADD FOREIGN KEY ("product_id") REFERENCES "products" ("id") DEFERRABLE INITIALLY IMMEDIATE;
 
 -- =============================================================
 -- SEED DATA (dữ liệu khởi tạo mặc định)

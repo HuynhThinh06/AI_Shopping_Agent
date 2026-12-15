@@ -649,7 +649,15 @@ export const SearchResultsPage: React.FC = () => {
       }
 
       const isIos = osStr.includes('ios') || brandStr.includes('iphone') || nameStr.includes('iphone');
-      const cpuStr = `${sp.cpu || sp.chipset || ''} ${nameStr}`.toLowerCase();
+      const rawChip = String(sp.cpu || sp.chipset || '').toLowerCase();
+      const cpuStr = `${rawChip} ${nameStr}`.toLowerCase();
+      const isAppleDevice =
+        isIos ||
+        brandStr.includes('apple') ||
+        brandStr.includes('mac') ||
+        nameStr.includes('macbook') ||
+        rawChip.includes('apple') ||
+        rawChip.includes('bionic');
 
       let ramVal = typeof sp.ram === 'number' ? sp.ram : parseFloat(String(sp.ram || ''));
       if (Number.isNaN(ramVal)) {
@@ -670,10 +678,24 @@ export const SearchResultsPage: React.FC = () => {
       const storageScore = stoGb >= 512 ? 0.95 : stoGb >= 256 ? 0.85 : stoGb >= 128 ? 0.70 : stoGb >= 64 ? 0.45 : 0.25;
 
       let chipScore = 0.5;
-      if (/(a19|a18\s*pro|m5|m4|m3\s*pro|snapdragon\s*8\s*(elite|gen\s*[34])|dimensity\s*9[345]00|exynos\s*2[456]00|ultra\s*9|i9|ryzen\s*9)/.test(cpuStr)) chipScore = 1.0;
-      else if (/(a18|a17|m3|m2|snapdragon\s*8|snapdragon\s*7|dimensity\s*9|dimensity\s*8|dimensity\s*7400|dimensity\s*7100|exynos\s*1[45]80|ultra\s*7|core\s*7|i7|ryzen\s*7)/.test(cpuStr)) chipScore = 0.85;
-      else if (/(a16|m1|snapdragon\s*6|dimensity\s*[67]|exynos\s*13|helio\s*g[12]00|ultra\s*5|core\s*5|i5|ryzen\s*5)/.test(cpuStr)) chipScore = 0.68;
-      else if (/(unisoc\s*t1|unisoc\s*ums)/.test(cpuStr)) chipScore = 0.15;
+      if (
+        (isAppleDevice && /(?<![a-z0-9])(a19|a18(?:\s*pro)?|m[45]|m3\s*(?:pro|max))(?![a-z0-9])/.test(cpuStr)) ||
+        /(snapdragon\s*8\s*(elite|gen\s*[34])|dimensity\s*9[345]00|exynos\s*2[456]00|ultra\s*9|i9|ryzen\s*9)/.test(cpuStr)
+      ) {
+        chipScore = 1.0;
+      } else if (
+        (isAppleDevice && /(?<![a-z0-9])(a17|a16|m3|m2)(?![a-z0-9])/.test(cpuStr)) ||
+        /(snapdragon\s*8|snapdragon\s*7|dimensity\s*9|dimensity\s*8|dimensity\s*7400|dimensity\s*7100|exynos\s*1[45]80|ultra\s*7|core\s*7|i7|ryzen\s*7)/.test(cpuStr)
+      ) {
+        chipScore = 0.85;
+      } else if (
+        (isAppleDevice && /(?<![a-z0-9])m1(?![a-z0-9])/.test(cpuStr)) ||
+        /(snapdragon\s*6|dimensity\s*[67]|exynos\s*13|helio\s*g[12]00|ultra\s*5|core\s*5|i5|ryzen\s*5)/.test(cpuStr)
+      ) {
+        chipScore = 0.68;
+      } else if (/(unisoc\s*t1|unisoc\s*ums)/.test(cpuStr)) {
+        chipScore = 0.15;
+      }
 
       const hzDirect = typeof sp.refresh_rate === 'number' ? sp.refresh_rate : parseFloat(String(sp.refresh_rate || ''));
       const hzMatch = String(sp.refresh_rate || sp.screen || sp.display || '').match(/(\d+)\s*hz/i);
