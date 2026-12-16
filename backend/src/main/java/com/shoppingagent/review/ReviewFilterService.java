@@ -114,12 +114,34 @@ public class ReviewFilterService {
         return true;
     }
 
-    /** TRUE nếu ký tự đầu tiên chiếm > MAX_REPEAT_RATIO tổng độ dài */
+    /** TRUE nếu bất kỳ ký tự nào (bỏ khoảng trắng) chiếm > MAX_REPEAT_RATIO hoặc lặp liên tiếp >= 6 lần */
     private boolean hasExcessiveRepeat(String text) {
-        if (text.length() < 4) return false;
-        char first = text.charAt(0);
-        long sameCount = text.chars().filter(c -> c == first).count();
-        return (double) sameCount / text.length() > MAX_REPEAT_RATIO;
+        String compact = text.replaceAll("\\s+", "");
+        if (compact.length() < 4) return false;
+        java.util.Map<Integer, Long> freq = new java.util.HashMap<>();
+        int maxConsecutive = 1;
+        int currentConsecutive = 1;
+        int prevChar = -1;
+        for (int i = 0; i < compact.length(); ) {
+            int cp = compact.codePointAt(i);
+            int normCp = Character.toLowerCase(cp);
+            freq.merge(normCp, 1L, Long::sum);
+            if (normCp == prevChar) {
+                currentConsecutive++;
+                if (currentConsecutive > maxConsecutive) {
+                    maxConsecutive = currentConsecutive;
+                }
+            } else {
+                currentConsecutive = 1;
+                prevChar = normCp;
+            }
+            i += Character.charCount(cp);
+        }
+        if (maxConsecutive >= 6) {
+            return true;
+        }
+        long maxCount = freq.values().stream().mapToLong(Long::longValue).max().orElse(0L);
+        return (double) maxCount / compact.length() > MAX_REPEAT_RATIO;
     }
 
     /** TRUE nếu > 70% chữ cái trong text là chữ HOA (tính trên tập chữ cái) */

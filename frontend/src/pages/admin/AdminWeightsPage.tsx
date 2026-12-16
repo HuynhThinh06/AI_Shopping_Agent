@@ -286,7 +286,7 @@ export const AdminWeightsPage: React.FC = () => {
                   className="w-full h-2 bg-warm-border-subtle rounded-lg appearance-none cursor-pointer accent-warm-primary"
                 />
                 <div className="text-[10px] text-warm-muted mt-1">
-                  Sản phẩm giá thấp hơn sẽ nhận điểm cao hơn thông qua chuẩn hóa Norm(1/price).
+                  Chuẩn hóa giá theo thang logarit Norm(-ln(price)) hoặc tiệm cận Gaussian theo ngân sách mục tiêu.
                 </div>
               </div>
 
@@ -308,7 +308,7 @@ export const AdminWeightsPage: React.FC = () => {
                   className="w-full h-2 bg-warm-border-subtle rounded-lg appearance-none cursor-pointer accent-warm-primary"
                 />
                 <div className="text-[10px] text-warm-muted mt-1">
-                  Chuẩn hóa điểm rating người dùng thực tế Norm(avgRating).
+                  Chuẩn hóa Min-Max điểm đánh giá đã làm mịn Bayesian Rating Smoothing (m = 10).
                 </div>
               </div>
 
@@ -330,7 +330,7 @@ export const AdminWeightsPage: React.FC = () => {
                   className="w-full h-2 bg-warm-border-subtle rounded-lg appearance-none cursor-pointer accent-warm-primary"
                 />
                 <div className="text-[10px] text-warm-muted mt-1">
-                  Tỷ lệ thông số phần cứng của sản phẩm khớp với yêu cầu trích xuất từ câu hỏi.
+                  Kết hợp mức khớp thông số yêu cầu và điểm năng lực phần cứng theo Persona (SpecCapability).
                 </div>
               </div>
             </div>

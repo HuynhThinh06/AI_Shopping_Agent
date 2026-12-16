@@ -99,18 +99,35 @@ export const AdminAuditLogsPage: React.FC = () => {
   const [toDate, setToDate] = useState<string>('');
   const [keyword, setKeyword] = useState<string>('');
 
-  const fetchLogs = async (pageIdx = page) => {
+  const fetchLogs = async (
+    pageIdx = page,
+    overrides?: Partial<{
+      entityType: string;
+      action: string;
+      admin: string;
+      fromDate: string;
+      toDate: string;
+      keyword: string;
+    }>
+  ) => {
     setLoading(true);
     try {
+      const nextEntityType = overrides?.entityType !== undefined ? overrides.entityType : entityType;
+      const nextAction = overrides?.action !== undefined ? overrides.action : action;
+      const nextAdmin = overrides?.admin !== undefined ? overrides.admin : admin;
+      const nextFrom = overrides?.fromDate !== undefined ? overrides.fromDate : fromDate;
+      const nextTo = overrides?.toDate !== undefined ? overrides.toDate : toDate;
+      const nextKeyword = overrides?.keyword !== undefined ? overrides.keyword : keyword;
+
       const res = await getAuditLogs({
         page: pageIdx,
         size: 20,
-        entityType,
-        action,
-        admin,
-        from: fromDate || undefined,
-        to: toDate || undefined,
-        keyword,
+        entityType: nextEntityType,
+        action: nextAction,
+        admin: nextAdmin,
+        from: nextFrom || undefined,
+        to: nextTo || undefined,
+        keyword: nextKeyword,
       });
       setLogs(res.content || []);
       setTotalPages(Math.max(1, res.totalPages || 1));
@@ -140,7 +157,14 @@ export const AdminAuditLogsPage: React.FC = () => {
     setToDate('');
     setKeyword('');
     setPage(0);
-    setTimeout(() => fetchLogs(0), 0);
+    fetchLogs(0, {
+      entityType: 'ALL',
+      action: 'ALL',
+      admin: '',
+      fromDate: '',
+      toDate: '',
+      keyword: '',
+    });
   };
 
   return (

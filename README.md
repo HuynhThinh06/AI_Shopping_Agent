@@ -19,25 +19,24 @@ Hệ thống **AI Shopping Agent** là một trợ lý tư vấn mua sắm thôn
 ## 🏗️ Kiến trúc hệ thống
 
 ```
-┌─────────────────────────────────────────────────────┐
-│             React 18 + TypeScript (Vite)             │
-│    SearchPage · ResultsPage · ProductDetailPage      │
-└────────────────────────┬────────────────────────────┘
-                         │ REST API (:8080/api)
-┌────────────────────────▼────────────────────────────┐
-│           Spring Boot 4 — Layered Monolith           │
-│  ┌──────────────┐  ┌─────────────┐  ┌────────────┐  │
-│  │ QueryParser  │  │   Ranker    │  │ Summarizer │  │
-│  │  (LLM API)   │  │  (Weighted  │  │ (LLM API   │  │
-│  │              │  │   Scoring)  │  │ + Cache)   │  │
-│  └──────────────┘  └─────────────┘  └────────────┘  │
-└────────────────────────┬────────────────────────────┘
-                         │ JDBC / JPA
-┌────────────────────────▼────────────────────────────┐
-│                  PostgreSQL 16                       │
-└─────────────────────────────────────────────────────┘
-                         ↕ HTTPS
-              Google Gemini 3.8 Flash API
+┌──────────────────────────────────────────────────────────┐
+│          React 19 + TypeScript + Tailwind CSS (Vite)     │
+│   SearchPage · SearchResultsPage · ProductDetail · Admin │
+└────────────────────────────┬─────────────────────────────┘
+                             │ REST API (:8080/api)
+┌────────────────────────────▼─────────────────────────────┐
+│             Spring Boot 4 — Layered Monolith             │
+│  ┌──────────────┐  ┌────────────────┐  ┌──────────────┐  │
+│  │ QueryParser  │  │ Ranking & MCDM │  │  Summarizer  │  │
+│  │  + Validator │  │ + LLM Rerank   │  │ (LLM + Cache)│  │
+│  └──────────────┘  └────────────────┘  └──────────────┘  │
+└────────────────────────────┬─────────────────────────────┘
+                             │ JDBC / JPA
+┌────────────────────────────▼─────────────────────────────┐
+│            PostgreSQL 16+ / Neon Serverless              │
+└──────────────────────────────────────────────────────────┘
+                             ↕ HTTPS
+         Google Gemini API (gemini-3.5-flash-lite)
 ```
 
 ---
@@ -46,10 +45,10 @@ Hệ thống **AI Shopping Agent** là một trợ lý tư vấn mua sắm thôn
 
 | Tầng | Công nghệ |
 |---|---|
-| **Backend** | Java 21, Spring Boot 4, Spring Data JPA, Spring Validation |
-| **Database** | PostgreSQL 16 |
-| **LLM** | Google Gemini 3.8 Flash API  |
-| **Frontend** | React 18, TypeScript, Vite, Ant Design, TanStack Query |
+| **Backend** | Java 21, Spring Boot 4.0, Spring Data JPA, Spring Security (JWT + Refresh Token Rotation), Spring Cache (Caffeine), Spring Validation |
+| **Database** | PostgreSQL 16+ / Neon Serverless PostgreSQL (18 bảng với GIN JSONB index) |
+| **LLM** | Google Gemini API (`gemini-3.5-flash-lite` mặc định, Structured Output, timeout 30s) |
+| **Frontend** | React 19.2, TypeScript 6.0, Vite 8.3, Tailwind CSS 3.4, lucide-react, Recharts, Axios + queryCache |
 | **API Docs** | SpringDoc OpenAPI 3 (Swagger UI) |
 | **DevOps** | Docker, Docker Compose |
 | **VCS** | Git + GitHub |
@@ -200,6 +199,10 @@ psql -U postgres -d shopping_agent -f ../Database_NV.sql
 | `DB_USER` | Username PostgreSQL | `postgres` |
 | `DB_PASSWORD` | Password PostgreSQL | *(bắt buộc)* |
 | `DB_PORT` | Port PostgreSQL | `5432` |
+| `JWT_SECRET` | Secret ký JWT access/refresh token (HS256) | *(bắt buộc prod)* |
+| `OTP_SECRET` | Secret HMAC tạo OTP xác thực email | *(bắt buộc prod)* |
+| `COOKIE_SECURE` | Bật flag `Secure` cho refresh-token cookie | `true` (prod) / `false` (dev) |
+| `CORS_ALLOWED_ORIGINS` | Danh sách origin frontend được phép CORS | `http://localhost:3000,...` |
 | `BACKEND_PORT` | Port Spring Boot | `8080` |
 | `FRONTEND_PORT` | Port Nginx (Docker) | `3000` |
 | `SPRING_PROFILES_ACTIVE` | Spring profile | `dev` |

@@ -20,19 +20,16 @@ import {
   Trash2,
 } from 'lucide-react';
 
-const VN_PHONE_REGEX = /^(0|\+84)(3[2-9]|5[2689]|7[06-9]|8[1-9]|9[0-9])[0-9]{7}$/;
-
 export const SettingsPage: React.FC = () => {
   const currentUser = getAuthUser();
   const [name, setName] = useState(currentUser?.name || '');
   const [email] = useState(currentUser?.email || '');
-  const [phone, setPhone] = useState(currentUser?.phone || '');
   const [priority, setPriority] = useState<AiPreferences['priority']>(() => getAiPreferences().priority);
   const [defaultCategory, setDefaultCategory] = useState<string>(() => getAiPreferences().defaultCategory);
   const [categories, setCategories] = useState<Category[]>([]);
   const [isSaving, setIsSaving] = useState(false);
   const [saved, setSaved] = useState(false);
-  const [errors, setErrors] = useState<{ name?: string; phone?: string; general?: string }>({});
+  const [errors, setErrors] = useState<{ name?: string; general?: string }>({});
 
   // Đổi mật khẩu an toàn
   const [currentPassword, setCurrentPassword] = useState('');
@@ -45,10 +42,12 @@ export const SettingsPage: React.FC = () => {
   const [sessions, setSessions] = useState<UserSessionDTO[]>([]);
   const [isLoadingSessions, setIsLoadingSessions] = useState<boolean>(false);
   const [sessionMessage, setSessionMessage] = useState<string | null>(null);
+  const [sessionError, setSessionError] = useState<string | null>(null);
 
   const loadSessions = async () => {
     if (!currentUser?.email) return;
     setIsLoadingSessions(true);
+    setSessionError(null);
     try {
       const list = await authApi.getSessions();
       setSessions(list);
@@ -82,40 +81,39 @@ export const SettingsPage: React.FC = () => {
 
   const handleRevokeSession = async (sessionId: number) => {
     if (!window.confirm('Bạn có chắc chắn muốn đăng xuất khỏi phiên đăng nhập này?')) return;
+    setSessionError(null);
+    setSessionMessage(null);
     try {
       await authApi.revokeSession(sessionId);
       setSessions((prev) => prev.filter((s) => s.id !== sessionId));
       setSessionMessage(`Đã thu hồi phiên làm việc #${sessionId}`);
       setTimeout(() => setSessionMessage(null), 3500);
     } catch (err: any) {
-      alert(err?.response?.data?.message || 'Không thể thu hồi phiên đăng nhập');
+      setSessionError(err?.response?.data?.message || 'Không thể thu hồi phiên đăng nhập');
     }
   };
 
   const handleRevokeOtherSessions = async () => {
     if (!window.confirm('Bạn có chắc muốn đăng xuất khỏi tất cả các thiết bị khác ngoài thiết bị này?')) return;
+    setSessionError(null);
+    setSessionMessage(null);
     try {
       await authApi.revokeOtherSessions();
       await loadSessions();
       setSessionMessage('Đã đăng xuất thành công khỏi tất cả các thiết bị khác!');
       setTimeout(() => setSessionMessage(null), 3500);
     } catch (err: any) {
-      alert(err?.response?.data?.message || 'Không thể đăng xuất các thiết bị khác');
+      setSessionError(err?.response?.data?.message || 'Không thể đăng xuất các thiết bị khác');
     }
   };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    const newErrors: { name?: string; phone?: string; general?: string } = {};
+    const newErrors: { name?: string; general?: string } = {};
 
     const trimmedName = name.trim();
     if (!trimmedName || trimmedName.length < 2) {
       newErrors.name = 'Tên hiển thị phải có ít nhất 2 ký tự.';
-    }
-
-    const cleanPhone = phone.replace(/[\s.-]/g, '');
-    if (cleanPhone && !VN_PHONE_REGEX.test(cleanPhone)) {
-      newErrors.phone = 'Số điện thoại không hợp lệ (Phải gồm 10 số thuộc đầu số 03x, 05x, 07x, 08x, 09x).';
     }
 
     if (Object.keys(newErrors).length > 0) {
@@ -151,7 +149,6 @@ export const SettingsPage: React.FC = () => {
         saveAuthUser({
           name: resolvedName,
           email: lockedEmail,
-          phone: cleanPhone || undefined,
           avatarText: initials,
           role: resolvedRole,
         });
@@ -281,30 +278,6 @@ export const SettingsPage: React.FC = () => {
                 disabled
                 className="w-full px-3 py-2 rounded-xl border-2 border-warm-text/40 bg-warm-subtle text-warm-muted text-xs font-bold cursor-not-allowed"
               />
-            </div>
-
-            <div>
-              <label className="block text-xs font-black text-warm-text mb-1">Số điện thoại</label>
-              <input
-                type="tel"
-                value={phone}
-                onChange={(e) => {
-                  setPhone(e.target.value);
-                  if (errors.phone) setErrors((prev) => ({ ...prev, phone: undefined }));
-                }}
-                placeholder="0988 123 456"
-                className={`w-full px-3 py-2 rounded-xl border-2 text-xs font-bold focus:outline-none ${
-                  errors.phone
-                    ? 'border-rose-500 bg-rose-50 text-rose-900'
-                    : 'border-warm-text bg-warm-bg text-warm-text'
-                }`}
-              />
-              {errors.phone && (
-                <p className="text-[11px] text-rose-600 font-bold mt-1 flex items-center gap-1">
-                  <AlertCircle className="w-3 h-3 shrink-0" />
-                  <span>{errors.phone}</span>
-                </p>
-              )}
             </div>
 
             <div>
@@ -517,6 +490,13 @@ export const SettingsPage: React.FC = () => {
           <div className="p-3 rounded-xl bg-emerald-50 border-2 border-emerald-400 text-emerald-800 text-xs font-bold flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
             <span>{sessionMessage}</span>
+          </div>
+        )}
+
+        {sessionError && (
+          <div className="p-3 rounded-xl bg-rose-50 border-2 border-rose-400 text-rose-800 text-xs font-bold flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+            <span>{sessionError}</span>
           </div>
         )}
 

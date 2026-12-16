@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useSearchParams, useParams, Link, useNavigate, useLocation } from 'react-router-dom';
 import { apiClient } from '../api/client';
 import { categoryApi } from '../api/categoryApi';
@@ -79,6 +79,7 @@ export const CategoryPage: React.FC = () => {
   const [pageSize, setPageSize] = useState<number>(24);
   const [favorites, setFavorites] = useState<number[]>(() => getFavoriteIds());
   const [compares, setCompares] = useState<number[]>(() => getCompareIds());
+  const loadSeqRef = useRef(0);
 
   // Lắng nghe cập nhật tức thời từ Storage (Compare & Favorites)
   useEffect(() => {
@@ -143,6 +144,7 @@ export const CategoryPage: React.FC = () => {
 
   // Tải danh mục sản phẩm có Persistent SWR Cache (0ms khi chuyển lại hoặc mở lại trình duyệt)
   const loadProducts = async (cat: string) => {
+    const seq = ++loadSeqRef.current;
     const cacheKey = `category_products_${cat}`;
     const cached = queryCache.getPersistent<ProductDetailDTO[]>(cacheKey);
 
@@ -156,24 +158,59 @@ export const CategoryPage: React.FC = () => {
 
     setLoadError(false);
     try {
-      const res = await apiClient.get<PageResponse<ProductDetailDTO>>('/products', {
+      const PAGE_SIZE = 100;
+      const firstRes = await apiClient.get<PageResponse<ProductDetailDTO>>('/products', {
         params: {
           categoryCode: cat,
           page: 0,
-          size: 200,
+          size: PAGE_SIZE,
         },
       });
+      if (seq !== loadSeqRef.current) return;
 
-      const list = res.data.content || [];
+      const totalPages = Math.max(1, firstRes.data.totalPages || 1);
+      const maxPagesToFetch = Math.min(totalPages, 20);
+      let combined: ProductDetailDTO[] = [...(firstRes.data.content || [])];
+
+      if (maxPagesToFetch > 1) {
+        const restRequests = Array.from({ length: maxPagesToFetch - 1 }, (_, i) =>
+          apiClient.get<PageResponse<ProductDetailDTO>>('/products', {
+            params: {
+              categoryCode: cat,
+              page: i + 1,
+              size: PAGE_SIZE,
+            },
+          })
+        );
+        const restResponses = await Promise.all(restRequests);
+        if (seq !== loadSeqRef.current) return;
+        restResponses.forEach((r) => {
+          if (Array.isArray(r.data?.content)) {
+            combined.push(...r.data.content);
+          }
+        });
+      }
+
+      // Khử trùng theo ID bảo toàn thứ tự
+      const seenIds = new Set<number>();
+      const list = combined.filter((item) => {
+        if (item.id == null || seenIds.has(item.id)) return false;
+        seenIds.add(item.id);
+        return true;
+      });
+
       queryCache.setPersistent(cacheKey, list, 30 * 60 * 1000); // Lưu cache bền vững 30 phút
       setAllCategoryProducts(list);
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       console.error('Failed to load category products:', err);
       if (!cached || cached.length === 0) {
         setLoadError(true);
       }
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -564,7 +601,7 @@ export const CategoryPage: React.FC = () => {
                   <option value={12}>12</option>
                   <option value={24}>24</option>
                   <option value={48}>48</option>
-                  <option value={100}>Tất cả (100)</option>
+                  <option value={100}>100</option>
                 </select>
               </div>
 

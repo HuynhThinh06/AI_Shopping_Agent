@@ -279,7 +279,7 @@ class AuthServiceTest {
                 .build();
 
         when(jwtTokenProvider.hashToken("valid-raw-refresh-token")).thenReturn("hashed-refresh-token");
-        when(userSessionRepository.findByTokenHash("hashed-refresh-token")).thenReturn(Optional.of(activeSession));
+        when(userSessionRepository.findByTokenHashForUpdate("hashed-refresh-token")).thenReturn(Optional.of(activeSession));
 
         when(jwtTokenProvider.generateToken(user)).thenReturn("new-access-token");
         when(jwtTokenProvider.generateRefreshToken()).thenReturn("new-raw-refresh-token");
@@ -312,7 +312,7 @@ class AuthServiceTest {
                 .build();
 
         when(jwtTokenProvider.hashToken("stolen-token")).thenReturn("stolen-token-hash");
-        when(userSessionRepository.findByTokenHash("stolen-token-hash")).thenReturn(Optional.of(revokedSession));
+        when(userSessionRepository.findByTokenHashForUpdate("stolen-token-hash")).thenReturn(Optional.of(revokedSession));
 
         assertThatThrownBy(() -> authService.refreshToken("stolen-token", null))
                 .isInstanceOf(SecurityException.class)
@@ -348,7 +348,7 @@ class AuthServiceTest {
                 .build();
 
         when(jwtTokenProvider.hashToken("expired-token")).thenReturn("expired-token-hash");
-        when(userSessionRepository.findByTokenHash("expired-token-hash")).thenReturn(Optional.of(expiredSession));
+        when(userSessionRepository.findByTokenHashForUpdate("expired-token-hash")).thenReturn(Optional.of(expiredSession));
 
         assertThatThrownBy(() -> authService.refreshToken("expired-token", null))
                 .isInstanceOf(SecurityException.class)
@@ -532,7 +532,7 @@ class AuthServiceTest {
                 .build();
 
         when(jwtTokenProvider.hashToken("raw-refresh-1")).thenReturn("hash-raw-1");
-        when(userSessionRepository.findByTokenHash("hash-raw-1")).thenReturn(Optional.of(activeSession));
+        when(userSessionRepository.findByTokenHashForUpdate("hash-raw-1")).thenReturn(Optional.of(activeSession));
         when(jwtTokenProvider.generateToken(user)).thenReturn("rotated-jwt-token");
         when(jwtTokenProvider.generateRefreshToken()).thenReturn("rotated-refresh-2");
         when(jwtTokenProvider.hashToken("rotated-refresh-2")).thenReturn("hash-rotated-2");
@@ -545,8 +545,8 @@ class AuthServiceTest {
         assertThat(first.getAccessToken()).isEqualTo("rotated-jwt-token");
         assertThat(concurrentSecond).isSameAs(first);
         verify(userSessionRepository, never()).revokeAllByUserId(any());
-        // Session cũ chỉ query findByTokenHash đúng 1 lần (lần 2 hit grace window cache)
-        verify(userSessionRepository, times(1)).findByTokenHash("hash-raw-1");
+        // Session cũ chỉ query findByTokenHashForUpdate đúng 1 lần (lần 2 hit grace window cache)
+        verify(userSessionRepository, times(1)).findByTokenHashForUpdate("hash-raw-1");
     }
 
     @Test
@@ -629,5 +629,58 @@ class AuthServiceTest {
         assertThatThrownBy(() -> authService.updateProfile(15, "A"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("2 ký tự");
+    }
+
+    @Test
+    @DisplayName("LOW #19: 2 luồng đồng thời refresh cùng 1 refreshToken đều thành công nhờ grace window + lock, không kích hoạt revokeAllByUserId")
+    void shouldSerializeConcurrentRefreshRequestsWithoutFalseTheftRevocation() throws Exception {
+        User user = User.builder()
+                .id(77)
+                .username("concurrent_user")
+                .email("concurrent@example.com")
+                .role("user")
+                .isActive(true)
+                .build();
+
+        UserSession activeSession = UserSession.builder()
+                .id(777L)
+                .user(user)
+                .tokenHash("concurrent-token-hash")
+                .isRevoked(false)
+                .expiresAt(LocalDateTime.now().plusDays(5))
+                .build();
+
+        when(jwtTokenProvider.hashToken("concurrent-raw-token")).thenReturn("concurrent-token-hash");
+        when(userSessionRepository.findByTokenHashForUpdate("concurrent-token-hash"))
+                .thenReturn(Optional.of(activeSession));
+        when(jwtTokenProvider.generateToken(user)).thenReturn("concurrent-new-access");
+        when(jwtTokenProvider.generateRefreshToken()).thenReturn("concurrent-new-refresh");
+        when(jwtTokenProvider.hashToken("concurrent-new-refresh")).thenReturn("concurrent-new-refresh-hash");
+        when(jwtTokenProvider.getJwtExpirationMs()).thenReturn(900000L);
+
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        java.util.concurrent.CountDownLatch readyLatch = new java.util.concurrent.CountDownLatch(2);
+        java.util.concurrent.CountDownLatch startLatch = new java.util.concurrent.CountDownLatch(1);
+        try {
+            java.util.concurrent.Callable<AuthResponse> task = () -> {
+                readyLatch.countDown();
+                startLatch.await();
+                return authService.refreshToken("concurrent-raw-token", null);
+            };
+            java.util.concurrent.Future<AuthResponse> f1 = pool.submit(task);
+            java.util.concurrent.Future<AuthResponse> f2 = pool.submit(task);
+            readyLatch.await();
+            startLatch.countDown();
+
+            AuthResponse r1 = f1.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            AuthResponse r2 = f2.get(5, java.util.concurrent.TimeUnit.SECONDS);
+
+            assertThat(r1.getAccessToken()).isEqualTo("concurrent-new-access");
+            assertThat(r2.getAccessToken()).isEqualTo("concurrent-new-access");
+            verify(userSessionRepository, never()).revokeAllByUserId(anyInt());
+            verify(userSessionRepository, times(1)).findByTokenHashForUpdate("concurrent-token-hash");
+        } finally {
+            pool.shutdownNow();
+        }
     }
 }

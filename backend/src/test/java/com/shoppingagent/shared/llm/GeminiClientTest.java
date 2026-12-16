@@ -284,4 +284,46 @@ class GeminiClientTest {
         client.clearPendingLogs();
         assertThat(client.getPendingLogsSnapshot()).isEmpty();
     }
+
+    @Test
+    @DisplayName("CRITICAL #5: Cấu hình HTTP timeoutSeconds >= 1s và buildTimeoutRestClient")
+    void shouldConfigureTimeoutSecondsSafely() {
+        GeminiClient configured = new GeminiClient(new ObjectMapper(), entityManager, llmRequestLogRepository, 45);
+        assertThat(configured.getTimeoutSeconds()).isEqualTo(45);
+
+        GeminiClient clamped = new GeminiClient(new ObjectMapper(), entityManager, llmRequestLogRepository, 0);
+        assertThat(clamped.getTimeoutSeconds()).isEqualTo(1);
+
+        assertThat(GeminiClient.buildTimeoutRestClient(30)).isNotNull();
+    }
+
+    @Test
+    @DisplayName("LOW: Gemini trả về candidates rỗng (bị safety filter) -> fail fast ngay lập tức bằng LlmParseException, không retry")
+    void shouldFailFastWithoutRetryWhenCandidatesEmpty() {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        GeminiClient client = new GeminiClient(new ObjectMapper(), entityManager, llmRequestLogRepository, builder.build());
+
+        ReflectionTestUtils.setField(client, "apiKey", "test-key");
+        ReflectionTestUtils.setField(client, "model", "gemini-3.5-flash-lite");
+        ReflectionTestUtils.setField(client, "maxRetries", 2);
+        ReflectionTestUtils.setField(client, "retryBackoffBaseMs", 1L);
+
+        when(llmRequestLogRepository.save(any(LlmRequestLog.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        assertThat(GeminiClient.isRetryableException(new LlmParseException("safety-blocked", null))).isFalse();
+
+        server.expect(once(), requestTo("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess("{\"candidates\":[]}", MediaType.APPLICATION_JSON));
+
+        assertThatThrownBy(() -> client.extractCriteria("laptop van phong", "laptop", List.of("ram")))
+                .isInstanceOf(LlmCallException.class)
+                .hasMessageContaining("1 attempt(s)")
+                .hasCauseInstanceOf(LlmParseException.class);
+
+        server.verify();
+        verify(llmRequestLogRepository, times(1)).save(any(LlmRequestLog.class));
+    }
 }

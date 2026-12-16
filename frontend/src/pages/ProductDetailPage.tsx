@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useParams, Link, useLocation, useNavigate } from 'react-router-dom';
 import { apiClient } from '../api/client';
 import { productApi } from '../api/productApi';
@@ -54,8 +54,8 @@ export const ProductDetailPage: React.FC = () => {
   const [reviews, setReviews] = useState<ReviewResponseDTO[]>([]);
   const [relatedProducts, setRelatedProducts] = useState<ProductDetailDTO[]>([]);
   const [loadingProduct, setLoadingProduct] = useState(true);
-  const [isFav, setIsFav] = useState<boolean>(false);
-  const [isComp, setIsComp] = useState<boolean>(false);
+  const [isFav, setIsFav] = useState<boolean>(() => (productId ? isFavoriteId(productId) : false));
+  const [isComp, setIsComp] = useState<boolean>(() => (productId ? isInCompare(productId) : false));
   const [loadingSummary, setLoadingSummary] = useState(true);
   const [refreshingSummary, setRefreshingSummary] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -78,13 +78,7 @@ export const ProductDetailPage: React.FC = () => {
   const [submittingReview, setSubmittingReview] = useState(false);
   const [submitSuccess, setSubmitSuccess] = useState(false);
   const [submitIsSpam, setSubmitIsSpam] = useState(false);
-
-  useEffect(() => {
-    if (productId) {
-      setIsFav(isFavoriteId(productId));
-      setIsComp(isInCompare(productId));
-    }
-  }, [productId]);
+  const [reviewError, setReviewError] = useState<string | null>(null);
 
   useEffect(() => {
     const handleStorageUpdate = () => {
@@ -122,7 +116,46 @@ export const ProductDetailPage: React.FC = () => {
     setIsComp(isInCompare(productId));
   };
 
-  const loadRelatedProducts = async (prodData: ProductDetailDTO, isCurrent: () => boolean) => {
+  const loadSummary = useCallback(async (isCurrent: () => boolean = () => true) => {
+    setLoadingSummary(true);
+    try {
+      const sumData = await reviewApi.getSummary(productId);
+      if (!isCurrent()) return;
+      setSummary(sumData);
+    } catch (err) {
+      if (!isCurrent()) return;
+      console.error('Error fetching summary:', err);
+    } finally {
+      if (isCurrent()) {
+        setLoadingSummary(false);
+      }
+    }
+  }, [productId]);
+
+  const handleRefreshSummary = async () => {
+    setRefreshingSummary(true);
+    try {
+      const sumData = await reviewApi.getSummary(productId);
+      setSummary(sumData);
+    } catch (err) {
+      console.error('Error refreshing summary:', err);
+    } finally {
+      setRefreshingSummary(false);
+    }
+  };
+
+  const loadReviews = useCallback(async (isCurrent: () => boolean = () => true) => {
+    try {
+      const revData = await reviewApi.listReviews(productId, 0, 20);
+      if (!isCurrent()) return;
+      setReviews(revData.content || []);
+    } catch (err) {
+      if (!isCurrent()) return;
+      console.error('Error fetching reviews:', err);
+    }
+  }, [productId]);
+
+  const loadRelatedProducts = useCallback(async (prodData: ProductDetailDTO, isCurrent: () => boolean) => {
     // Load related products cùng ngành hàng và cùng phân khúc giá (±35%, mở rộng ±60% nếu thiếu) ở nền
     try {
       const minBand = Math.max(0, Math.round(prodData.price * 0.65));
@@ -163,17 +196,21 @@ export const ProductDetailPage: React.FC = () => {
     } catch (e) {
       console.warn('Lỗi tải gợi ý liên quan:', e);
     }
-  };
+  }, [productId]);
 
-  const loadData = async (isCurrent: () => boolean = () => true) => {
+  const loadData = useCallback(async (isCurrent: () => boolean = () => true) => {
     if (!productId) return;
+    setIsFav(isFavoriteId(productId));
+    setIsComp(isInCompare(productId));
     setLoadingProduct(true);
     setError(null);
     setRelatedProducts([]);
+    setSummary(null);
+    setReviews([]);
 
     // Kích hoạt song song summary & reviews ngay từ đầu (không đợi product xong mới gọi)
-    loadSummary();
-    loadReviews();
+    void loadSummary(isCurrent);
+    void loadReviews(isCurrent);
 
     try {
       const prodData = await productApi.getProductById(productId);
@@ -192,49 +229,19 @@ export const ProductDetailPage: React.FC = () => {
       setError('Không thể tìm thấy thông tin sản phẩm này.');
       setLoadingProduct(false);
     }
-  };
-
-  const loadSummary = async () => {
-    setLoadingSummary(true);
-    try {
-      const sumData = await reviewApi.getSummary(productId);
-      setSummary(sumData);
-    } catch (err) {
-      console.error('Error fetching summary:', err);
-    } finally {
-      setLoadingSummary(false);
-    }
-  };
-
-  const handleRefreshSummary = async () => {
-    setRefreshingSummary(true);
-    try {
-      const sumData = await reviewApi.getSummary(productId);
-      setSummary(sumData);
-    } catch (err) {
-      console.error('Error refreshing summary:', err);
-    } finally {
-      setRefreshingSummary(false);
-    }
-  };
-
-  const loadReviews = async () => {
-    try {
-      const revData = await reviewApi.listReviews(productId, 0, 20);
-      setReviews(revData.content || []);
-    } catch (err) {
-      console.error('Error fetching reviews:', err);
-    }
-  };
+  }, [productId, loadSummary, loadReviews, loadRelatedProducts]);
 
   useEffect(() => {
     let active = true;
-    loadData(() => active);
+    const timer = window.setTimeout(() => {
+      void loadData(() => active);
+    }, 0);
     window.scrollTo({ top: 0, behavior: 'smooth' });
     return () => {
       active = false;
+      window.clearTimeout(timer);
     };
-  }, [productId]);
+  }, [loadData]);
 
   const handleReviewSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -244,6 +251,7 @@ export const ProductDetailPage: React.FC = () => {
     setSubmittingReview(true);
     setSubmitSuccess(false);
     setSubmitIsSpam(false);
+    setReviewError(null);
     try {
       const payload: ReviewCreateRequest = {
         reviewerName: user.name,
@@ -273,7 +281,11 @@ export const ProductDetailPage: React.FC = () => {
       setProduct(updatedProd);
     } catch (err: any) {
       console.error('Submit review error:', err);
-      alert('Không thể gửi đánh giá. Vui lòng thử lại.');
+      const apiMsg =
+        err?.response?.data?.message ||
+        err?.response?.data?.detail ||
+        'Không thể gửi đánh giá lúc này. Vui lòng thử lại.';
+      setReviewError(String(apiMsg));
     } finally {
       setSubmittingReview(false);
     }
@@ -364,7 +376,9 @@ export const ProductDetailPage: React.FC = () => {
     );
   }
 
-  const isPhone = (product.categoryCode || '').toLowerCase().includes('phone');
+  const catLower = (product.categoryCode || '').toLowerCase();
+  const isPhone = catLower.includes('phone');
+  const isLaptop = !isPhone && (catLower === '' || catLower.includes('laptop') || catLower.includes('macbook'));
   const vendorInfo = getVendorProvenance(product);
   const retailerOffers = (product.offers || []).filter((o) => o.isActive !== false);
   const activeOfferPrices = retailerOffers.filter((o) => o.inStock && o.price > 0).map((o) => o.price);
@@ -387,52 +401,87 @@ export const ProductDetailPage: React.FC = () => {
   };
   const specs = (typeof product.specs === 'object' && product.specs) || {};
 
-  // Quick specs calculation
+  // Quick specs calculation (TUYỆT ĐỐI không bịa thông số mặc định khi trường dữ liệu thiếu)
   const quickSpecs = isPhone
     ? [
         {
           title: 'Chipset',
-          val: specs.chipset || specs.cpu || 'Vi xử lý cao cấp',
-          desc: specs.os || 'Hệ điều hành tối ưu',
+          val: specs.chipset || specs.cpu || 'Chưa cập nhật',
+          desc: specs.os ? String(specs.os) : 'Thông số thực tế',
         },
         {
           title: 'Bộ Nhớ RAM',
-          val: specs.ram ? (String(specs.ram).toUpperCase().includes('GB') ? specs.ram : specs.ram + ' GB') : '8 GB',
-          desc: specs.ram_type || 'Đa nhiệm mượt mà',
+          val: specs.ram
+            ? (String(specs.ram).toUpperCase().includes('GB') ? String(specs.ram) : `${specs.ram} GB`)
+            : 'Chưa cập nhật',
+          desc: specs.storage
+            ? (String(specs.storage).toUpperCase().includes('GB') || String(specs.storage).toUpperCase().includes('TB')
+                ? `Bộ nhớ ${specs.storage}`
+                : `Bộ nhớ ${specs.storage} GB`)
+            : (specs.ram_type ? String(specs.ram_type) : 'Bộ nhớ trong'),
         },
         {
           title: 'Màn Hình',
-          val: `${specs.screen_size ? specs.screen_size + '"' : '6.5"'} ${specs.panel || 'AMOLED'}`,
-          desc: specs.refresh_rate ? specs.refresh_rate + ' Hz' : 'Sắc nét chuẩn màu',
+          val: specs.screen_size
+            ? `${specs.screen_size}"${specs.panel ? ' ' + specs.panel : ''}`
+            : (specs.panel ? String(specs.panel) : 'Chưa cập nhật'),
+          desc: specs.refresh_rate ? `${specs.refresh_rate} Hz` : (specs.resolution ? String(specs.resolution) : 'Hiển thị'),
         },
         {
           title: 'Pin & Sạc',
-          val: specs.battery ? (String(specs.battery).toUpperCase().includes('MAH') ? specs.battery : specs.battery + ' mAh') : '5000 mAh',
-          desc: specs.charging ? specs.charging + 'W' : 'Sạc nhanh',
+          val: specs.battery
+            ? (String(specs.battery).toUpperCase().includes('MAH') ? String(specs.battery) : `${specs.battery} mAh`)
+            : 'Chưa cập nhật',
+          desc: specs.charging
+            ? `Sạc ${String(specs.charging).toUpperCase().includes('W') ? specs.charging : specs.charging + 'W'}`
+            : 'Pin thực tế',
         },
       ]
-    : [
-        {
-          title: 'Vi Xử Lý (CPU)',
-          val: specs.cpu || 'Intel Core / AMD Ryzen',
-          desc: specs.vga || 'Đồ họa tích hợp',
-        },
-        {
-          title: 'Bộ Nhớ RAM',
-          val: specs.ram ? (String(specs.ram).toUpperCase().includes('GB') ? specs.ram : specs.ram + ' GB') : '16 GB',
-          desc: specs.bus_ram ? `Bus ${specs.bus_ram} MHz` : (specs.ram_type || 'Đa nhiệm mượt mà'),
-        },
-        {
-          title: 'Màn Hình',
-          val: `${specs.screen_size ? specs.screen_size + '"' : '15.6"'} ${specs.resolution || ''}`,
-          desc: `${specs.refresh_rate ? specs.refresh_rate + ' Hz' : 'Chuẩn màu sắc nét'} ${specs.panel ? '• ' + specs.panel : ''}`,
-        },
-        {
-          title: 'Lưu Trữ & Pin',
-          val: specs.storage ? (String(specs.storage).toUpperCase().includes('GB') || String(specs.storage).toUpperCase().includes('TB') ? specs.storage : 'SSD ' + specs.storage + ' GB') : 'SSD 512 GB',
-          desc: `${specs.battery ? specs.battery + ' Wh' : ''} ${specs.weight ? '• ' + specs.weight + ' kg' : ''}`.trim().replace(/^•\s*/, '') || 'Pin bền bỉ',
-        },
-      ];
+    : isLaptop
+      ? [
+          {
+            title: 'Vi Xử Lý (CPU)',
+            val: specs.cpu ? String(specs.cpu) : 'Chưa cập nhật',
+            desc: specs.vga ? String(specs.vga) : 'Thông số thực tế',
+          },
+          {
+            title: 'Bộ Nhớ RAM',
+            val: specs.ram
+              ? (String(specs.ram).toUpperCase().includes('GB') ? String(specs.ram) : `${specs.ram} GB`)
+              : 'Chưa cập nhật',
+            desc: specs.bus_ram ? `Bus ${specs.bus_ram} MHz` : (specs.ram_type ? String(specs.ram_type) : 'Bộ nhớ'),
+          },
+          {
+            title: 'Màn Hình',
+            val: specs.screen_size
+              ? `${specs.screen_size}"${specs.resolution ? ' ' + specs.resolution : ''}`
+              : (specs.resolution ? String(specs.resolution) : 'Chưa cập nhật'),
+            desc: [
+              specs.refresh_rate ? `${specs.refresh_rate} Hz` : '',
+              specs.panel ? String(specs.panel) : '',
+            ].filter(Boolean).join(' • ') || 'Hiển thị',
+          },
+          {
+            title: 'Lưu Trữ & Pin',
+            val: specs.storage
+              ? (String(specs.storage).toUpperCase().includes('GB') || String(specs.storage).toUpperCase().includes('TB')
+                  ? String(specs.storage)
+                  : `SSD ${specs.storage} GB`)
+              : 'Chưa cập nhật',
+            desc: [
+              specs.battery ? (String(specs.battery).toUpperCase().includes('WH') ? String(specs.battery) : `${specs.battery} Wh`) : '',
+              specs.weight ? (String(specs.weight).toUpperCase().includes('KG') ? String(specs.weight) : `${specs.weight} kg`) : '',
+            ].filter(Boolean).join(' • ') || 'Lưu trữ & Di động',
+          },
+        ]
+      : Object.entries(specs)
+          .filter(([, v]) => v !== null && v !== undefined && String(v).trim() !== '')
+          .slice(0, 4)
+          .map(([k, v]) => ({
+            title: formatSpecLabel(k),
+            val: formatSpecValue(k, v, product.categoryCode),
+            desc: formatCategoryLabel(product.categoryCode || ''),
+          }));
 
   // Full specs grouping definition
   const laptopGroups = [
@@ -515,8 +564,21 @@ export const ProductDetailPage: React.FC = () => {
     },
   ];
 
-  const categoryType = isPhone ? 'phone' : 'laptop';
-  const specGroups = isPhone ? phoneGroups : laptopGroups;
+  const dynamicCustomGroups = [
+    {
+      title: 'Thông Số Kỹ Thuật Chính',
+      fields: Object.keys(specs)
+        .filter((k) => specs[k] !== null && specs[k] !== undefined && String(specs[k]).trim() !== '')
+        .map((k) => ({
+          key: k,
+          label: formatSpecLabel(k),
+          format: (v: any) => formatSpecValue(k, v, product.categoryCode),
+        })),
+    },
+  ];
+
+  const categoryType = catLower || 'laptop';
+  const specGroups = isPhone ? phoneGroups : isLaptop ? laptopGroups : dynamicCustomGroups;
   const renderedKeys = new Set<string>();
   const effectiveReviewCount = product.reviewCount ?? reviews.length ?? 0;
   const productRatingDisplay = formatRatingDisplay(product.avgRating, effectiveReviewCount);
@@ -526,11 +588,17 @@ export const ProductDetailPage: React.FC = () => {
         'Thời lượng pin và tốc độ sạc dùng hỗn hợp cả ngày thế nào?',
         'Chipset này chơi game Liên Quân, Genshin Impact có mượt không?',
       ]
-    : [
-        'Máy này chơi game eSports hay đồ họa nặng ổn không?',
-        'Thời lượng pin thực tế dùng văn phòng được mấy tiếng?',
-        'Cấu hình này lập trình, chạy Docker và chỉnh sửa ảnh mượt không?',
-      ];
+    : isLaptop
+      ? [
+          'Máy này chơi game eSports hay đồ họa nặng ổn không?',
+          'Thời lượng pin thực tế dùng văn phòng được mấy tiếng?',
+          'Cấu hình này lập trình, chạy Docker và chỉnh sửa ảnh mượt không?',
+        ]
+      : [
+          'Sản phẩm này phù hợp với nhu cầu sử dụng nào nhất?',
+          'Điểm mạnh nổi bật nhất dựa trên thông số kỹ thuật là gì?',
+          'Trong tầm giá hiện tại sản phẩm này có đáng mua không?',
+        ];
   const brandCategoryUrl = product.brand
     ? `/category?type=${categoryType}&brand=${encodeURIComponent(product.brand.trim())}`
     : `/category?type=${categoryType}`;
@@ -542,7 +610,7 @@ export const ProductDetailPage: React.FC = () => {
         <Link to="/" className="hover:text-amber-700">Trang chủ</Link>
         <span>/</span>
         <Link to={`/category?type=${categoryType}`} className="hover:text-amber-700">
-          {isPhone ? 'Điện thoại' : 'Laptop'}
+          {formatCategoryLabel(categoryType)}
         </Link>
         <span>/</span>
         <Link to={brandCategoryUrl} className="hover:text-amber-700 uppercase">
@@ -974,7 +1042,7 @@ export const ProductDetailPage: React.FC = () => {
                 }
                 return String(val)
                   .split('\n')
-                  .map((s) => s.replace(/^[•\-\*]\s*/, '').trim())
+                  .map((s) => s.replace(/^[•\-*]\s*/, '').trim())
                   .filter(Boolean);
               };
 
@@ -1255,6 +1323,13 @@ export const ProductDetailPage: React.FC = () => {
                 rows={3}
                 className="w-full bg-white border-2 border-warm-border rounded-xl p-3 text-xs sm:text-sm font-medium focus:outline-none focus:border-amber-500"
               />
+
+              {reviewError && (
+                <div className="p-2.5 rounded-lg text-xs font-bold flex items-center gap-2 bg-rose-100 text-rose-900 border border-rose-300">
+                  <AlertCircle className="w-4 h-4 text-rose-700 shrink-0" />
+                  <span>{reviewError}</span>
+                </div>
+              )}
 
               {submitSuccess && (
                 <div

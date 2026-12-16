@@ -401,7 +401,7 @@ export const HomePage: React.FC = () => {
                     </div>
 
                     {/* Title */}
-                    <h3 className="font-extrabold text-base text-warm-text hover:text-amber-700 transition-colors line-clamp-1" title={p.name}>
+                    <h3 className="font-extrabold text-base text-warm-text hover:text-amber-700 transition-colors line-clamp-2 leading-snug min-h-[2.75rem]" title={p.name}>
                       <Link to={`/product/${p.id}`}>{p.name}</Link>
                     </h3>
 

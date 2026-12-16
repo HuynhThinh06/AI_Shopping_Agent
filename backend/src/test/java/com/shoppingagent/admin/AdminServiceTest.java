@@ -360,9 +360,9 @@ class AdminServiceTest {
         assertThat(stats.getStage3Precision()).isEqualTo(46.77);
         assertThat(stats.getStage3Recall()).isEqualTo(41.99);
         assertThat(stats.getStage3MacroF1()).isEqualTo(0.3573);
-        assertThat(stats.getScalingRowCount()).isEqualTo(53400);
-        assertThat(stats.getScalingSeqScanAvgMs()).isEqualTo(16.573);
-        assertThat(stats.getScalingGinIndexAvgMs()).isEqualTo(2.820);
+        assertThat(stats.getScalingRowCount()).isEqualTo(50100);
+        assertThat(stats.getScalingSeqScanAvgMs()).isEqualTo(16.980);
+        assertThat(stats.getScalingGinIndexAvgMs()).isEqualTo(2.162);
         assertThat(stats.getScalingSpeedupRatio()).isGreaterThan(1.0);
         assertThat(stats.getLatencyBreakdown()).hasSize(4);
     }

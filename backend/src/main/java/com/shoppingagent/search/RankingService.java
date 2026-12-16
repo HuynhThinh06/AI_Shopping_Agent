@@ -11,6 +11,7 @@ import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.util.*;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -46,6 +47,28 @@ public class RankingService {
     private static final double BAYESIAN_PRIOR_M = 10.0;
     private static final double UNCOUNTED_RATING_VOTES = 5.0;
     private static final double DEFAULT_POOL_RATING = 4.0;
+
+    // Pattern chặt chẽ cho chip Apple A-Series / M-Series (tránh nhận nhầm OPPO A18, Galaxy A16/A17, Vivobook M1502/M3504)
+    private static final Pattern APPLE_PHONE_A_TOP_PATTERN = Pattern.compile(
+            "(?<![a-z0-9])(?:apple\\s+)?a1[89](?:\\s*(?:pro|bionic))?(?![a-z0-9])",
+            Pattern.CASE_INSENSITIVE
+    );
+    private static final Pattern APPLE_PHONE_A_HIGH_PATTERN = Pattern.compile(
+            "(?<![a-z0-9])(?:apple\\s+)?a1[67](?:\\s*(?:pro|bionic))?(?![a-z0-9])",
+            Pattern.CASE_INSENSITIVE
+    );
+    private static final Pattern APPLE_LAPTOP_M_TOP_PATTERN = Pattern.compile(
+            "(?<![a-z0-9])(?:apple\\s+)?m[3-5]\\s+(?:pro|max|ultra)(?![a-z0-9])",
+            Pattern.CASE_INSENSITIVE
+    );
+    private static final Pattern APPLE_LAPTOP_M_HIGH_PATTERN = Pattern.compile(
+            "(?<![a-z0-9])(?:apple\\s+)?m[3-5](?![a-z0-9])",
+            Pattern.CASE_INSENSITIVE
+    );
+    private static final Pattern APPLE_LAPTOP_M_BASE_PATTERN = Pattern.compile(
+            "(?<![a-z0-9])(?:apple\\s+)?(?:m[12]|a18\\s*pro)(?![a-z0-9])",
+            Pattern.CASE_INSENSITIVE
+    );
 
     /**
      * @param products  Danh sách sản phẩm ứng viên (đã lọc sơ bộ)
@@ -269,6 +292,7 @@ public class RankingService {
                     .specs(p.getSpecs())
                     .score(round4(score))
                     .specMatchScore(round4(specMatchScore))
+                    .effectiveSpecScore(round4(effectiveSpecScore))
                     .priceScore(round4(normPrice))
                     .ratingScore(round4(normRating))
                     .build());
@@ -369,8 +393,10 @@ public class RankingService {
         String os = DeviceClassificationHelper.getStringSpec(specs, "os").toLowerCase(Locale.ROOT);
         String brand = product.getBrand() != null ? product.getBrand().toLowerCase(Locale.ROOT) : "";
         String name = product.getName() != null ? product.getName().toLowerCase(Locale.ROOT) : "";
-        String chip = (DeviceClassificationHelper.getStringSpec(specs, "chipset", "cpu") + " " + name).toLowerCase(Locale.ROOT);
+        String chipSpec = DeviceClassificationHelper.getStringSpec(specs, "chipset", "cpu").toLowerCase(Locale.ROOT);
+        String chip = (chipSpec + " " + name).toLowerCase(Locale.ROOT);
         boolean isIos = os.contains("ios") || brand.contains("iphone") || name.contains("iphone");
+        boolean isApplePhone = isIos || brand.contains("apple") || chipSpec.contains("apple") || chipSpec.contains("bionic");
 
         // RAM
         Double ram = DeviceClassificationHelper.parseDoubleSpec(specs, "ram");
@@ -392,13 +418,15 @@ public class RankingService {
             storageScore = 0.25;
         }
 
-        // Chipset tier (giãn khoảng cách phân tầng rõ rệt cho gaming & flagship)
+        // Chipset tier (giãn khoảng cách phân tầng rõ rệt cho gaming & flagship; chống nhận nhầm A-series Android)
         double chipScore;
-        if (containsAny(chip, "a19", "a18", "snapdragon 8 elite", "snapdragon 8 gen",
-                "dimensity 9500", "dimensity 9400", "dimensity 9300", "dimensity 9200",
-                "exynos 2600", "exynos 2500", "exynos 2400")) {
+        if ((isApplePhone && APPLE_PHONE_A_TOP_PATTERN.matcher(chip).find())
+                || containsAny(chip, "snapdragon 8 elite", "snapdragon 8 gen",
+                        "dimensity 9500", "dimensity 9400", "dimensity 9300", "dimensity 9200",
+                        "exynos 2600", "exynos 2500", "exynos 2400")) {
             chipScore = 1.00;
-        } else if (containsAny(chip, "a17", "a16", "snapdragon 8s", "dimensity 8", "exynos 1580")) {
+        } else if ((isApplePhone && APPLE_PHONE_A_HIGH_PATTERN.matcher(chip).find())
+                || containsAny(chip, "snapdragon 8s", "dimensity 8", "exynos 1580")) {
             chipScore = 0.86;
         } else if (containsAny(chip, "snapdragon 7", "dimensity 7400", "dimensity 7300",
                 "dimensity 7200", "dimensity 7100", "dimensity 7025", "exynos 1480")) {
@@ -535,9 +563,13 @@ public class RankingService {
 
     private double computeLaptopCapabilityScore(Product product, String target) {
         Map<String, Object> specs = product.getSpecs();
+        String brand = product.getBrand() != null ? product.getBrand().toLowerCase(Locale.ROOT) : "";
         String name = product.getName() != null ? product.getName().toLowerCase(Locale.ROOT) : "";
-        String cpu = (DeviceClassificationHelper.getStringSpec(specs, "cpu") + " " + name).toLowerCase(Locale.ROOT);
+        String cpuSpec = DeviceClassificationHelper.getStringSpec(specs, "cpu").toLowerCase(Locale.ROOT);
+        String cpu = (cpuSpec + " " + name).toLowerCase(Locale.ROOT);
         String vga = (DeviceClassificationHelper.getStringSpec(specs, "vga", "gpu") + " " + name).toLowerCase(Locale.ROOT);
+        boolean isAppleLaptop = brand.contains("apple") || brand.contains("mac")
+                || name.contains("macbook") || cpuSpec.contains("apple");
 
         Double ram = DeviceClassificationHelper.parseDoubleSpec(specs, "ram");
         double ramScore = ram == null ? 0.45
@@ -548,14 +580,14 @@ public class RankingService {
                 : storage >= 1024 ? 1.00 : storage >= 512 ? 0.80 : storage >= 256 ? 0.55 : 0.30;
 
         double cpuScore;
-        if (containsAny(cpu, "m5 pro", "m5 max", "m4 pro", "m4 max", "m3 pro", "m3 max",
-                "ultra 9", "i9", "ryzen 9", "ryzen ai 9")) {
+        if ((isAppleLaptop && APPLE_LAPTOP_M_TOP_PATTERN.matcher(cpu).find())
+                || containsAny(cpu, "ultra 9", "i9", "ryzen 9", "ryzen ai 9")) {
             cpuScore = 1.00;
-        } else if (containsAny(cpu, "apple m5", "apple m4", "apple m3", "m5", "m4", "m3",
-                "ultra 7", "core 7", "i7", "ryzen 7", "ryzen ai 7", "x elite")) {
+        } else if ((isAppleLaptop && APPLE_LAPTOP_M_HIGH_PATTERN.matcher(cpu).find())
+                || containsAny(cpu, "ultra 7", "core 7", "i7", "ryzen 7", "ryzen ai 7", "x elite")) {
             cpuScore = 0.88;
-        } else if (containsAny(cpu, "apple m2", "apple m1", "m2", "m1", "a18 pro",
-                "ultra 5", "core 5", "i5", "ryzen 5", "ryzen ai 5", "snapdragon x")) {
+        } else if ((isAppleLaptop && APPLE_LAPTOP_M_BASE_PATTERN.matcher(cpu).find())
+                || containsAny(cpu, "ultra 5", "core 5", "i5", "ryzen 5", "ryzen ai 5", "snapdragon x")) {
             cpuScore = 0.72;
         } else if (containsAny(cpu, "core 3", "i3", "ryzen 3")) {
             cpuScore = 0.48;
@@ -570,7 +602,7 @@ public class RankingService {
         Double battery = DeviceClassificationHelper.parseDoubleSpec(specs, "battery");
         double batScore = battery == null ? 0.60
                 : battery >= 70 ? 1.00 : battery >= 55 ? 0.85 : battery >= 45 ? 0.70 : 0.50;
-        if (containsAny(cpu, "apple m", "a18", "snapdragon")) {
+        if (isAppleLaptop || containsAny(cpuSpec, "apple m", "snapdragon")) {
             batScore = Math.min(1.0, batScore + 0.18);
         }
 

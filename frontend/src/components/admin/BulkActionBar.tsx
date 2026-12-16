@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { CheckSquare, X, AlertTriangle, Loader2 } from 'lucide-react';
 
 export interface BulkActionOption {
@@ -10,12 +10,17 @@ export interface BulkActionOption {
   variant?: 'emerald' | 'amber' | 'rose' | 'sky';
 }
 
-export function useBulkSelection(currentPageIds: number[], resetDeps: any[] = []) {
+export function useBulkSelection(currentPageIds: number[], resetDeps: unknown[] = []) {
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  const resetKey = JSON.stringify(resetDeps);
+  const prevResetKeyRef = useRef(resetKey);
 
   useEffect(() => {
-    setSelectedIds(new Set());
-  }, resetDeps);
+    if (prevResetKeyRef.current !== resetKey) {
+      prevResetKeyRef.current = resetKey;
+      setSelectedIds(new Set());
+    }
+  }, [resetKey]);
 
   const toggleOne = useCallback((id: number) => {
     setSelectedIds((prev) => {

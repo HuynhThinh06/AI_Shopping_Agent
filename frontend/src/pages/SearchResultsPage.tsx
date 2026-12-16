@@ -343,16 +343,6 @@ export const SearchResultsPage: React.FC = () => {
     }
   };
 
-  useEffect(() => {
-    const cleanQ = queryParam.trim();
-    if (cleanQ && lastSearchedQueryRef.current !== cleanQ) {
-      lastSearchedQueryRef.current = cleanQ;
-      setQueryInput(cleanQ);
-      resetAllFilters(false);
-      fetchResults(cleanQ);
-    }
-  }, [queryParam]);
-
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const nextQ = queryInput.trim();
@@ -369,14 +359,17 @@ export const SearchResultsPage: React.FC = () => {
     return new Intl.NumberFormat('vi-VN').format(price) + ' đ';
   };
 
-  // Category Detection
-  const category = useMemo<'laptop' | 'phone'>(() => {
-    const catCode = (result?.extractedCriteria?.categoryCode || '').toLowerCase();
-    if (catCode.includes('phone') || catCode.includes('thoai') || catCode.includes('mobile')) {
-      return 'phone';
-    }
-    if (catCode.includes('laptop') || catCode.includes('may tinh') || catCode.includes('macbook')) {
-      return 'laptop';
+  // Category Detection (hỗ trợ ngành hàng động từ backend)
+  const category = useMemo<string>(() => {
+    const rawCatCode = (result?.extractedCriteria?.categoryCode || '').trim().toLowerCase();
+    if (rawCatCode) {
+      if (rawCatCode.includes('phone') || rawCatCode.includes('thoai') || rawCatCode.includes('mobile')) {
+        return 'phone';
+      }
+      if (rawCatCode.includes('laptop') || rawCatCode.includes('may tinh') || rawCatCode.includes('macbook')) {
+        return 'laptop';
+      }
+      return rawCatCode;
     }
     const q = queryParam.toLowerCase();
     if (q.includes('điện thoại') || q.includes('dien thoai') || q.includes('phone') || q.includes('iphone') || q.includes('smartphone')) {
@@ -482,6 +475,16 @@ export const SearchResultsPage: React.FC = () => {
       showToast('Đã thiết lập lại bộ lọc!');
     }
   };
+
+  useEffect(() => {
+    const cleanQ = queryParam.trim();
+    if (cleanQ && lastSearchedQueryRef.current !== cleanQ) {
+      lastSearchedQueryRef.current = cleanQ;
+      setQueryInput(cleanQ);
+      resetAllFilters(false);
+      fetchResults(cleanQ);
+    }
+  }, [queryParam]);
 
   // Toggle filter helpers
   const handlePricePresetSelect = (idx: number) => {
@@ -589,15 +592,32 @@ export const SearchResultsPage: React.FC = () => {
       const specs = getSpecs(item);
       const nameLower = getProductName(item).toLowerCase();
 
-      // RAM
+      // RAM (so khớp chính xác giá trị RAM số, tránh match nhầm dung lượng bộ nhớ 128GB/256GB/64GB)
       if (selectedRams.size > 0) {
-        const ramVal = (specs.ram || specs.RAM || '').toString();
+        const rawSpecRam = specs.ram ?? specs.RAM;
+        const specRamMatch = rawSpecRam != null ? String(rawSpecRam).match(/\d+/) : null;
+        const specRamNum = specRamMatch ? parseInt(specRamMatch[0], 10) : NaN;
         let ramMatched = false;
         for (const selRam of selectedRams) {
-          const num = selRam.replace(/\D/g, '');
-          if (ramVal.includes(num) || nameLower.includes(selRam.toLowerCase()) || nameLower.includes(num + 'gb')) {
-            ramMatched = true;
-            break;
+          const selNum = parseInt(selRam.replace(/\D/g, ''), 10);
+          if (Number.isNaN(selNum)) continue;
+          if (!Number.isNaN(specRamNum) && specRamNum > 0) {
+            if (specRamNum === selNum) {
+              ramMatched = true;
+              break;
+            }
+          } else {
+            const nameSlashMatch = nameLower.match(/(?:^|\s|-)(\d+)\s*gb\s*\//);
+            const nameExplicitRamMatch = nameLower.match(/\bram\s*(\d+)\s*gb\b/);
+            const parsedNameRam = nameExplicitRamMatch
+              ? parseInt(nameExplicitRamMatch[1], 10)
+              : nameSlashMatch
+                ? parseInt(nameSlashMatch[1], 10)
+                : NaN;
+            if (!Number.isNaN(parsedNameRam) && parsedNameRam === selNum) {
+              ramMatched = true;
+              break;
+            }
           }
         }
         if (!ramMatched) return false;
@@ -649,7 +669,15 @@ export const SearchResultsPage: React.FC = () => {
       }
 
       const isIos = osStr.includes('ios') || brandStr.includes('iphone') || nameStr.includes('iphone');
-      const cpuStr = `${sp.cpu || sp.chipset || ''} ${nameStr}`.toLowerCase();
+      const rawChip = String(sp.cpu || sp.chipset || '').toLowerCase();
+      const cpuStr = `${rawChip} ${nameStr}`.toLowerCase();
+      const isAppleDevice =
+        isIos ||
+        brandStr.includes('apple') ||
+        brandStr.includes('mac') ||
+        nameStr.includes('macbook') ||
+        rawChip.includes('apple') ||
+        rawChip.includes('bionic');
 
       let ramVal = typeof sp.ram === 'number' ? sp.ram : parseFloat(String(sp.ram || ''));
       if (Number.isNaN(ramVal)) {
@@ -670,10 +698,24 @@ export const SearchResultsPage: React.FC = () => {
       const storageScore = stoGb >= 512 ? 0.95 : stoGb >= 256 ? 0.85 : stoGb >= 128 ? 0.70 : stoGb >= 64 ? 0.45 : 0.25;
 
       let chipScore = 0.5;
-      if (/(a19|a18\s*pro|m5|m4|m3\s*pro|snapdragon\s*8\s*(elite|gen\s*[34])|dimensity\s*9[345]00|exynos\s*2[456]00|ultra\s*9|i9|ryzen\s*9)/.test(cpuStr)) chipScore = 1.0;
-      else if (/(a18|a17|m3|m2|snapdragon\s*8|snapdragon\s*7|dimensity\s*9|dimensity\s*8|dimensity\s*7400|dimensity\s*7100|exynos\s*1[45]80|ultra\s*7|core\s*7|i7|ryzen\s*7)/.test(cpuStr)) chipScore = 0.85;
-      else if (/(a16|m1|snapdragon\s*6|dimensity\s*[67]|exynos\s*13|helio\s*g[12]00|ultra\s*5|core\s*5|i5|ryzen\s*5)/.test(cpuStr)) chipScore = 0.68;
-      else if (/(unisoc\s*t1|unisoc\s*ums)/.test(cpuStr)) chipScore = 0.15;
+      if (
+        (isAppleDevice && /(?<![a-z0-9])(a19|a18(?:\s*pro)?|m[45]|m3\s*(?:pro|max))(?![a-z0-9])/.test(cpuStr)) ||
+        /(snapdragon\s*8\s*(elite|gen\s*[34])|dimensity\s*9[345]00|exynos\s*2[456]00|ultra\s*9|i9|ryzen\s*9)/.test(cpuStr)
+      ) {
+        chipScore = 1.0;
+      } else if (
+        (isAppleDevice && /(?<![a-z0-9])(a17|a16|m3|m2)(?![a-z0-9])/.test(cpuStr)) ||
+        /(snapdragon\s*8|snapdragon\s*7|dimensity\s*9|dimensity\s*8|dimensity\s*7400|dimensity\s*7100|exynos\s*1[45]80|ultra\s*7|core\s*7|i7|ryzen\s*7)/.test(cpuStr)
+      ) {
+        chipScore = 0.85;
+      } else if (
+        (isAppleDevice && /(?<![a-z0-9])m1(?![a-z0-9])/.test(cpuStr)) ||
+        /(snapdragon\s*6|dimensity\s*[67]|exynos\s*13|helio\s*g[12]00|ultra\s*5|core\s*5|i5|ryzen\s*5)/.test(cpuStr)
+      ) {
+        chipScore = 0.68;
+      } else if (/(unisoc\s*t1|unisoc\s*ums)/.test(cpuStr)) {
+        chipScore = 0.15;
+      }
 
       const hzDirect = typeof sp.refresh_rate === 'number' ? sp.refresh_rate : parseFloat(String(sp.refresh_rate || ''));
       const hzMatch = String(sp.refresh_rate || sp.screen || sp.display || '').match(/(\d+)\s*hz/i);
@@ -684,11 +726,18 @@ export const SearchResultsPage: React.FC = () => {
     };
 
     const scored = filtered.map((item) => {
-      const backendSpecScore = Math.max(0.0, Math.min(1.0, item.specMatchScore ?? item.score ?? 0));
+      const effectiveBackendSpec = Math.max(
+        0.0,
+        Math.min(1.0, item.effectiveSpecScore ?? item.specMatchScore ?? item.score ?? 0)
+      );
+      const explicitBackendSpec = Math.max(
+        0.0,
+        Math.min(1.0, item.specMatchScore ?? item.effectiveSpecScore ?? item.score ?? 0)
+      );
       const hwStrength = computeHardwareStrength(item);
       const sSpec = algoPreset === 'spec'
-        ? Math.max(0.0, Math.min(1.0, 0.55 * backendSpecScore + 0.45 * hwStrength))
-        : backendSpecScore;
+        ? Math.max(0.0, Math.min(1.0, 0.55 * explicitBackendSpec + 0.45 * hwStrength))
+        : effectiveBackendSpec;
 
       let sPrice = 0.0;
       const price = item.price || 0;

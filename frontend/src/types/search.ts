@@ -35,6 +35,7 @@ export interface RankedProduct {
   rankPosition: number;
   score: number;
   specMatchScore?: number;
+  effectiveSpecScore?: number;
   priceScore?: number;
   ratingScore?: number;
   reasoning?: string;

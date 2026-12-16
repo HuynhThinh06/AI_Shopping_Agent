@@ -345,7 +345,7 @@ export const AdminDashboardPage: React.FC = () => {
           <div className="p-3.5 rounded-xl bg-warm-bg border-2 border-warm-text flex items-center justify-between gap-2">
             <div>
               <div className="font-black text-xs text-warm-text">Weighted Scoring Engine</div>
-              <div className="text-[10px] text-warm-muted">Min-Max Normalization</div>
+              <div className="text-[10px] text-warm-muted">Log-Price + Bayesian + Persona MCDM</div>
             </div>
             <span className="flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full border border-emerald-300 shrink-0">
               <ShieldCheck className="w-3 h-3" /> Hoạt động

@@ -106,8 +106,8 @@ export const Navbar: React.FC = () => {
   };
 
   return (
-    <div className="sticky top-3 z-40 max-w-7xl mx-auto w-full px-2.5 sm:px-6 lg:px-8">
-      <header className="bg-warm-surface border-2 border-warm-border rounded-2xl sm:rounded-3xl shadow-brutal px-2.5 sm:px-6 py-2 sm:py-2.5 flex items-center justify-between gap-1.5 sm:gap-4 transition-all">
+    <div className="sticky top-3 z-40 max-w-7xl mx-auto w-full px-2 sm:px-6 lg:px-8">
+      <header className="bg-warm-surface border-2 border-warm-border rounded-2xl sm:rounded-3xl shadow-brutal px-2 sm:px-6 py-2 sm:py-2.5 flex items-center justify-between gap-1 sm:gap-4 transition-all">
         {/* Mobile Hamburger + Brand Logo */}
         <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 lg:flex-initial">
           <button
@@ -121,11 +121,11 @@ export const Navbar: React.FC = () => {
           </button>
 
           <Link to="/" className="flex items-center gap-1.5 sm:gap-3 group focus:outline-none min-w-0">
-            <div className="w-8 h-8 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl border-2 border-warm-border shadow-brutal-xs overflow-hidden group-hover:-translate-y-0.5 transition-all shrink-0 bg-gradient-to-br from-amber-400 to-amber-500 flex items-center justify-center">
+            <div className="w-7 h-7 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl border-2 border-warm-border shadow-brutal-xs overflow-hidden group-hover:-translate-y-0.5 transition-all shrink-0 bg-gradient-to-br from-amber-400 to-amber-500 flex items-center justify-center">
               <Sparkles className="w-4 h-4 sm:w-6 sm:h-6 text-white" />
             </div>
             <div className="flex flex-col min-w-0">
-              <span className="text-[13px] sm:text-base xl:text-lg font-extrabold text-warm-text tracking-tight leading-none whitespace-nowrap truncate">
+              <span className="text-[12.5px] sm:text-base xl:text-lg font-extrabold text-warm-text tracking-tight leading-none whitespace-nowrap">
                 {BRAND_NAME}
               </span>
               <span className="text-[11px] text-warm-muted hidden md:block mt-0.5 font-medium truncate">

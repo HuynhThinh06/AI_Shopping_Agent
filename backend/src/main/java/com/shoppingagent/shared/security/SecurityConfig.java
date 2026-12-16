@@ -38,7 +38,7 @@ public class SecurityConfig {
      * Danh sách origin được phép gọi API, cấu hình qua biến môi trường CORS_ALLOWED_ORIGINS.
      * Cấm dùng wildcard "*" khi allowCredentials=true.
      */
-    @Value("${cors.allowed-origins:http://localhost:5173,http://localhost:3000}")
+    @Value("${cors.allowed-origins:http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000}")
     private List<String> allowedOrigins;
 
     @Value("${security.swagger.public:false}")

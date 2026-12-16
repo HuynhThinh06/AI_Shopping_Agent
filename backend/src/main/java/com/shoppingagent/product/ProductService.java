@@ -70,19 +70,24 @@ public class ProductService {
 
     @org.springframework.cache.annotation.Cacheable(value = "productDetails", key = "#id")
     public ProductDetailDTO getById(Long id) {
+        return loadDetailById(id);
+    }
+
+    @org.springframework.cache.annotation.Cacheable(value = "productDetails", key = "#id + ':' + #includeInactive")
+    public ProductDetailDTO getById(Long id, boolean includeInactive) {
+        ProductDetailDTO dto = loadDetailById(id);
+        if (!includeInactive && (Boolean.FALSE.equals(dto.getIsActive()) || Boolean.FALSE.equals(dto.getCategoryActive()))) {
+            throw new ProductNotFoundException(id);
+        }
+        return dto;
+    }
+
+    private ProductDetailDTO loadDetailById(Long id) {
         Product p = productRepository.findDetailById(id)
                 .orElseGet(() -> productRepository.findById(id)
                         .orElseThrow(() -> new ProductNotFoundException(id)));
         ProductDetailDTO dto = toDetailDTO(p);
         attachOffersToDetailDTO(p, dto);
-        return dto;
-    }
-
-    public ProductDetailDTO getById(Long id, boolean includeInactive) {
-        ProductDetailDTO dto = getById(id);
-        if (!includeInactive && (Boolean.FALSE.equals(dto.getIsActive()) || Boolean.FALSE.equals(dto.getCategoryActive()))) {
-            throw new ProductNotFoundException(id);
-        }
         return dto;
     }
 

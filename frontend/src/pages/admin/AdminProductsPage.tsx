@@ -90,6 +90,45 @@ export const AdminProductsPage: React.FC = () => {
     }
   };
 
+  const loadProducts = async (pageIdx = page) => {
+    setLoading(true);
+    try {
+      const params: Record<string, any> = { page: pageIdx, size: 10, includeInactive: true };
+      if (categoryCode) params.categoryCode = categoryCode;
+      if (keyword.trim()) params.keyword = keyword.trim();
+
+      const res = await apiClient.get<PageResponse<ProductDetailDTO>>('/products', { params });
+      setProducts(res.data.content);
+      setTotalPages(res.data.totalPages);
+      setTotalElements(res.data.totalElements);
+    } catch (err) {
+      // Fallback nếu Backend chưa restart (lỗi PostgreSQL LOWER(bytea) khi categoryCode rỗng)
+      if (!categoryCode) {
+        try {
+          const fallbackParams: Record<string, any> = {
+            page: pageIdx,
+            size: 10,
+            categoryCode: 'laptop',
+            includeInactive: true,
+          };
+          if (keyword.trim()) fallbackParams.keyword = keyword.trim();
+          const resFallback = await apiClient.get<PageResponse<ProductDetailDTO>>('/products', {
+            params: fallbackParams,
+          });
+          setProducts(resFallback.data.content);
+          setTotalPages(resFallback.data.totalPages);
+          setTotalElements(resFallback.data.totalElements);
+          return;
+        } catch (fallbackErr) {
+          console.error('Fallback failed to load products:', fallbackErr);
+        }
+      }
+      console.error('Failed to load products:', err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   useEffect(() => {
     loadAutoSyncStatus();
   }, []);
@@ -189,45 +228,6 @@ export const AdminProductsPage: React.FC = () => {
       })
       .catch(() => {});
   }, []);
-
-  const loadProducts = async (pageIdx = page) => {
-    setLoading(true);
-    try {
-      const params: Record<string, any> = { page: pageIdx, size: 10, includeInactive: true };
-      if (categoryCode) params.categoryCode = categoryCode;
-      if (keyword.trim()) params.keyword = keyword.trim();
-
-      const res = await apiClient.get<PageResponse<ProductDetailDTO>>('/products', { params });
-      setProducts(res.data.content);
-      setTotalPages(res.data.totalPages);
-      setTotalElements(res.data.totalElements);
-    } catch (err) {
-      // Fallback nếu Backend chưa restart (lỗi PostgreSQL LOWER(bytea) khi categoryCode rỗng)
-      if (!categoryCode) {
-        try {
-          const fallbackParams: Record<string, any> = {
-            page: pageIdx,
-            size: 10,
-            categoryCode: 'laptop',
-            includeInactive: true,
-          };
-          if (keyword.trim()) fallbackParams.keyword = keyword.trim();
-          const resFallback = await apiClient.get<PageResponse<ProductDetailDTO>>('/products', {
-            params: fallbackParams,
-          });
-          setProducts(resFallback.data.content);
-          setTotalPages(resFallback.data.totalPages);
-          setTotalElements(resFallback.data.totalElements);
-          return;
-        } catch (fallbackErr) {
-          console.error('Fallback failed to load products:', fallbackErr);
-        }
-      }
-      console.error('Failed to load products:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
 
   useEffect(() => {
     loadProducts(page);

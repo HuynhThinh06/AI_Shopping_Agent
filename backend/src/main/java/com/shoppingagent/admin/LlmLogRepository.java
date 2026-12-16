@@ -46,4 +46,9 @@ public interface LlmLogRepository extends JpaRepository<LlmRequestLog, Long> {
            "WHERE l.status IN ('success', 'retried') AND l.latencyMs IS NOT NULL " +
            "GROUP BY LOWER(l.requestType)")
     List<Object[]> findSuccessLatencyStatsByRequestType();
+
+    @Query("SELECT l.searchQuery.id, SUM(COALESCE(l.latencyMs, 0)), " +
+           "SUM(CASE WHEN l.status IN ('success', 'retried') THEN 1 ELSE 0 END), COUNT(l) " +
+           "FROM LlmRequestLog l WHERE l.searchQuery.id IN :queryIds GROUP BY l.searchQuery.id")
+    List<Object[]> findLatencyAndStatusBySearchQueryIds(@org.springframework.data.repository.query.Param("queryIds") List<Long> queryIds);
 }
